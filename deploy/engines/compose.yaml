@@ -99,7 +99,12 @@ services:
     user: nginx
     read_only: true
     tmpfs: [/tmp]
-    entrypoint: [nginx, -c, /files.conf, -g, "daemon off;"]
+    entrypoint: [sh, -euc]
+    command:
+      - |
+        servers=$$(awk '$$1 == "nameserver" {print ($$2 ~ /:/) ? "[" $$2 "]" : $$2}' /etc/resolv.conf)
+        echo "resolver" $$servers "valid=5s ipv6=off;" > /tmp/resolver.conf
+        exec nginx -c /files.conf -g "daemon off;"
     depends_on:
       storage: {condition: service_healthy}
     volumes:

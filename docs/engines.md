@@ -52,7 +52,7 @@ The gateway is there because RustFS answers part of its administration to any ke
 - **Permissions:** someone can't read a table before they may, nor change it if they may only read. That holds by name, by folder and with the storage key. Once access is removed, new and running sessions are refused.
 - **Storage keys:** a key for one table doesn't open, list, change, delete or copy anything else. It can't be exchanged for a stronger key, and the gateway refuses the storage's administration, however its address is written.
 - **Spark's container:** code in it can't reach the catalog's database, the storage itself, the internet or another person's Spark. It has no passwords or master keys, and its memory is limited.
-- Tables are still there after a restart.
+- Tables are still there after a restart, and can be read again after the storage alone restarts.
 
 ## Known limits
 
