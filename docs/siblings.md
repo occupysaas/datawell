@@ -21,6 +21,8 @@ Nothing that Whisperwell took from Zulip is here.
 | `web/`, `compat/` | the same | the same |
 | `Dockerfile`, `compose.yaml`, `scripts/`, `.github/` | the same | the same |
 
+The release workflow, `security.yml`, `scripts/build-release.sh`, `scripts/release-text.sh` and `RELEASING.md` came later, directly from Gidora at the same commit.
+
 ## Changed here
 
 - Names, texts and settings (`DATAWELL_...`). DataWell's own operations are under `/datawell/1/`.

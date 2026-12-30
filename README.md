@@ -19,6 +19,8 @@ docker compose run --rm datawell add-user -email you@example.com -name "Your nam
 
 The second command asks for a password. Then open <http://127.0.0.1:8080>. If something else uses that port, set `DATAWELL_PORT`. `datawell help` lists every setting, and [compose.yaml](compose.yaml) passes on the usual ones.
 
+[Running DataWell](docs/running.md) says how to upgrade it and how to make backups.
+
 ## Work on the code
 
 You need Go 1.27, Node 22.12 or newer, and a PostgreSQL 18 database.
