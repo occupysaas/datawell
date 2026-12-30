@@ -53,6 +53,16 @@ docker compose up -d
 curl -sS --fail --retry 60 --retry-delay 2 --retry-all-errors "$site/healthz"
 [ "$(sign_in "$password")" = 200 ]
 
+echo "A backup can be restored, as docs/running.md describes it"
+docker compose exec -T db pg_dump -U datawell -Fc datawell >"$work/datawell.dump"
+docker compose down --volumes
+docker compose up -d --wait db
+docker compose exec -T db pg_restore -U datawell -d datawell --exit-on-error <"$work/datawell.dump"
+docker compose up -d
+curl -sS --fail --retry 60 --retry-delay 2 --retry-all-errors "$site/healthz"
+[ "$(sign_in "$password")" = 200 ]
+curl -sS --fail -b "$work/cookies" "$site/datawell/1/people" | grep -q '"Ada Bello"'
+
 echo "The image has its licences"
 docker compose cp datawell:/licenses "$work/"
 for file in LICENSE NOTICE THIRD-PARTY-LICENSES.txt; do [ -s "$work/licenses/$file" ]; done
