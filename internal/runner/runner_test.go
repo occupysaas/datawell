@@ -33,6 +33,7 @@ type fakeDocker struct {
 	failStart  bool
 	stall      chan struct{} // if set, answers wait for it
 	silent     bool          // the environment accepts connections and says nothing
+	chatty     bool          // it never stops talking
 }
 
 type fakeContainer struct {
@@ -147,6 +148,16 @@ func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if f.silent {
 			_, _ = io.WriteString(conn, "HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
 			f.t.Cleanup(func() { conn.Close() })
+			if f.chatty {
+				go func() {
+					for {
+						if _, err := conn.Write([]byte{1, 0, 0, 0, 0, 0, 0, 1, 'x'}); err != nil {
+							return
+						}
+						time.Sleep(time.Millisecond)
+					}
+				}()
+			}
 			return
 		}
 		go echo(conn, buffered.Reader)
@@ -240,6 +251,7 @@ func TestAnEnvironmentIsLockedDown(t *testing.T) {
 	for name, want := range map[string]any{
 		"ReadonlyRootfs": true, "Privileged": false, "CapDrop": []any{"ALL"}, "SecurityOpt": []any{"no-new-privileges:true"},
 		"Runtime": "runsc", "Memory": float64(3 << 30), "MemorySwap": float64(3 << 30), "NanoCpus": 2e9, "PidsLimit": 1024.0,
+		"Tmpfs":      map[string]any{"/tmp": "rw,exec,nosuid,nodev,mode=1777,size=1024m"},
 		"ExtraHosts": []any{"catalog:10.213.0.2", "files:10.213.0.3"},
 	} {
 		if !reflect.DeepEqual(host[name], want) {
@@ -508,8 +520,8 @@ func TestADockerThatHangsDoesntBlockForever(t *testing.T) {
 }
 
 func TestConnectionsEnd(t *testing.T) {
-	f, _, client := setup(t, 5)
-	f.silent = true
+	f, r, client := setup(t, 5)
+	f.silent, r.rest = true, 20*time.Millisecond
 	for _, id := range []string{"ada", "ben"} {
 		if _, err := client.Start(t.Context(), id, "small"); err != nil {
 			t.Fatal(err)
@@ -535,13 +547,20 @@ func TestConnectionsEnd(t *testing.T) {
 	for _, conn := range open {
 		conn.Close()
 	}
+	for t.Context().Err() == nil { // the runner notices in its own time
+		if conn, err := client.Dial(t.Context(), "ada"); err == nil {
+			conn.Close()
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
-// The environment never says anything, nor ends the connection.
-func TestSilentConnectionsEnd(t *testing.T) {
-	for name, limits := range map[string][2]time.Duration{"silent": {20 * time.Millisecond, time.Hour}, "ended": {time.Hour, 20 * time.Millisecond}} {
+// The environment never ends the connection.
+func TestUselessConnectionsEnd(t *testing.T) {
+	for name, limits := range map[string][2]time.Duration{"silent": {20 * time.Millisecond, time.Hour}, "ended": {time.Hour, 20 * time.Millisecond}, "ended, chatty": {time.Hour, 20 * time.Millisecond}} {
 		f, r, client := setup(t, 5)
-		f.silent, r.idle, r.rest = true, limits[0], limits[1]
+		f.silent, f.chatty, r.idle, r.rest = true, strings.Contains(name, "chatty"), limits[0], limits[1]
 		if _, err := client.Start(t.Context(), "ada", "small"); err != nil {
 			t.Fatal(err)
 		}
@@ -549,11 +568,11 @@ func TestSilentConnectionsEnd(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if name == "ended" {
+		if name != "silent" {
 			_ = conn.(interface{ CloseWrite() error }).CloseWrite()
 		}
 		_ = conn.SetReadDeadline(time.Now().Add(20 * time.Second))
-		if _, err := conn.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		if _, err := io.Copy(io.Discard, conn); errors.Is(err, os.ErrDeadlineExceeded) {
 			t.Errorf("%s: %v", name, err)
 		}
 		conn.Close()

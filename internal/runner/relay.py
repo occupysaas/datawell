@@ -9,7 +9,9 @@ def up():
     while data := os.read(0, 65536):
         spark.sendall(data)
     # Nobody waits for more than this once the other side has ended.
-    spark.settimeout(60)
+    last = threading.Timer(60, os._exit, [0])
+    last.daemon = True
+    last.start()
     spark.shutdown(socket.SHUT_WR)
 
 
