@@ -241,7 +241,8 @@ func TestCleaningUp(t *testing.T) {
 	for what, then := range map[string]func(rw http.ResponseWriter, cancel func()){
 		"too many requests": func(rw http.ResponseWriter, _ func()) { rw.WriteHeader(429) },
 		"broken JSON":       func(rw http.ResponseWriter, _ func()) { fmt.Fprint(rw, `{"a":`) },
-		"Ctrl+C":            func(_ http.ResponseWriter, cancel func()) { cancel() },
+		// Without an answer, which could otherwise arrive before the cancelling does.
+		"Ctrl+C":            func(_ http.ResponseWriter, cancel func()) { cancel(); panic(http.ErrAbortHandler) },
 		"a lost connection": func(http.ResponseWriter, func()) { panic(http.ErrAbortHandler) },
 	} {
 		t.Run(what, func(t *testing.T) {
