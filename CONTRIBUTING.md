@@ -16,7 +16,13 @@
 - **All interface text is translatable.** Interface work follows the [UI/UX guidelines](docs/agents.md#uiux-guidelines).
 - **Dependencies** follow the licence rules in [CLEAN_ROOM.md](CLEAN_ROOM.md#dependencies).
 - **No secrets or real data** in code, issues or logs. Write every issue as if it were public.
+- **Anything that touches people's code or its output** follows [the rules for user code](docs/user-code.md).
+- **Fixes to shared code** reach the sibling projects too: see [docs/siblings.md](docs/siblings.md).
 - **Never edit a database migration that has merged.** Add a new one.
+
+## Changing the API contract
+
+`api/openapi.json` lists DataWell's own operations. After changing it, run `cd api && npm ci && npm run generate` for the Go and TypeScript types. CI fails if they don't match.
 
 ## Working on an item
 
