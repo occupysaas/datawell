@@ -1,5 +1,7 @@
 # Comparing with Databricks
 
+[The compatible API](api.md) says which operations DataWell will have.
+
 `compat/compare` sends small, documented requests to a workspace and writes down how it answers. Run it against a free Databricks account and later against DataWell, and it lists the differences.
 
 Read [the observation rules](../../CLEAN_ROOM.md#behavior-observation) first. An agent runs this against an account only when its person asks for that in the same session.

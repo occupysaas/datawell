@@ -29,6 +29,7 @@ jobs:
           go-version-file: go.mod
           cache: false
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+      - run: go -C api/tools run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
   npm:
     runs-on: ubuntu-24.04

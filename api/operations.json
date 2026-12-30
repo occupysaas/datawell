@@ -1,0 +1,69 @@
+{
+  "A1": {
+    "iam": {
+      "currentUser": ["Me"],
+      "groupsV2": ["Create", "Delete", "Get", "List", "Patch", "Update"],
+      "permissions": ["Get", "GetPermissionLevels", "Set", "Update"],
+      "servicePrincipalsV2": ["Create", "Delete", "Get", "List", "Patch", "Update"],
+      "usersV2": ["Create", "Delete", "Get", "List", "Patch", "Update"]
+    },
+    "settings": {
+      "tokens": ["Create", "Delete", "List"]
+    }
+  },
+  "A2": {
+    "workspace": {
+      "secrets": ["CreateScope", "DeleteAcl", "DeleteScope", "DeleteSecret", "GetAcl", "GetSecret", "ListAcls", "ListScopes", "ListSecrets", "PutAcl", "PutSecret"]
+    }
+  },
+  "K1": {
+    "compute": {
+      "clusters": ["Create", "Delete", "Edit", "Events", "Get", "List", "ListNodeTypes", "PermanentDelete", "Restart", "SparkVersions", "Start", "Update"]
+    }
+  },
+  "K3": {
+    "compute": {
+      "libraries": ["AllClusterStatuses", "ClusterStatus", "Install", "Uninstall"]
+    }
+  },
+  "C1": {
+    "catalog": {
+      "catalogs": ["Create", "Delete", "Get", "List", "Update"],
+      "metastores": ["Current", "Summary"],
+      "schemas": ["Create", "Delete", "Get", "List", "Update"],
+      "tables": ["Create", "Delete", "Exists", "Get", "List", "ListSummaries", "Update"],
+      "temporaryTableCredentials": ["GenerateTemporaryTableCredentials"]
+    }
+  },
+  "C2": {
+    "catalog": {
+      "grants": ["Get", "GetEffective", "Update"]
+    }
+  },
+  "Q1": {
+    "sql": {
+      "statementExecution": ["CancelExecution", "ExecuteStatement", "GetStatement", "GetStatementResultChunkN"],
+      "warehouses": ["Create", "Delete", "Edit", "Get", "List", "Start", "Stop"]
+    }
+  },
+  "Q2": {
+    "sql": {
+      "queries": ["Create", "Delete", "Get", "List", "Update"]
+    }
+  },
+  "B1": {
+    "workspace": {
+      "workspace": ["Delete", "Export", "GetStatus", "Import", "List", "Mkdirs"]
+    }
+  },
+  "B2": {
+    "compute": {
+      "commandExecution": ["Cancel", "CommandStatus", "ContextStatus", "Create", "Destroy", "Execute"]
+    }
+  },
+  "J1": {
+    "jobs": {
+      "jobs": ["CancelAllRuns", "CancelRun", "Create", "Delete", "DeleteRun", "ExportRun", "Get", "GetRun", "GetRunOutput", "List", "ListRuns", "RepairRun", "Reset", "RunNow", "Submit", "Update"]
+    }
+  }
+}

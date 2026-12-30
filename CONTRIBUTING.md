@@ -24,6 +24,8 @@
 
 `api/openapi.json` lists DataWell's own operations. After changing it, run `cd api && npm ci && npm run generate` for the Go and TypeScript types. CI fails if they don't match.
 
+`api/compatible.json` is the API that programs written for Databricks call. Never edit it by hand: add operations to `api/operations.json` under the item that builds them, and run the same command. [The compatible API](docs/compat/api.md) explains more.
+
 ## Working on an item
 
 1. Read its brief in [docs/paths](docs/paths/README.md).
