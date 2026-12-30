@@ -48,6 +48,13 @@ echo "The storage restarts alone and gets another address"
 address() { docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(docker compose ps -q storage)"; }
 before=$(address)
 docker compose stop storage
+# The hard case: the gateway looks for the storage while it is down.
+for _ in $(seq 60); do
+	missed=$(docker compose logs files 2>&1 | grep -c 'storage could not be resolved' || true)
+	[ "$missed" = 0 ] || break
+	sleep 1
+done
+[ "$missed" != 0 ] || { echo "The gateway never looked for the storage while it was down, so this proves nothing." >&2; exit 1; }
 # Takes the address that the storage had.
 docker compose run -d --rm --no-deps --entrypoint sleep bucket 120
 docker compose up -d --no-deps --wait storage
