@@ -33,7 +33,7 @@ go run ./cmd/datawell
 
 `npm run dev` in `web/` serves the web app with live reload and passes requests on to that server.
 
-[docs/engines.md](docs/engines.md) describes Spark, Unity Catalog and the storage, which the server doesn't use yet.
+[docs/engines.md](docs/engines.md) describes Spark, Unity Catalog and the storage, which the server uses only if you [let it run people's code](docs/running-code.md).
 
 ## Contributing
 

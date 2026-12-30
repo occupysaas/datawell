@@ -1,6 +1,6 @@
 # The engines
 
-DataWell is built on Apache Spark, Delta Lake, Unity Catalog and storage that speaks Amazon's S3 protocol. `deploy/engines/` starts them together. DataWell's own server doesn't use them yet: K1, C1 and F5 connect them.
+DataWell is built on Apache Spark, Delta Lake, Unity Catalog and storage that speaks Amazon's S3 protocol. `deploy/engines/` starts them together. DataWell's own server can start [environments](running-code.md) with this Spark. C1 connects the catalog.
 
 ## Start them
 
@@ -62,7 +62,7 @@ The gateway is there because RustFS answers part of its administration to any ke
 - **The catalog knows people, not groups** (C2).
 - **The gateway is what protects the storage's administration.** Never give anything that runs people's code a network to `storage`.
 - **People who may create tables can register one at a folder of the catalog's own container,** such as `file:///secrets`. Unity Catalog 0.8.0 accepts that for Delta tables, and no setting refuses it. No key comes with it, and Spark would look for the folder in its own container. C1 should refuse such addresses.
-- **A Spark can use 3 GB of memory and 2 processor cores.** Disk space isn't limited (K1).
+- **The Spark that `compose.yaml` starts for everyone is only for trying the engines.** It can write to its own disk without a limit, and reach what listens on the machine. Environments that the runner starts can't.
 - **After a change of signing key,** the catalog can refuse sign-ins for a while, because it limits how often it fetches keys. Publish a new key before using it (C1).
 - Traffic between the containers isn't encrypted. Keep all of them on one machine.
 - One storage server on one disk: no copies and no backups yet.
