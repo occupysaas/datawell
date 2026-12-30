@@ -17,9 +17,9 @@ if sys.argv[1] == "programs":
         pass
     for child in children:
         os.kill(child, 9)
-    print("started", len(children))
-    sys.exit(len(children) >= 1100)
+    print("got it all" if len(children) >= 1100 else f"after {len(children)} programs, the next was refused")
+    sys.exit()
 taken = []
 for _ in range(8192):
     taken.append(b"x" * (1 << 20))
-print("took 8 GB")
+print("got it all")
