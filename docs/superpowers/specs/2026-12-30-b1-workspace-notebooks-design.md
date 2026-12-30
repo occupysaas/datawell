@@ -37,14 +37,14 @@ Service accounts get `/Users/<application_id>`.
 - Whoever makes something manages it at first. Others who manage it can take that away. Administrators can always repair it.
 - **Whoever manages a shared notebook sees who else can open it,** also through a folder above. If they may not see that folder, A1's answer leaves out which one it is. That is a small change in `internal/access`.
 - Something that a person may not see gives the same 404 as something that doesn't exist. A notebook can be shared without its folder: it then opens by its path, but the folder stays hidden. `GET /datawell/1/workspace/shared` lists such things.
-- **A path through a hidden folder gives 404,** also for `mkdirs` and imports, before anything is said about what exists there.
-- **Moving** changes the parent in `workspace_objects` and in `objects` together. Moves run one at a time, with one lock for the whole workspace, and check rights and loops after they have it.
-- **Check inside the transaction,** after locking the row in `objects`, as `internal/compute` does. Otherwise someone can lose a right while their request waits.
+- **Hidden folders on the way:** a notebook that the person may open is found by its path all the same. Everything else below a folder that they may not see gives 404, before anything is said about what exists there. That includes listing it, `mkdirs` and new imports.
+- **Moving** changes the parent in `workspace_objects` and in `objects` together. It checks for loops.
+- **One lock for the workspace,** because rights come from every folder above. Moving, deleting and changing permissions of folders or notebooks take it alone. Creating and saving share it. Each checks rights after it has the lock. A1's operation for permissions has to take it too, for these two kinds.
 
 ### Notebooks
 
 - **Stored as Jupyter's format, version 4,** because it holds everything that the other format has. Fields that DataWell doesn't know are kept.
-- **Its description isn't a permitted source yet.** [CLEAN_ROOM.md](../../../CLEAN_ROOM.md) doesn't list the Jupyter project. Wait for the maintainer's answer before opening its documentation or code. Everything else here can start.
+- **Its description** is Jupyter's own, [nbformat](https://github.com/jupyter/nbformat), which [CLEAN_ROOM.md](../../../CLEAN_ROOM.md) permits. Other Jupyter projects aren't permitted.
 - **Stored as bytes, not `jsonb`.** PostgreSQL's `jsonb` refuses the character U+0000, and loses the order of fields.
 - **The source format** has one text file with cells between separator lines, for Python, SQL, Scala and R. The rules come from Databricks' public documentation. Record the pages in `docs/compat/api.md`, in your own words.
 - **The language** belongs to each version. A cell in another language starts with `%sql`, `%md` and so on, and is kept as it is.

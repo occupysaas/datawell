@@ -41,13 +41,14 @@ Programs written for Databricks can list, create and change catalogs, schemas an
 | Everyone | Use the catalog `main`, but see nothing in it that isn't shared |
 | Anyone else | What a grant says, for the thing or something above it |
 
-Creating catalogs, schemas and tables needs a grant, so at first only administrators can. This follows the maintainer's rule that people read by default.
+Creating something needs a grant, or ownership of what it goes into. At first nobody has either, so only administrators can. This follows the maintainer's rule that people read by default.
 
 ### Who is asking
 
 - **DataWell passes each request on as the person,** never as its own account, so both sides check the same person.
 - **DataWell signs people in to the catalog,** the way `check.py` does today: it signs an identity token that ends after five minutes and exchanges it at `/api/1.0/unity-control/auth/tokens`. It keeps the answer in memory until shortly before it ends.
-- **People are matched by DataWell's own number,** sent as `external_id` when the account is made in the catalog. The question contains it. Never match by address: a service account's made-up address could be someone's real one. Service accounts get `<application_id>@service.invalid`, and other accounts can't use that ending.
+- **People are matched by DataWell's own number,** sent as `external_id` when the account is made in the catalog. The question contains it. Never match by address: a service account's made-up address could be someone's real one. Service accounts get `<application_id>@service.invalid`, and no other account can use that ending, nor the address of DataWell's own account, however it is made. Check accounts that exist already.
+- **The catalog signs people in by address,** before it asks anything. So before DataWell exchanges a token, it reads the catalog's account and compares `external_id`. If they differ, it refuses.
 - **People are created in the catalog when they first need it,** with DataWell's own account. `setup.sh` makes that account once.
 - **The signing key is a file** (RS256), made up at the first start like the engines' other secrets and readable only by the server. It isn't in the database, so a leaked backup can't sign anyone in. Its `kid` comes from the key itself.
 - **Changing the key:** publish the new one beside the old one, wait an hour, sign with the new one, and remove the old one an hour later. The catalog limits how often it fetches keys.
@@ -65,7 +66,8 @@ Creating catalogs, schemas and tables needs a grant, so at first only administra
 | Operations | How |
 |---|---|
 | Catalogs, schemas: create, read, list, change, delete | Passed on |
-| Tables: create, read, list, delete | Passed on |
+| Tables: read, list, delete | Passed on |
+| Create a table | Passed on for `EXTERNAL` tables, which need a `storage_location`. Other kinds are refused by name. Managed tables are made from Spark, which first asks the catalog for a place. |
 | Change a table (its owner) | Passed on. The answer is `{}`. |
 | Keys for a table | Passed on. The two APIs use different addresses, `/api/2.0/` and `/api/2.1/`. |
 | `metastore_summary` | Passed on |
@@ -82,8 +84,8 @@ Creating catalogs, schemas and tables needs a grant, so at first only administra
 ### Where tables may be
 
 - **DataWell refuses a `storage_location` or `storage_root` that isn't under a registered external location.** Unity Catalog 0.8.0 accepts `file:///secrets` for Delta tables ([engines.md](../../engines.md#known-limits)).
-- **Being under one isn't enough,** because the whole bucket is one location. A place that overlaps another catalog, schema or table is refused. Only administrators choose a place at all. Everyone else gets managed tables.
-- **That isn't a wall.** Spark talks to the catalog directly, so code can still register such a table. Step 5 proves that nobody gets a key or any content that way, also not for a folder inside someone else's table. If someone does, stop: then environments need a small gateway in front of the catalog, and this page changes.
+- **Being under one isn't enough,** because the whole bucket is one location. A place that overlaps another catalog, schema or table is refused. Only administrators choose a place at all. Everyone else makes managed tables from Spark. The catalog picks their place, so this rule isn't for them.
+- **That isn't a wall.** Spark talks to the catalog directly, so code can still register such a table. Step 5 proves that nobody gets a key or any content that way, also not for a folder inside someone else's table, and also not if they own the schema. If someone does, stop: then environments need a small gateway in front of the catalog, and this page changes.
 
 ### Not in C1
 
@@ -96,7 +98,7 @@ Creating catalogs, schemas and tables needs a grant, so at first only administra
 Try these with the real engines before building on them. If one fails, say so on the issue.
 
 1. **Who made it.** The question doesn't say who owns a thing. DataWell can look that up with its own account, for tables that Spark makes too. But Spark first makes a *staging* table, which can't be looked up like others. Can Ada create a managed table from Spark, and is Ben refused a key for it at every moment?
-2. **Starting up.** `setup.sh` runs before DataWell may be ready to answer. Does it wait, and does everything start from nothing in either order? `check.sh` must also still work without DataWell.
+2. **Starting up.** `setup.sh` runs before DataWell may be ready to answer. Does it wait, and does everything start from nothing in either order? **Two setups:** the engines alone keep the catalog's own rules, so `check.sh` works without DataWell. An extra Compose file switches the catalog to asking DataWell, and a second check uses that. Moving from the first to the second must not lose tables.
 3. **How many questions** a list of 100 tables causes, and how long that takes. Note it, don't test it.
 
 ## Steps
@@ -107,7 +109,7 @@ Each is one commit or a few, with its tests.
 2. The signing key, the public addresses, the network, and the port that answers questions. Test: the real catalog accepts DataWell's token, refuses one from another key, and refuses everything while DataWell is down.
 3. `internal/catalog`: a client with the person's token, creation of people, and translated errors. Unit tests with a pretend catalog.
 4. Catalogs and schemas.
-5. Tables, their keys, and the three operations that are ours. In `check.sh`: Ada makes a table through DataWell, and Spark reads it. Ben can't see it, can't get a key for it, and can after being given access. An account that is turned off gets nothing. The places above, through DataWell and straight at the catalog.
+5. Tables, their keys, and the three operations that are ours. In the second check: an administrator makes a table through DataWell, Ada makes one from Spark, and Spark reads both. Ben can't see it, can't get a key for it, and can after being given access. An account that is turned off gets nothing. The places above, through DataWell and straight at the catalog.
 6. Someone who stops being an administrator loses access with their next request, also in a running Spark session. A key for storage still works until it ends.
 7. Keys for engines outside, such as DuckDB: an optional Compose file that publishes the `files` gateway on this computer only. The guide says to put TLS in front before opening it further. Never publish the storage itself.
 8. `docs/engines.md`, `docs/compat/`, `CHANGELOG.md`, and `Closes #13`.
