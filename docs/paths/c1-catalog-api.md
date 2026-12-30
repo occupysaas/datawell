@@ -27,6 +27,8 @@ If this seems to need more, raise it on the issue rather than widening the item.
 
 - Whether Unity Catalog runs beside us or its API is written again in Go.
 
+A [proposed design](../superpowers/specs/2026-12-30-c1-catalog-api-design.md) settles this and lists the steps. It replaces steps 2 and 3 below.
+
 ## How to start
 
 1. Claim the issue (see [Claiming](README.md#claiming)).
