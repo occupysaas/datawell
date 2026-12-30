@@ -19,6 +19,7 @@ Which storage server:
 - **Unity Catalog's open version enforces enough by itself** for people and tables. The check proves it. It lacks groups, so C2 either gives each member the group's permissions or answers the catalog's access questions from DataWell.
 - **One Spark per person, on a network of its own.** Spark Connect has no sign-in here.
 - **Each service gets only its own passwords,** made up at the first start.
+- **A gateway between Spark and the storage,** added after the second review. RustFS lets any key use part of its administration, so Spark may only reach the bucket with the tables.
 - **RustFS 1.0.7 instead of 1.1.0.** Delta can't create tables on 1.1.0. [engines.md](../../engines.md#why-not-rustfs-110) has the cause and the risk.
 
 ## Steps

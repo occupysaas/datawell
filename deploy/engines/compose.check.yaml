@@ -1,8 +1,8 @@
 # Added by check.sh: a second person's Spark on a network of its own, and the
 # check itself, which also stands in for DataWell as the one that signs people in.
 services:
-  storage: {networks: [spark, spark-ben]}
-  catalog: {networks: [database, spark, spark-ben]}
+  files: {networks: [storage, spark, spark-ben]}
+  catalog: {networks: [database, storage, spark, spark-ben]}
 
   spark-ben:
     extends: {file: compose.yaml, service: spark}

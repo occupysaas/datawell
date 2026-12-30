@@ -5,6 +5,7 @@ Run it through check.sh. Every line that it prints is one thing that was tried.
 """
 
 import hashlib
+import http.client
 import json
 import os
 import sys
@@ -26,7 +27,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from pyspark.sql import SparkSession
 
 CATALOG = "http://catalog:8080"
-STORAGE = "http://storage:9000"
+STORAGE = "http://files:9000"
 ISSUER = "http://check:8000"
 ADMIN = os.environ["ADMIN_TOKEN"]
 ADA, BEN = "ada@example.com", "ben@example.com"
@@ -157,18 +158,18 @@ def storage_with(answer, service="s3"):
                         config=Config(s3={"addressing_style": "path"}, retries={"max_attempts": 1}))
 
 
-def administration(answer, method, path, body=b""):
-    """The status that the storage's administration gives to a key."""
+def signed(answer, method, path, body=b""):
+    """Sends a request signed with a key, its path exactly as given. Returns the status."""
     given = answer["aws_temp_credentials"]
-    request = AWSRequest(method, STORAGE + "/rustfs/admin/v3/" + path, data=body,
+    request = AWSRequest(method, (path if path.startswith("http") else STORAGE + path), data=body,
                          headers={"X-Amz-Content-SHA256": hashlib.sha256(body).hexdigest()})
     SigV4Auth(Credentials(given["access_key_id"], given["secret_access_key"], given["session_token"]),
               "s3", "us-east-1").add_auth(request)
-    try:
-        return urllib.request.urlopen(
-            urllib.request.Request(request.url, body or None, dict(request.headers), method=method), timeout=10).status
-    except urllib.error.HTTPError as error:
-        return error.code
+    connection = http.client.HTTPConnection("files", 9000, timeout=10)
+    connection.request(method, path, body or None, dict(request.headers))
+    status = connection.getresponse().status
+    connection.close()
+    return status
 
 
 def storage_refuses(run, what):
@@ -261,12 +262,31 @@ def main():
     storage_refuses(lambda: storage_with(given, "sts").assume_role(
         RoleArn="arn:aws:iam::000000000000:role/datawell", RoleSessionName="more", Policy=anything), "it can't ask for another key")
     storage_refuses(lambda: storage.put_bucket_policy(Bucket="datawell", Policy=everyone), "it can't open the bucket to everyone")
-    # A 403 is a refusal. A 400 would only mean that the request was wrong.
-    status = administration(given, "GET", "list-users")
-    expect(status == 403, "it can't list the storage's users", status)
+    # RustFS itself would answer several of these to any key, so the gateway has to refuse them.
     account = json.dumps({"accessKey": "madeupkey", "secretKey": "madeupsecret", "name": "more"}).encode()
-    status = administration(given, "PUT", "add-service-accounts", account)
-    expect(status == 403, "it can't make a permanent key", status)
+    for method, path, body in (
+        ("GET", "/rustfs/admin/v3/accountinfo", b""),
+        ("GET", "/rustfs/admin/v3/is-admin", b""),
+        ("GET", "/rustfs/admin/v3/list-service-accounts", b""),
+        ("GET", "/rustfs/admin/v3/list-access-keys-bulk?listType=all", b""),
+        ("GET", "/rustfs/admin/v3/list-users", b""),
+        ("DELETE", "/rustfs/admin/v3/delete-service-accounts?accessKey=madeupkey", b""),
+        ("PUT", "/rustfs/admin/v3/add-service-accounts", account),
+        ("GET", "/minio/admin/v3/accountinfo", b""),
+        ("GET", "//rustfs/admin/v3/accountinfo", b""),
+        ("GET", "/%72ustfs/admin/v3/accountinfo", b""),
+        ("GET", "/datawell/../rustfs/admin/v3/accountinfo", b""),
+        ("GET", "/datawell/%2e%2e/rustfs/admin/v3/accountinfo", b""),
+        ("GET", "/datawell/..%2frustfs/admin/v3/accountinfo", b""),
+        ("GET", STORAGE + "/rustfs/admin/v3/accountinfo", b""),
+        ("GET", "/", b""),
+        ("GET", "/datawell-other/x", b""),
+        ("POST", "/", b"Action=AssumeRole&Version=2011-06-15"),
+    ):
+        status = signed(given, method, path, body)
+        expect(status == 403, f"it can't {method} {path}", status)
+    status = signed(given, "GET", "/datawell/" + files[0]["Key"])
+    expect(status == 200, "signed the same way, it still opens the table's files", status)
 
     print("Going around the table's name")
     folder = "s3://datawell/" + salaries

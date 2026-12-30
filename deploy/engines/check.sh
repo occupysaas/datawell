@@ -25,8 +25,18 @@ ADMIN_TOKEN=$(docker compose exec -T catalog /run.sh bin/uc-admin-token)
 docker compose run --rm -T --use-aliases check
 
 echo "From inside Spark"
-docker compose exec -T spark python3 - spark-ben <spark/inside.py
-docker compose exec -T spark-ben python3 - spark <spark/inside.py
+addresses() { # addresses <service>... prints service=address for each of its networks
+	local service
+	for service; do
+		docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$(docker compose ps -q "$service")" |
+			tr ' ' '\n' | sed -n "s/^\(.\+\)$/$service=\1/p"
+	done
+}
+for pair in "spark spark-ben" "spark-ben spark"; do
+	read -r inside other <<<"$pair"
+	mapfile -t targets < <(addresses db storage "$other")
+	docker compose exec -T "$inside" python3 - "${targets[@]}" <spark/inside.py
+done
 
 echo "Restarting keeps the tables"
 docker compose down

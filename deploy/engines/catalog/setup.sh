@@ -28,7 +28,8 @@ ensure() { # ensure <kind> <name> <options to create it>
 ensure credential storage \
 	--s3_access_key_id "$(</secrets/storage-user)" \
 	--s3_secret_access_key "$(</secrets/storage-password)" \
-	--s3_role_arn arn:aws:iam::000000000000:role/datawell
+	--s3_role_arn arn:aws:iam::000000000000:role/datawell \
+	--s3_sts_endpoint http://storage:9000
 ensure external_location storage --url s3://datawell --credential_name storage \
-	--endpoint http://storage:9000 --path_style_access true
+	--endpoint http://files:9000 --path_style_access true
 ensure catalog main --storage_root s3://datawell/main
