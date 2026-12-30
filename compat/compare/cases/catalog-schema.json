@@ -1,0 +1,63 @@
+{
+  "name": "catalog-schema",
+  "about": "A schema in the catalog that a free account has: make, read, change, delete",
+  "sources": [
+    "https://github.com/databricks/databricks-sdk-go/blob/v0.218.0/service/catalog/impl.go",
+    "https://github.com/unitycatalog/unitycatalog/blob/v0.8.0/api/all.yaml"
+  ],
+  "steps": [
+    {
+      "name": "make a schema",
+      "call": "POST /api/2.1/unity-catalog/schemas",
+      "body": {
+        "name": "{{run}}",
+        "catalog_name": "workspace",
+        "comment": "made up"
+      },
+      "undo": {
+        "call": "DELETE /api/2.1/unity-catalog/schemas/workspace.{{run}}"
+      }
+    },
+    {
+      "name": "make it again",
+      "call": "POST /api/2.1/unity-catalog/schemas",
+      "body": {
+        "name": "{{run}}",
+        "catalog_name": "workspace"
+      },
+      "undo": {
+        "call": "DELETE /api/2.1/unity-catalog/schemas/workspace.{{run}}"
+      }
+    },
+    {
+      "name": "read it",
+      "call": "GET /api/2.1/unity-catalog/schemas/workspace.{{run}}",
+      "keep": [
+        "catalog_type",
+        "comment"
+      ]
+    },
+    {
+      "name": "change its comment",
+      "call": "PATCH /api/2.1/unity-catalog/schemas/workspace.{{run}}",
+      "body": {
+        "comment": "still made up"
+      },
+      "keep": [
+        "comment"
+      ]
+    },
+    {
+      "name": "list its tables",
+      "call": "GET /api/2.1/unity-catalog/tables?catalog_name=workspace&schema_name={{run}}"
+    },
+    {
+      "name": "delete it",
+      "call": "DELETE /api/2.1/unity-catalog/schemas/workspace.{{run}}"
+    },
+    {
+      "name": "read it afterwards",
+      "call": "GET /api/2.1/unity-catalog/schemas/workspace.{{run}}"
+    }
+  ]
+}

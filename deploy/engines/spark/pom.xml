@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Lists what Spark needs beside itself. The Dockerfile copies these files into the image. docs/engines.md says which versions belong together. -->
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>datawell</groupId>
+  <artifactId>spark-jars</artifactId>
+  <version>1</version>
+  <packaging>pom</packaging>
+  <dependencies>
+    <dependency>
+      <groupId>io.delta</groupId>
+      <artifactId>delta-spark_4.3_2.13</artifactId>
+      <version>4.5.0</version>
+    </dependency>
+    <dependency>
+      <groupId>io.unitycatalog</groupId>
+      <artifactId>unitycatalog-spark_4.3_2.13</artifactId>
+      <version>0.8.0</version>
+    </dependency>
+    <!-- The Hadoop version that Spark 4.3.0 was built with. -->
+    <dependency>
+      <groupId>org.apache.hadoop</groupId>
+      <artifactId>hadoop-aws</artifactId>
+      <version>3.5.0</version>
+    </dependency>
+  </dependencies>
+</project>
