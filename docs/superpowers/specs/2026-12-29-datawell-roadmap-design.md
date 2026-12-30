@@ -15,7 +15,7 @@ The engines under Databricks are already open source. What a small team lacks is
 - **Isolation comes before notebooks.** This product runs other people's code. K1 must hold before anything is built on it.
 - **The API comes from licensed sources.** Catalog operations come from Unity Catalog's Apache-2.0 description. Jobs, workspace, compute and SQL come from the Apache-2.0 Go library, read by a script.
 - **Stay away from the Databricks command-line tool's code.** It has Databricks' own licence.
-- **F2 decides whether to go on.** Nothing after the first setup starts until people have said that they want this.
+- **DataWell goes on without talks first.** The maintainer decided on 2026-12-30 to drop F2. The goal is a drop-in replacement that works with the other nine products.
 
 ## Release 0.1.0
 
@@ -53,6 +53,6 @@ Give these items to the most available person first. Everything else can run bes
 
 - **Copied code drifts from its sibling.** A security fix in one project must reach the others. F3 records the source commit, and security fixes name the sibling repositories to check.
 - **It runs other people's code.** A hole in K1 exposes every table and secret. Try to break it before building on it, and again in L2.
-- **Demand is unproven.** F2 is a real decision, and stopping is a good result if the talks say so.
+- **Demand is unproven.** The talks that would have tested it (F2) were dropped on 2026-12-30.
 - **It shares the least with the suite.** Sign-in, the app shell and email come from Gidora. The rest is new, and needs someone who has run Spark.
 - **Agents agree with each other.** The reviewer of a task is never the model that wrote it.

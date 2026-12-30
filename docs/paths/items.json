@@ -10,16 +10,6 @@
   ]
  },
  {
-  "id": "F2",
-  "title": "F2: Talk to small data teams",
-  "slug": "f2-interviews",
-  "needs": [],
-  "labels": [
-   "path",
-   "maintainer-only"
-  ]
- },
- {
   "id": "F3",
   "title": "F3: Server and app skeleton from Gidora",
   "slug": "f3-skeleton-from-gidora",
@@ -46,7 +36,6 @@
   "title": "F5: API contract and mock server",
   "slug": "f5-api-contract",
   "needs": [
-   "F2",
    "F3",
    "F4"
   ],
@@ -355,11 +344,22 @@
  },
  {
   "id": "S1",
-  "title": "S1: Data from the rest of the suite",
+  "title": "S1: Data from the other nine products",
   "slug": "s1-suite-data",
   "needs": [
    "J2",
    "C4"
+  ],
+  "labels": [
+   "path"
+  ]
+ },
+ {
+  "id": "S2",
+  "title": "S2: Sign in with Zeroauthy, alerts in Whisperwell",
+  "slug": "s2-suite-sign-in-alerts",
+  "needs": [
+   "J2"
   ],
   "labels": [
    "path"

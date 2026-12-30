@@ -4,7 +4,7 @@ Issue: [#5](https://github.com/occupysaas/datawell/issues/5)
 
 - **Area:** Foundation
 - **Size:** Large
-- **Needs:** [F2](f2-interviews.md), [F3](f3-skeleton-from-gidora.md), [F4](f4-local-stack.md)
+- **Needs:** [F3](f3-skeleton-from-gidora.md), [F4](f4-local-stack.md)
 - **For 0.1.0:** yes
 - **Unblocks:** [A1](a1-roles-access.md)
 
