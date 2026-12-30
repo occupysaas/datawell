@@ -1,7 +1,7 @@
 # Added by check.sh: a program that plays the server's part.
 services:
   asker:
-    build: ../tools
+    build: ./tools
     image: datawell-engines-check:dev
     profiles: [runner]
     entrypoint: [python, -u, /ask.py]
