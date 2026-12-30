@@ -20,22 +20,25 @@ How versions are kept:
 
 | What | DataWell |
 |---|---|
-| `/` and `/Users` | Always there. Nobody changes them. They list only what the person may see. |
-| `/Users/<email>` | Made when that person first uses the workspace. They manage it, and others don't see it. |
-| `/Shared` | Everyone can read it. Administrators decide who may change it. This follows the maintainer's rule that people read by default. |
+| `/` and `/Users` | Always there, and not objects: they have no row in `objects`, so no permissions that would pass down. Everyone may list them and sees only what they may. Nobody can share, move or delete them. |
+| `/Users/<email>` | Made when that person first uses the workspace. They manage it. Others don't see it, except administrators, who see everything. |
+| `/Shared` | Everyone can read it. Administrators decide who may change it. Nobody can move or delete it. This follows the maintainer's rule that people read by default. |
 | New things in `/` | Administrators only |
-| `/Workspace/...` | The same as without `/Workspace` |
-| Names | Up to 255 characters. No `/`, control characters, `.` or `..`. Upper and lower case differ. |
+| `/Workspace/...` | The same as without `/Workspace`. Nothing in `/` can have that name. |
+| Names | Up to 255 characters. Not empty. No `/`, control characters, `.` or `..`. A `/` at the end of a path is ignored, two in a row are refused. Upper and lower case differ. |
 
 Service accounts get `/Users/<application_id>`.
 
 ### Who may do what
 
-- Two kinds in A1's tables: `directories` and `notebooks`, each with `CAN_READ`, `CAN_RUN`, `CAN_EDIT` and `CAN_MANAGE`. Files are of kind `files`, with the same levels.
-- **Everything has its folder as parent,** so permissions pass down. The levels need the same names in all three kinds, because `access_rank` matches them by name.
+- Two kinds in A1's tables: `directories` and `notebooks`, each with `CAN_READ`, `CAN_RUN`, `CAN_EDIT` and `CAN_MANAGE`.
+- **Everything has its folder as parent,** so permissions pass down. The levels need the same names in both kinds, because `access_rank` matches them by name.
 - **Reading** needs `CAN_READ`. **Saving** needs `CAN_EDIT`. **Creating** needs `CAN_EDIT` on the folder. **Deleting, moving and sharing** need `CAN_MANAGE` on the thing. Moving also needs `CAN_EDIT` on the new folder.
-- Whoever makes something manages it.
+- Whoever makes something manages it at first. Others who manage it can take that away. Administrators can always repair it.
+- **Whoever manages a shared notebook sees who else can open it,** also through a folder above. If they may not see that folder, A1's answer leaves out which one it is. That is a small change in `internal/access`.
 - Something that a person may not see gives the same 404 as something that doesn't exist. A notebook can be shared without its folder: it then opens by its path, but the folder stays hidden. `GET /datawell/1/workspace/shared` lists such things.
+- **A path through a hidden folder gives 404,** also for `mkdirs` and imports, before anything is said about what exists there.
+- **Moving** changes the parent in `workspace_objects` and in `objects` together. Moves run one at a time, with one lock for the whole workspace, and check rights and loops after they have it.
 - **Check inside the transaction,** after locking the row in `objects`, as `internal/compute` does. Otherwise someone can lose a right while their request waits.
 
 ### Notebooks
@@ -44,8 +47,16 @@ Service accounts get `/Users/<application_id>`.
 - **Its description isn't a permitted source yet.** [CLEAN_ROOM.md](../../../CLEAN_ROOM.md) doesn't list the Jupyter project. Wait for the maintainer's answer before opening its documentation or code. Everything else here can start.
 - **Stored as bytes, not `jsonb`.** PostgreSQL's `jsonb` refuses the character U+0000, and loses the order of fields.
 - **The source format** has one text file with cells between separator lines, for Python, SQL, Scala and R. The rules come from Databricks' public documentation. Record the pages in `docs/compat/api.md`, in your own words.
-- **The language** is the notebook's. A cell in another language starts with `%sql`, `%md` and so on, and is kept as it is.
-- **Without losing cells means:** source in and out gives the same text, apart from line endings. Jupyter in and out gives the same cells, IDs, metadata, attachments and outputs. Jupyter to source leaves out outputs, because that format has none.
+- **The language** belongs to each version. A cell in another language starts with `%sql`, `%md` and so on, and is kept as it is.
+- **Without losing cells means:**
+
+| From | To | Result |
+|---|---|---|
+| Source | Source | The same text, apart from line endings |
+| Jupyter | Jupyter | The same cells, IDs, metadata, attachments and outputs |
+| Source | Jupyter | The same cells |
+| Jupyter | Source | The same cells without outputs, which the format doesn't have |
+| Jupyter with raw cells, attachments, or a line in a cell that looks like a separator | Source | Refused, with the number of the cell, because something would be lost |
 
 ### Operations
 
@@ -53,12 +64,12 @@ The six in `api/operations.json`: delete, export, get-status, import, list and m
 
 | What | DataWell |
 |---|---|
-| Formats | `SOURCE`, `JUPYTER`, `AUTO` and `RAW`. `DBC`, `HTML` and `R_MARKDOWN` are refused by name. |
-| `AUTO` | A notebook if the content is one, otherwise a file. |
-| `RAW` | Always a file. |
+| Formats | `SOURCE`, `JUPYTER` and `AUTO`. The others are refused by name. |
+| `AUTO` | Jupyter if it is JSON with `nbformat` 4. Source if the first line is that format's header, which also gives the language. Otherwise refused. When exporting, `AUTO` is `SOURCE`. |
+| `notebooks_modified_after` | Milliseconds. Shows notebooks changed at that time or later. Folders are always shown. |
 | No format | `SOURCE`, which needs a `language` for a notebook |
-| Largest content | 10 MB after decoding |
-| Existing path | `RESOURCE_ALREADY_EXISTS`, unless `overwrite`. Never replaces a folder, or one kind with another. |
+| Largest content | 10 MiB after decoding. `httpapi.Read` stops at 1 MiB, so only this operation gets a higher limit of 15 MiB. |
+| Existing path | `RESOURCE_ALREADY_EXISTS`, unless `overwrite`. Never replaces a folder. |
 | Overwriting | A new version of the same notebook. Its ID and permissions stay. |
 | `mkdirs` | Also makes the folders above. An existing folder is fine. |
 | Deleting a folder that isn't empty | Needs `recursive`, and `CAN_MANAGE` on the folder. All of it or nothing. |
@@ -70,7 +81,8 @@ Moving, renaming and versions aren't in the compatible API. They go under `/data
 
 - **Every save that changes something makes a version,** with who and when.
 - **Kept:** the last 100, and all from the last 30 days. Administrators can't change that yet.
-- **Restoring** makes a new version from an old one, so nothing is lost.
+- **Seeing old versions needs `CAN_EDIT`,** because they can hold something that was removed before sharing.
+- **Restoring** makes a new version from an old one, with its language, so nothing is lost. It needs `CAN_EDIT` and names the current version, like a save.
 - **A save names the version it started from.** If someone saved meanwhile, the answer is 409 and nothing is overwritten. The compatible import has no such field, so `overwrite` always wins there, and the old content stays as a version.
 - **Deleting is final,** with all versions. A bin is a later idea.
 
@@ -80,16 +92,16 @@ A Jupyter file can hold HTML and scripts. **B1 stores output and gives it back o
 
 ### Not in B1
 
-Pages in the app (B3), running (B2), Git (B5), archives of whole folders (I1) and two people typing at once.
+Pages in the app (B3), running (B2), Git (B5), archives of whole folders (I1), ordinary files (the brief doesn't have them, so ask on the issue first) and two people typing at once.
 
 ## Tables
 
 One migration, with the next free number when it merges:
 
-- `workspace_objects`: ID (a number, for `object_id`), kind, parent, name, language, creator, times, current version. A name is unique in its folder.
-- `workspace_versions`: object, number, content hash, who, when.
+- `workspace_objects`: ID (a number, for `object_id`), kind, parent, name, creator, times, current version. A name is unique in its folder.
+- `workspace_versions`: object, number, language, content hash, who, when.
 - `workspace_contents`: hash, bytes. Removed when no version uses it.
-- Rows in `object_kinds` and `object_levels`, and `/Shared` with `CAN_READ` for `users`.
+- Rows in `object_kinds` and `object_levels`, and `/Shared` with `CAN_READ` for the group whose `built_in` is `everyone`.
 
 Every object also has its row in `objects`, made in the same transaction. Lists use `access_rank` in their `WHERE`.
 

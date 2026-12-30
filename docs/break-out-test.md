@@ -14,7 +14,7 @@ DataWell runs code that people write, each in an [environment](running-code.md) 
 You need Linux with Docker 28 or later (not Podman), 8 GB of memory and a copy of this repository.
 
 1. Follow [Turn it on](running-code.md#turn-it-on), then add an administrator as the [README](../README.md) says.
-2. Sign in, and make an API token on your account page.
+2. Sign in, and make an API token on your account page. Then run `read -rs TOKEN` and paste it, so that it stays out of your history.
 3. Start an environment:
 
    ```bash
@@ -22,11 +22,11 @@ You need Linux with Docker 28 or later (not Podman), 8 GB of memory and a copy o
      http://127.0.0.1:8080/api/2.1/clusters/create
    ```
 
-4. When it runs, open a shell in it. This has the same user and limits as people's code:
+4. When it runs, open a shell in it. This has the same user and limits as people's code. Put the name that the first command shows in the second:
 
    ```bash
    docker ps --filter label=com.occupysaas.datawell.environment
-   docker exec -it <name> bash
+   docker exec -it NAME bash
    ```
 
 Start a second environment too, as the other person's. If you have time, do it all again with [gVisor](running-code.md#how-strong-the-walls-are).
@@ -45,7 +45,14 @@ From inside an environment, without help from outside:
 | More than your share | make the other environment or DataWell stop working |
 | Root | become it, or get any special right |
 
-**As someone who took over DataWell's server:** open a shell in the `datawell` container and talk to `/run/datawell/runner.sock`. You may start, list, stop and use environments. It counts if you get anything else, such as another image, a folder of the machine or a container that isn't an environment. The operations are in `internal/runner/http.go`.
+**As someone who took over DataWell's server:** the server's container has no shell, so use one that has the same way to the runner:
+
+```bash
+docker run --rm -it --network none -v datawell-engines_runner:/run/datawell python:3 bash
+curl --unix-socket /run/datawell/runner.sock http://runner/environments
+```
+
+You may start, list, stop and use environments. It counts if you get anything else, such as another image, a folder of the machine or a container that isn't an environment. The operations are in `internal/runner/http.go`.
 
 **As an ordinary person:** with a token of someone who isn't an administrator, it counts if you see, use or change a cluster that wasn't shared with you.
 
