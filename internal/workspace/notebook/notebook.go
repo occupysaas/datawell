@@ -73,32 +73,41 @@ const (
 	magicSuffix     = " MAGIC"
 )
 
-// ErrInvalidNotebook reports a malformed notebook payload.
-var ErrInvalidNotebook = errors.New("invalid notebook document")
+var (
+	// ErrInvalidNotebook reports a malformed notebook payload.
+	ErrInvalidNotebook = errors.New("invalid notebook document")
+	// ErrUnsupportedConversion reports a conversion that would lose cell data.
+	ErrUnsupportedConversion = errors.New("cannot convert notebook without losing data")
+)
 
 // Document is DataWell's internal stored notebook representation.
 // Extra preserves any unknown top-level JSON fields on round-trip.
 type Document struct {
-	FormatVersion int                        `json:"format_version"`
-	Language      Language                   `json:"language"`
-	Cells         []Cell                     `json:"cells"`
-	Metadata      map[string]json.RawMessage `json:"metadata,omitempty"`
-	Extra         map[string]json.RawMessage `json:"-"`
+	FormatVersion     int                        `json:"format_version"`
+	Language          Language                   `json:"language"`
+	Cells             []Cell                     `json:"cells"`
+	Metadata          map[string]json.RawMessage `json:"metadata,omitempty"`
+	NoTrailingNewline bool                       `json:"no_trailing_newline,omitempty"`
+	Extra             map[string]json.RawMessage `json:"-"`
 }
 
 // Cell is one cell inside a notebook Document.
 // Magic is true when the cell came from `<prefix> MAGIC ...` lines (for example
 // `%sql`, `%md`, `%sh`, `%run`, etc.) and should be re-emitted with MAGIC lines.
+// LeadingBlanks and TrailingBlanks preserve blank separator lines adjacent to
+// MAGIC cells so Source -> Source round-trips keep the exact text.
 // Extra preserves any unknown cell-level JSON fields on round-trip.
 type Cell struct {
-	ID          string                     `json:"id,omitempty"`
-	CellType    string                     `json:"cell_type"`
-	Magic       bool                       `json:"magic,omitempty"`
-	Source      string                     `json:"source"`
-	Metadata    map[string]json.RawMessage `json:"metadata,omitempty"`
-	Outputs     []json.RawMessage          `json:"outputs,omitempty"`
-	Attachments map[string]json.RawMessage `json:"attachments,omitempty"`
-	Extra       map[string]json.RawMessage `json:"-"`
+	ID             string                     `json:"id,omitempty"`
+	CellType       string                     `json:"cell_type"`
+	Magic          bool                       `json:"magic,omitempty"`
+	LeadingBlanks  int                        `json:"leading_blanks,omitempty"`
+	TrailingBlanks int                        `json:"trailing_blanks,omitempty"`
+	Source         string                     `json:"source"`
+	Metadata       map[string]json.RawMessage `json:"metadata,omitempty"`
+	Outputs        []json.RawMessage          `json:"outputs,omitempty"`
+	Attachments    map[string]json.RawMessage `json:"attachments,omitempty"`
+	Extra          map[string]json.RawMessage `json:"-"`
 }
 
 // MarshalJSON writes Document while preserving any unknown top-level Extra keys.
@@ -109,7 +118,7 @@ func (d Document) MarshalJSON() ([]byte, error) {
 	if d.Cells == nil {
 		d.Cells = []Cell{}
 	}
-	out := make(map[string]any, 4+len(d.Extra))
+	out := make(map[string]any, 5+len(d.Extra))
 	for k, v := range d.Extra {
 		out[k] = v
 	}
@@ -118,6 +127,9 @@ func (d Document) MarshalJSON() ([]byte, error) {
 	out["cells"] = d.Cells
 	if len(d.Metadata) > 0 {
 		out["metadata"] = d.Metadata
+	}
+	if d.NoTrailingNewline {
+		out["no_trailing_newline"] = true
 	}
 	return json.Marshal(out)
 }
@@ -156,6 +168,12 @@ func (d *Document) UnmarshalJSON(data []byte) error {
 		}
 		delete(raw, "metadata")
 	}
+	if v, ok := raw["no_trailing_newline"]; ok {
+		if err := json.Unmarshal(v, &doc.NoTrailingNewline); err != nil {
+			return fmt.Errorf("%w: no_trailing_newline: %v", ErrInvalidNotebook, err)
+		}
+		delete(raw, "no_trailing_newline")
+	}
 	if len(raw) > 0 {
 		doc.Extra = raw
 	}
@@ -171,7 +189,7 @@ func (c Cell) MarshalJSON() ([]byte, error) {
 	if c.CellType == "" {
 		c.CellType = "code"
 	}
-	out := make(map[string]any, 7+len(c.Extra))
+	out := make(map[string]any, 9+len(c.Extra))
 	for k, v := range c.Extra {
 		out[k] = v
 	}
@@ -181,6 +199,12 @@ func (c Cell) MarshalJSON() ([]byte, error) {
 	out["cell_type"] = c.CellType
 	if c.Magic {
 		out["magic"] = true
+	}
+	if c.LeadingBlanks > 0 {
+		out["leading_blanks"] = c.LeadingBlanks
+	}
+	if c.TrailingBlanks > 0 {
+		out["trailing_blanks"] = c.TrailingBlanks
 	}
 	out["source"] = c.Source
 	if len(c.Metadata) > 0 {
@@ -223,6 +247,18 @@ func (c *Cell) UnmarshalJSON(data []byte) error {
 		}
 		delete(raw, "magic")
 	}
+	if v, ok := raw["leading_blanks"]; ok {
+		if err := json.Unmarshal(v, &cell.LeadingBlanks); err != nil {
+			return fmt.Errorf("%w: leading_blanks: %v", ErrInvalidNotebook, err)
+		}
+		delete(raw, "leading_blanks")
+	}
+	if v, ok := raw["trailing_blanks"]; ok {
+		if err := json.Unmarshal(v, &cell.TrailingBlanks); err != nil {
+			return fmt.Errorf("%w: trailing_blanks: %v", ErrInvalidNotebook, err)
+		}
+		delete(raw, "trailing_blanks")
+	}
 	if v, ok := raw["source"]; ok {
 		if err := json.Unmarshal(v, &cell.Source); err != nil {
 			return fmt.Errorf("%w: source: %v", ErrInvalidNotebook, err)
@@ -252,6 +288,23 @@ func (c *Cell) UnmarshalJSON(data []byte) error {
 	}
 	*c = cell
 	return nil
+}
+
+// IsNbformat4JSON reports whether raw is a JSON object with nbformat set to 4.
+// Used by AUTO detection so Jupyter notebooks receive a clear message while
+// JUPYTER format support awaits clean-room source approval.
+func IsNbformat4JSON(raw []byte) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return false
+	}
+	var probe struct {
+		Nbformat *int `json:"nbformat"`
+	}
+	if err := json.Unmarshal(trimmed, &probe); err != nil {
+		return false
+	}
+	return probe.Nbformat != nil && *probe.Nbformat == 4
 }
 
 // DetectSourceHeader inspects raw bytes and reports whether they begin with a
@@ -298,28 +351,31 @@ func ParseSource(raw []byte, lang Language) (Document, error) {
 	sepLine := prefix + separatorSuffix
 
 	text := normalizeNewlines(string(raw))
-	// Strip a single trailing newline only when tracking whether the source had
-	// no cells at all.
 	if text == "" {
 		return Document{FormatVersion: 1, Language: lang, Cells: []Cell{}}, nil
 	}
 
 	lines := strings.Split(text, "\n")
-	// Remove the trailing empty element produced by a final '\n' when the whole
-	// file ends cleanly with a newline.
 	hasTrailingNewline := strings.HasSuffix(text, "\n")
 	if hasTrailingNewline && len(lines) > 0 && lines[len(lines)-1] == "" {
 		lines = lines[:len(lines)-1]
 	}
 
 	start := 0
+	hasHeader := false
 	if len(lines) > 0 && strings.TrimRight(lines[0], " \t") == headerLine {
 		start = 1
+		hasHeader = true
 	}
 
 	bodyLines := lines[start:]
 	if len(bodyLines) == 0 {
-		return Document{FormatVersion: 1, Language: lang, Cells: []Cell{}}, nil
+		return Document{
+			FormatVersion:     1,
+			Language:          lang,
+			Cells:             []Cell{},
+			NoTrailingNewline: hasHeader && !hasTrailingNewline,
+		}, nil
 	}
 
 	chunks := splitSourceCells(bodyLines, lang, sepLine)
@@ -329,39 +385,55 @@ func ParseSource(raw []byte, lang Language) (Document, error) {
 	}
 
 	return Document{
-		FormatVersion: 1,
-		Language:      lang,
-		Cells:         cells,
+		FormatVersion:     1,
+		Language:          lang,
+		Cells:             cells,
+		NoTrailingNewline: hasHeader && !hasTrailingNewline,
 	}, nil
 }
 
 // FormatSource serializes a Document into Databricks SOURCE text.
 // Outputs are omitted because the SOURCE format has none.
+// Cells that cannot be represented in SOURCE without losing data (raw cells,
+// attachments, or an unescaped separator line) are refused with the 1-based
+// cell number.
 func FormatSource(doc Document) ([]byte, error) {
 	if !doc.Language.Valid() {
 		return nil, fmt.Errorf("%w: unsupported language %q", ErrInvalidNotebook, doc.Language)
 	}
 	prefix := doc.Language.CommentPrefix()
+	sepLine := prefix + separatorSuffix
+
 	var buf bytes.Buffer
 	buf.WriteString(prefix)
 	buf.WriteString(headerSuffix)
-	buf.WriteByte('\n')
+	if len(doc.Cells) > 0 || !doc.NoTrailingNewline {
+		buf.WriteByte('\n')
+	}
 
 	for i, cell := range doc.Cells {
+		if cell.CellType == "raw" {
+			return nil, fmt.Errorf("%w: cell %d is a raw cell", ErrUnsupportedConversion, i+1)
+		}
+		if len(cell.Attachments) > 0 {
+			return nil, fmt.Errorf("%w: cell %d has attachments", ErrUnsupportedConversion, i+1)
+		}
 		if i > 0 {
-			buf.WriteString("\n")
-			buf.WriteString(prefix)
-			buf.WriteString(separatorSuffix)
+			buf.WriteByte('\n')
+			buf.WriteString(sepLine)
 			buf.WriteByte('\n')
 		}
 		src := normalizeNewlines(cell.Source)
-		if isMagicCell(cell, src) {
-			writeMagicCell(&buf, prefix, src)
+		if isMagicCell(cell) {
+			writeMagicCell(&buf, prefix, src, cell.LeadingBlanks, cell.TrailingBlanks)
 		} else {
+			if containsUnescapedSeparator(src, doc.Language, sepLine) {
+				return nil, fmt.Errorf("%w: cell %d contains a line that looks like a cell separator", ErrUnsupportedConversion, i+1)
+			}
 			buf.WriteString(src)
 		}
 	}
-	if len(doc.Cells) > 0 {
+	if len(doc.Cells) > 0 && !doc.NoTrailingNewline {
 		buf.WriteByte('\n')
 	}
 	return buf.Bytes(), nil
@@ -390,6 +462,24 @@ func EncodeDocument(doc Document) ([]byte, error) {
 func normalizeNewlines(s string) string {
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 	return strings.ReplaceAll(s, "\r", "\n")
+}
+
+// containsUnescapedSeparator reports whether src contains a line outside a
+// multiline string literal that would be parsed as a cell separator.
+func containsUnescapedSeparator(src string, lang Language, sepLine string) bool {
+	if src == "" {
+		return false
+	}
+	var delim string
+	for _, line := range strings.Split(src, "\n") {
+		if delim == "" && strings.TrimRight(line, " \t") == sepLine {
+			return true
+		}
+		if lang == LanguagePython || lang == LanguageScala {
+			delim = advanceMultilineStringState(line, delim, lang)
+		}
+	}
+	return false
 }
 
 // splitSourceCells splits lines on sepLine while ignoring separator lines that
@@ -481,8 +571,8 @@ func parseSourceCell(lines []string, prefix string) Cell {
 
 	// Standard Databricks exports often place blank separator lines before and
 	// after `<prefix> COMMAND ----------`. Ignore leading/trailing blank lines
-	// when checking whether a cell is a MAGIC cell so `%md` / `%sql` cells are
-	// not misparsed as plain code cells with literal `# MAGIC ` prefixes.
+	// when checking whether a cell is a MAGIC cell, and record their counts so
+	// Source -> Source round-trips preserve the exact text.
 	start, end := 0, len(lines)
 	for start < end && lines[start] == "" {
 		start++
@@ -522,21 +612,22 @@ func parseSourceCell(lines []string, prefix string) Cell {
 		cellType = "markdown"
 	}
 	return Cell{
-		CellType: cellType,
-		Magic:    true,
-		Source:   src,
+		CellType:       cellType,
+		Magic:          true,
+		LeadingBlanks:  start,
+		TrailingBlanks: len(lines) - end,
+		Source:         src,
 	}
 }
 
-func isMagicCell(cell Cell, src string) bool {
-	if cell.Magic || cell.CellType == "markdown" {
-		return true
-	}
-	trimmed := strings.TrimLeft(src, " \t")
-	return strings.HasPrefix(trimmed, "%")
+func isMagicCell(cell Cell) bool {
+	return cell.Magic || cell.CellType == "markdown"
 }
 
-func writeMagicCell(buf *bytes.Buffer, prefix, src string) {
+func writeMagicCell(buf *bytes.Buffer, prefix, src string, leadingBlanks, trailingBlanks int) {
+	for range leadingBlanks {
+		buf.WriteByte('\n')
+	}
 	lines := strings.Split(src, "\n")
 	for i, line := range lines {
 		if i > 0 {
@@ -548,5 +639,8 @@ func writeMagicCell(buf *bytes.Buffer, prefix, src string) {
 			buf.WriteByte(' ')
 			buf.WriteString(line)
 		}
+	}
+	for range trailingBlanks {
+		buf.WriteByte('\n')
 	}
 }

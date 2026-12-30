@@ -46,15 +46,17 @@ Where the [permitted sources](../../CLEAN_ROOM.md#permitted-sources) leave somet
 
 | What | DataWell |
 |---|---|
-| `/` and `/Users` | Always exist; nobody deletes, moves, or modifies them. Listing shows only what the caller may see. |
-| `/Users/<email>` or `/Users/<application_id>` | Created lazily on first workspace use; the owner has `CAN_MANAGE` and others do not see it. |
-| `/Shared` | Everyone (`users`) has `CAN_READ`; administrators decide who may edit or manage it. |
+| `/` and `/Users` | Always exist and are not objects (no row in `objects`, so no permissions pass down). Everyone may list them and sees only what they may; nobody can share, move, or delete them. |
+| `/Users/<email>` or `/Users/<application_id>` | Created lazily on first workspace use; the owner has `CAN_MANAGE` and others do not see it (except administrators, who see everything). |
+| `/Shared` | Everyone (`users`) has `CAN_READ`; administrators decide who may edit or manage it; nobody can move or delete it. |
 | New items in `/` | Administrators only. |
-| `/Workspace/...` prefix | Normalized identically to `/...`. |
-| Segment names | Up to 255 characters; case-sensitive; no `/`, control characters, bidirectional overrides, `.`, or `..`. |
-| Formats | `SOURCE`, `AUTO` (notebook when the Databricks source header is present, otherwise file), and `RAW` (always file). `DBC`, `HTML`, and `R_MARKDOWN` are refused by name. `JUPYTER` is refused by name until the Jupyter specification is added to `CLEAN_ROOM.md`. |
-| Largest content | 10 MB after base64 decoding (`413 MAX_REQUEST_SIZE_EXCEEDED` above that). |
-| Overwriting | Preserves `object_id`, creation time, and permissions; creates a new version when content or language changes. Never replaces a folder or switches kind (`NOTEBOOK` vs `FILE`). |
+| `/Workspace/...` prefix | Normalized identically to `/...`. Nothing directly in `/` can be named `Workspace`. |
+| Segment names & paths | Up to 255 characters; non-empty; case-sensitive; no `/`, control characters, bidirectional overrides, `.`, or `..`. A single trailing `/` is ignored; two slashes in a row (`//`) are refused. |
+| Hidden folders | Any path through a hidden folder returns 404 (including `mkdirs` and `import`) before revealing what exists there. If someone manages a notebook shared without its folder, `GET /api/2.0/permissions/...` still shows who has inherited access from above while omitting `inherited_from_object` for hidden ancestors. |
+| Formats | `SOURCE`, `AUTO` (detects `SOURCE` from the Databricks header line, or reports `JUPYTER` unsupported on `nbformat` 4 JSON; refuses other input; exports as `SOURCE`), and `JUPYTER` (refused by name until the Jupyter specification is added to `CLEAN_ROOM.md`). Ordinary files are not in B1; `RAW`, `DBC`, `HTML`, and `R_MARKDOWN` are refused by name. |
+| `notebooks_modified_after` | Milliseconds; shows notebooks modified at that timestamp or later (`>=`). Folders are always shown. |
+| Largest content | 10 MiB after base64 decoding (`413 MAX_REQUEST_SIZE_EXCEEDED` above that); `import` allows a 15 MiB JSON request body while other operations keep the 1 MiB limit. |
+| Overwriting | Preserves `object_id`, creation time, and permissions; creates a new version when content or language changes. Never replaces a folder. |
 | Deleting non-empty folders | Requires `recursive: true` and `CAN_MANAGE` on the folder; deletes the whole subtree atomically or nothing. |
-| Versions | Full copy per save stored as raw bytes in PostgreSQL (preserving U+0000 and unknown fields; deduplicated by SHA-256). Retains the last 100 versions and all versions from the last 30 days. Restoring creates a new version; saving via DataWell's own endpoint checks `baseVersion` and answers 409 on conflict. |
-| Moving, renaming, versions, shared list | Under `/datawell/1/workspace/...` in `api/openapi.json`. Notebook content and outputs are returned only as JSON, never served as an HTML page. |
+| Versions | Full copy per save stored as raw bytes in PostgreSQL (preserving U+0000 and unknown fields; deduplicated by SHA-256), with `language` recorded on each version. Retains the last 100 versions and all versions from the last 30 days. Viewing old versions requires `CAN_EDIT`. Restoring creates a new version with the target version's language, requires `CAN_EDIT`, and checks `baseVersion` (409 on conflict), like a save. |
+| Moving, renaming, versions, shared list | Under `/datawell/1/workspace/...` in `api/openapi.json`. Moves run one at a time under a whole-workspace advisory lock, updating `workspace_objects` and `objects` together. Notebook content and outputs are returned only as JSON, never served as an HTML page. |

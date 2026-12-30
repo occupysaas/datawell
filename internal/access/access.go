@@ -88,19 +88,22 @@ func (s *Service) get(w http.ResponseWriter, r *http.Request, u auth.User) error
 	if err := Check(r.Context(), s.DB, u.ID, kind, id, manage); err != nil {
 		return err
 	}
-	return s.answer(w, r, kind, id)
+	return s.answer(w, r, u.ID, kind, id)
 }
 
 func address(kind, id string) string { return "/" + kind + "/" + id }
 
 // answer lists who may do what, with what comes from the objects above.
-func (s *Service) answer(w http.ResponseWriter, r *http.Request, kind, id string) error {
+// If person may not see an ancestor object, inherited permissions from that
+// ancestor are still shown, but inherited_from_object omits which object it is.
+func (s *Service) answer(w http.ResponseWriter, r *http.Request, person int64, kind, id string) error {
 	rows, err := s.DB.Query(r.Context(), `
 		SELECT coalesce(u.email::text, ''), coalesce(u.application_id::text, ''), coalesce(group_name(g), ''),
-			coalesce(u.display_name, ''), p.level, up.kind, up.id
+			coalesce(u.display_name, ''), p.level, up.kind, up.id,
+			access_rank($3, up.kind, up.id) > 0
 		FROM object_and_parents($1, $2) up JOIN object_grants p ON p.kind = up.kind AND p.id = up.id
 		LEFT JOIN users u USING (user_id) LEFT JOIN groups g USING (group_id)
-		ORDER BY g.name NULLS FIRST, u.display_name, coalesce(u.user_id, g.group_id), (up.kind, up.id) = ($1, $2) DESC`, kind, id)
+		ORDER BY g.name NULLS FIRST, u.display_name, coalesce(u.user_id, g.group_id), (up.kind, up.id) = ($1, $2) DESC`, kind, id, person)
 	if err != nil {
 		return err
 	}
@@ -109,7 +112,8 @@ func (s *Service) answer(w http.ResponseWriter, r *http.Request, kind, id string
 	last := ""
 	for rows.Next() {
 		var email, application, group, name, level, fromKind, fromID string
-		if err := rows.Scan(&email, &application, &group, &name, &level, &fromKind, &fromID); err != nil {
+		var canSeeSource bool
+		if err := rows.Scan(&email, &application, &group, &name, &level, &fromKind, &fromID, &canSeeSource); err != nil {
 			return err
 		}
 		if who := email + "\x00" + application + "\x00" + group; who != last || len(list) == 0 {
@@ -121,7 +125,7 @@ func (s *Service) answer(w http.ResponseWriter, r *http.Request, kind, id string
 		}
 		inherited := fromKind != kind || fromID != id
 		p := compatible.IamPermission{PermissionLevel: new(Level(level)), Inherited: &inherited}
-		if inherited {
+		if inherited && canSeeSource {
 			p.InheritedFromObject = &[]string{address(fromKind, fromID)}
 		}
 		all := list[len(list)-1].AllPermissions
@@ -199,7 +203,7 @@ func (s *Service) change(w http.ResponseWriter, r *http.Request, u auth.User, li
 	if err != nil {
 		return err
 	}
-	return s.answer(w, r, kind, id)
+	return s.answer(w, r, u.ID, kind, id)
 }
 
 func grant(ctx context.Context, tx pgx.Tx, kind, id string, entry compatible.IamAccessControlRequest) error {

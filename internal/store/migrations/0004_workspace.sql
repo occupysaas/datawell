@@ -1,4 +1,4 @@
--- Workspace folders, notebooks, files, and full-copy versions (B1).
+-- Workspace folders, notebooks, and full-copy versions (B1).
 
 CREATE TABLE workspace_contents (
     content_hash bytea PRIMARY KEY,
@@ -8,13 +8,9 @@ CREATE TABLE workspace_contents (
 
 CREATE TABLE workspace_objects (
     object_id       bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    kind            text NOT NULL CHECK (kind IN ('directories', 'notebooks', 'files')),
+    kind            text NOT NULL CHECK (kind IN ('directories', 'notebooks')),
     parent_id       bigint REFERENCES workspace_objects (object_id) ON DELETE CASCADE,
     name            text NOT NULL,
-    language        text NOT NULL DEFAULT '' CHECK (
-        (kind = 'notebooks' AND language IN ('PYTHON', 'SQL', 'SCALA', 'R'))
-        OR (kind <> 'notebooks' AND language = '')
-    ),
     creator_id      bigint REFERENCES users (user_id),
     created_at      timestamptz NOT NULL DEFAULT now(),
     modified_at     timestamptz NOT NULL DEFAULT now(),
@@ -30,6 +26,7 @@ CREATE INDEX workspace_objects_kind_modified ON workspace_objects (kind, modifie
 CREATE TABLE workspace_versions (
     object_id    bigint NOT NULL REFERENCES workspace_objects (object_id) ON DELETE CASCADE,
     version      integer NOT NULL CHECK (version > 0),
+    language     text NOT NULL CHECK (language IN ('PYTHON', 'SQL', 'SCALA', 'R')),
     content_hash bytea NOT NULL REFERENCES workspace_contents (content_hash),
     saved_by     bigint REFERENCES users (user_id),
     saved_at     timestamptz NOT NULL DEFAULT now(),
@@ -40,45 +37,39 @@ CREATE INDEX workspace_versions_hash ON workspace_versions (content_hash);
 CREATE INDEX workspace_versions_saved_at ON workspace_versions (object_id, saved_at);
 
 -- Register workspace object kinds and permission levels in A1's tables.
--- All three kinds share identical level names so access_rank inherits cleanly
--- from folders to notebooks and files.
+-- Both kinds share identical level names so access_rank inherits cleanly
+-- from folders to notebooks.
 INSERT INTO object_kinds VALUES
     ('directories', 'directory'),
-    ('notebooks', 'notebook'),
-    ('files', 'file');
+    ('notebooks', 'notebook');
 
 INSERT INTO object_levels (kind, level, rank)
 SELECT kind, level, rank
 FROM (VALUES ('CAN_READ', 1), ('CAN_RUN', 2), ('CAN_EDIT', 3), ('CAN_MANAGE', 4)) AS l (level, rank),
-     unnest(ARRAY['directories', 'notebooks', 'files']) AS kind;
+     unnest(ARRAY['directories', 'notebooks']) AS kind;
 
--- Seed system roots: /, /Users, and /Shared (readable by everyone).
+-- Seed system roots: /, /Users, and /Shared.
+-- / and /Users are not objects: they have no row in objects so no permissions
+-- can be attached to them or pass down from them. /Shared is a real object
+-- readable by everyone (group with built_in = 'everyone').
 DO $$
 DECLARE
     root_id   bigint;
-    users_id  bigint;
     shared_id bigint;
 BEGIN
     INSERT INTO workspace_objects (kind, parent_id, name)
     VALUES ('directories', NULL, '')
     RETURNING object_id INTO root_id;
 
-    INSERT INTO objects (kind, id, parent_kind, parent_id)
-    VALUES ('directories', root_id::text, NULL, NULL);
-
     INSERT INTO workspace_objects (kind, parent_id, name)
-    VALUES ('directories', root_id, 'Users')
-    RETURNING object_id INTO users_id;
-
-    INSERT INTO objects (kind, id, parent_kind, parent_id)
-    VALUES ('directories', users_id::text, 'directories', root_id::text);
+    VALUES ('directories', root_id, 'Users');
 
     INSERT INTO workspace_objects (kind, parent_id, name)
     VALUES ('directories', root_id, 'Shared')
     RETURNING object_id INTO shared_id;
 
     INSERT INTO objects (kind, id, parent_kind, parent_id)
-    VALUES ('directories', shared_id::text, 'directories', root_id::text);
+    VALUES ('directories', shared_id::text, NULL, NULL);
 
     INSERT INTO object_grants (kind, id, level, group_id)
     SELECT 'directories', shared_id::text, 'CAN_READ', group_id

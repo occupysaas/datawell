@@ -2132,6 +2132,16 @@
               }
             }
           },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "404": {
             "description": "Not Found",
             "content": {
@@ -2207,6 +2217,16 @@
               }
             }
           },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "404": {
             "description": "Not Found",
             "content": {
@@ -2244,7 +2264,7 @@
           }
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
@@ -2935,8 +2955,7 @@
         "type": "string",
         "enum": [
           "directories",
-          "notebooks",
-          "files"
+          "notebooks"
         ]
       },
       "WorkspaceObject": {
@@ -3062,6 +3081,7 @@
         "type": "object",
         "required": [
           "version",
+          "language",
           "savedBy",
           "savedByName",
           "savedAt",
@@ -3070,6 +3090,9 @@
         "properties": {
           "version": {
             "type": "integer"
+          },
+          "language": {
+            "$ref": "#/components/schemas/WorkspaceLanguage"
           },
           "savedBy": {
             "type": "integer",
@@ -3157,6 +3180,9 @@
       },
       "WorkspaceRestoreRequest": {
         "type": "object",
+        "required": [
+          "baseVersion"
+        ],
         "properties": {
           "baseVersion": {
             "type": "integer"

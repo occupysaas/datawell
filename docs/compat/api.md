@@ -34,7 +34,8 @@ Rules for Databricks' `SOURCE` text format come from Databricks' public document
 - A source file begins with `<prefix> Databricks notebook source`, where `<prefix>` is `#` (Python, R), `--` (SQL), or `//` (Scala).
 - Cells are separated by `<prefix> COMMAND ----------` lines outside multiline string literals.
 - Cells in another language (such as `%md`, `%sql`, `%python`, `%scala`, `%r`, `%sh`, `%fs`, `%run`) prefix each line with `<prefix> MAGIC ` (or `<prefix> MAGIC` for blank lines).
-- Outputs are omitted when exporting to `SOURCE`, because the text format has no output section.
+- `SOURCE` in and out preserves the same text, apart from line endings.
+- Outputs are omitted when exporting to `SOURCE`, because the text format has no output section. Raw cells, attachments, or a line in a cell that looks like a cell separator are refused with the cell number rather than silently losing data.
 
 ## Differences to know
 

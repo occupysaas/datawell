@@ -418,9 +418,16 @@ func TestPermissionsOfObjects(t *testing.T) {
 	const path = "/api/2.0/permissions/reports/7"
 	got := mei.want(200, "GET", path, "")
 	strict[compatible.IamObjectPermissions](got)
+	inheritedPerm := got.at("access_control_list", 1, "all_permissions", 0).(map[string]any)
 	if got.at("object_type") != "report" || got.texts(got.at("access_control_list"), "display_name") != "Mei Tanaka, Noam Levy, <nil>" ||
-		got.at("access_control_list", 1, "all_permissions", 0, "inherited_from_object", 0) != "/folders/1" {
+		inheritedPerm["inherited"] != true || inheritedPerm["inherited_from_object"] != nil {
 		t.Errorf("permissions = %v", got.body)
+	}
+	// Someone who can see the ancestor folder also sees which one the grant came from.
+	adaGot := ada.want(200, "GET", path, "")
+	strict[compatible.IamObjectPermissions](adaGot)
+	if adaGot.at("access_control_list", 1, "all_permissions", 0, "inherited_from_object", 0) != "/folders/1" {
+		t.Errorf("admin permissions = %v", adaGot.body)
 	}
 	strict[compatible.IamGetPermissionLevelsResponse](mei.want(200, "GET", path+"/permissionLevels", ""))
 

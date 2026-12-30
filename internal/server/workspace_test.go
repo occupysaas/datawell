@@ -59,10 +59,34 @@ func TestWorkspaceFoldersPathsAndSystemRoots(t *testing.T) {
 	strict[compatible.WorkspaceObjectInfo](root)
 	equal(t, "root type", root.at("object_type"), "DIRECTORY")
 	equal(t, "root path", root.at("path"), "/")
+	rootID := number(root.at("object_id"))
 
-	// /Workspace/... normalizes identically to /...
+	usersRoot := mei.want(200, "GET", wsCompat+"get-status?path=/Users", "")
+	usersID := number(usersRoot.at("object_id"))
+
+	// / and /Users are NOT objects (no row in objects), so nobody — not even an
+	// administrator — can view or attach permissions on them via A1.
+	ada.want(404, "GET", "/api/2.0/permissions/directories/"+rootID, "")
+	ada.want(404, "GET", "/api/2.0/permissions/directories/"+usersID, "")
+	ada.want(404, "PATCH", "/api/2.0/permissions/directories/"+rootID, `{"access_control_list":[{"group_name":"users","permission_level":"CAN_EDIT"}]}`)
+	ada.want(404, "PATCH", "/api/2.0/permissions/directories/"+usersID, `{"access_control_list":[{"group_name":"users","permission_level":"CAN_EDIT"}]}`)
+
+	// /Shared IS an object with CAN_READ for everyone; admin can manage it.
+	sharedRoot := mei.want(200, "GET", wsCompat+"get-status?path=/Shared", "")
+	sharedID := number(sharedRoot.at("object_id"))
+	ada.want(200, "GET", "/api/2.0/permissions/directories/"+sharedID, "")
+
+	// /Workspace/... normalizes identically to /..., trailing '/' is ignored.
 	wsRoot := mei.want(200, "GET", wsCompat+"get-status?path=/Workspace", "")
 	equal(t, "/Workspace path", wsRoot.at("path"), "/")
+	wsRootSlash := mei.want(200, "GET", wsCompat+"get-status?path=/Workspace/", "")
+	equal(t, "/Workspace/ path", wsRootSlash.at("path"), "/")
+	sharedSlash := mei.want(200, "GET", wsCompat+"get-status?path=/Shared/", "")
+	equal(t, "/Shared/ path", sharedSlash.at("path"), "/Shared")
+
+	// Nothing in '/' can be named 'Workspace'.
+	ada.want(400, "POST", wsCompat+"mkdirs", `{"path":"/Workspace/Workspace"}`)
+	ada.want(400, "POST", wsCompat+"import", importJSON("/Workspace/Workspace", "SOURCE", "PYTHON", "x = 1\n", false))
 
 	// Listing / shows Shared and Users.
 	top := mei.want(200, "GET", wsCompat+"list?path=/", "")
@@ -73,6 +97,12 @@ func TestWorkspaceFoldersPathsAndSystemRoots(t *testing.T) {
 	meiUsers := mei.want(200, "GET", wsCompat+"list?path=/Users", "")
 	equal(t, "mei sees only own home", meiUsers.texts(meiUsers.at("objects"), "path"), "/Users/mei@example.com")
 
+	// Administrator sees all home folders in /Users.
+	adaUsers := ada.want(200, "GET", wsCompat+"list?path=/Users", "")
+	if !strings.Contains(adaUsers.texts(adaUsers.at("objects"), "path"), "/Users/mei@example.com") {
+		t.Errorf("admin did not see mei's home folder in /Users: %v", adaUsers.texts(adaUsers.at("objects"), "path"))
+	}
+
 	// Service account gets /Users/<application_id>.
 	robotUsers := robot.want(200, "GET", wsCompat+"list?path=/Users", "")
 	equal(t, "robot sees own home", robotUsers.texts(robotUsers.at("objects"), "path"), "/Users/"+appID)
@@ -82,30 +112,48 @@ func TestWorkspaceFoldersPathsAndSystemRoots(t *testing.T) {
 	missingMsg := noam.want(404, "GET", wsCompat+"get-status?path=/Users/nobody@example.com", "").at("message")
 	equal(t, "hidden matches missing", hiddenMsg, missingMsg)
 
-	// Hidden non-folder existence oracle regression: mkdirs on a hidden notebook
-	// path must answer 404 (never 400 RESOURCE_ALREADY_EXISTS).
+	// Path through a hidden folder gives 404 for mkdirs and imports before saying
+	// anything about what exists there, and /Users/<hidden> matches /Users/<missing>.
 	mei.want(200, "POST", wsCompat+"import", importJSON("/Users/mei@example.com/private_nb", "SOURCE", "PYTHON", "x = 1\n", false))
 	mkdirHidden := noam.want(404, "POST", wsCompat+"mkdirs", `{"path":"/Users/mei@example.com/private_nb"}`).at("message")
 	equal(t, "mkdirs on hidden notebook matches missing", mkdirHidden, missingMsg)
 	noam.want(404, "POST", wsCompat+"mkdirs", `{"path":"/Users/mei@example.com/private_nb/child"}`)
+	noam.want(404, "POST", wsCompat+"mkdirs", `{"path":"/Users/mei@example.com/newsub"}`)
+	noam.want(404, "POST", wsCompat+"mkdirs", `{"path":"/Users/nobody@example.com/newsub"}`)
+	noam.want(404, "POST", wsCompat+"import", importJSON("/Users/mei@example.com/private_nb", "SOURCE", "PYTHON", "x = 2\n", false))
+	noam.want(404, "POST", wsCompat+"import", importJSON("/Users/mei@example.com/brand_new", "SOURCE", "PYTHON", "x = 2\n", false))
+	noam.want(404, "POST", wsCompat+"import", importJSON("/Users/nobody@example.com/brand_new", "SOURCE", "PYTHON", "x = 2\n", false))
+	// Direct child under /Users: hidden and missing both answer 403 (zero email oracle).
+	noam.want(403, "POST", wsCompat+"mkdirs", `{"path":"/Users/mei@example.com"}`)
+	noam.want(403, "POST", wsCompat+"mkdirs", `{"path":"/Users/nobody@example.com"}`)
+	noam.want(403, "POST", wsCompat+"import", importJSON("/Users/mei@example.com", "SOURCE", "PYTHON", "x = 1\n", false))
+	noam.want(403, "POST", wsCompat+"import", importJSON("/Users/nobody@example.com", "SOURCE", "PYTHON", "x = 1\n", false))
 	mei.want(200, "POST", wsCompat+"delete", `{"path":"/Users/mei@example.com/private_nb"}`)
 
-	// New top-level items in / are administrators only.
+	// New top-level items in / are administrators only; top-level folders in /
+	// do not spuriously appear in /datawell/1/workspace/shared.
 	mei.want(403, "POST", wsCompat+"mkdirs", `{"path":"/TeamA"}`)
 	ada.want(200, "POST", wsCompat+"mkdirs", `{"path":"/TeamA/sub/leaf"}`)
 	equal(t, "leaf exists for admin", ada.want(200, "GET", wsCompat+"get-status?path=/Workspace/TeamA/sub/leaf", "").at("path"), "/TeamA/sub/leaf")
 	mei.want(404, "GET", wsCompat+"get-status?path=/TeamA", "")
+	adaShared := ada.want(200, "GET", wsNative+"shared", "")
+	if strings.Contains(adaShared.texts(adaShared.at("objects"), "path"), "/TeamA") {
+		t.Errorf("top-level folder /TeamA should not appear in /shared: %v", adaShared.texts(adaShared.at("objects"), "path"))
+	}
 
-	// Nobody can create arbitrary entries directly in /Users or delete system roots.
+	// Nobody can create arbitrary entries directly in /Users or delete/move system roots.
 	ada.want(403, "POST", wsCompat+"mkdirs", `{"path":"/Users/arbitrary"}`)
 	for _, sysPath := range []string{"/", "/Users", "/Shared"} {
 		ada.want(400, "POST", wsCompat+"delete", fmt.Sprintf(`{"path":%q,"recursive":true}`, sysPath))
 	}
+	for _, sysID := range []string{rootID, usersID, sharedID} {
+		ada.want(400, "POST", wsNative+"objects/"+sysID+"/move", `{"destinationPath":"/MovedRoot"}`)
+	}
 
-	// Names are case-sensitive; invalid segments are rejected.
+	// Names are case-sensitive; invalid segments and consecutive slashes are rejected.
 	mei.want(200, "POST", wsCompat+"mkdirs", `{"path":"/Users/mei@example.com/Alpha"}`)
 	mei.want(200, "POST", wsCompat+"mkdirs", `{"path":"/Users/mei@example.com/alpha"}`)
-	homeList := mei.want(200, "GET", wsCompat+"list?path=/Users/mei@example.com", "")
+	homeList := mei.want(200, "GET", wsCompat+"list?path=/Users/mei@example.com/", "")
 	equal(t, "case-sensitive folders", homeList.texts(homeList.at("objects"), "path"), "/Users/mei@example.com/Alpha, /Users/mei@example.com/alpha")
 
 	// Existing folder mkdirs is idempotent.
@@ -113,10 +161,13 @@ func TestWorkspaceFoldersPathsAndSystemRoots(t *testing.T) {
 
 	for _, badPath := range []string{
 		"",
+		"//",
+		"/Workspace//",
 		"relative/path",
 		"/Users/mei@example.com/..",
 		"/Users/mei@example.com/.",
 		"/Users/mei@example.com//double",
+		"/Users/mei@example.com/Alpha//",
 		"/Users/mei@example.com/bad\x01name",
 		"/Users/mei@example.com/bidi\u202ename",
 		"/Users/mei@example.com/" + strings.Repeat("a", 256),
@@ -147,6 +198,10 @@ func TestWorkspaceImportExportFormatsAndLimits(t *testing.T) {
 	wantNormalized := "# Databricks notebook source\nx = \"nul:\x00\"\n# COMMAND ----------\n# MAGIC %sql\n# MAGIC SELECT 1\n"
 	equal(t, "source round-trip", mustUnb64(t, exp.at("content")), wantNormalized)
 
+	// AUTO on export behaves as SOURCE.
+	expAuto := mei.want(200, "GET", wsCompat+"export?format=AUTO&path="+url.QueryEscape(nbPath), "")
+	equal(t, "auto export equals source", mustUnb64(t, expAuto.at("content")), wantNormalized)
+
 	// Existing path without overwrite -> RESOURCE_ALREADY_EXISTS.
 	errExists := mei.want(400, "POST", wsCompat+"import", importJSON(nbPath, "SOURCE", "PYTHON", "y = 2", false))
 	equal(t, "error_code", errExists.at("error_code"), "RESOURCE_ALREADY_EXISTS")
@@ -157,32 +212,28 @@ func TestWorkspaceImportExportFormatsAndLimits(t *testing.T) {
 	equal(t, "id preserved", number(st2.at("object_id")), origID)
 	equal(t, "created_at preserved", st2.at("created_at"), origCreated)
 
-	// Cannot replace notebook with FILE or overwrite a folder.
-	mei.want(400, "POST", wsCompat+"import", importJSON(nbPath, "RAW", "", "raw bytes", true))
+	// Cannot overwrite a folder or mkdirs over a notebook.
 	mei.want(200, "POST", wsCompat+"mkdirs", `{"path":"/Users/mei@example.com/dir1"}`)
-	mei.want(400, "POST", wsCompat+"import", importJSON("/Users/mei@example.com/dir1", "RAW", "", "raw", true))
+	mei.want(400, "POST", wsCompat+"import", importJSON("/Users/mei@example.com/dir1", "SOURCE", "PYTHON", "x = 1\n", true))
 	mei.want(400, "POST", wsCompat+"mkdirs", fmt.Sprintf(`{"path":%q}`, nbPath))
 
-	// AUTO: notebook header -> NOTEBOOK, plain bytes -> FILE.
+	// AUTO: detects SOURCE from Databricks header; refuses ordinary files and nbformat 4 (until JUPYTER approved).
 	autoNb := "/Users/mei@example.com/auto_sql"
 	mei.want(200, "POST", wsCompat+"import", importJSON(autoNb, "AUTO", "", "-- Databricks notebook source\nSELECT 42\n", false))
 	equal(t, "auto notebook type", mei.want(200, "GET", wsCompat+"get-status?path="+url.QueryEscape(autoNb), "").at("object_type"), "NOTEBOOK")
 	equal(t, "auto notebook lang", mei.want(200, "GET", wsCompat+"get-status?path="+url.QueryEscape(autoNb), "").at("language"), "SQL")
 
-	autoFile := "/Users/mei@example.com/notes.csv"
-	mei.want(200, "POST", wsCompat+"import", importJSON(autoFile, "AUTO", "", "a,b\n1,2\n", false))
-	equal(t, "auto file type", mei.want(200, "GET", wsCompat+"get-status?path="+url.QueryEscape(autoFile), "").at("object_type"), "FILE")
-	expFile := mei.want(200, "GET", wsCompat+"export?format=AUTO&path="+url.QueryEscape(autoFile), "")
-	equal(t, "file content", mustUnb64(t, expFile.at("content")), "a,b\n1,2\n")
-	equal(t, "file ext", expFile.at("file_type"), "csv")
+	// AUTO refuses ordinary plain text (ordinary files are out of B1).
+	mei.want(400, "POST", wsCompat+"import", importJSON("/Users/mei@example.com/notes.csv", "AUTO", "", "a,b\n1,2\n", false))
 
-	// RAW is always FILE even if it looks like a notebook header.
-	rawPath := "/Users/mei@example.com/raw.py"
-	mei.want(200, "POST", wsCompat+"import", importJSON(rawPath, "RAW", "", "# Databricks notebook source\nraw\n", false))
-	equal(t, "raw file type", mei.want(200, "GET", wsCompat+"get-status?path="+url.QueryEscape(rawPath), "").at("object_type"), "FILE")
+	// AUTO on nbformat 4 JSON names JUPYTER as deferred pending clean-room approval.
+	jupAuto := mei.want(400, "POST", wsCompat+"import", importJSON("/Users/mei@example.com/nb4", "AUTO", "", `{"nbformat": 4, "cells": []}`, false))
+	if !strings.Contains(jupAuto.at("message").(string), "JUPYTER") {
+		t.Errorf("AUTO nbformat 4 message = %v, want mention of JUPYTER", jupAuto.at("message"))
+	}
 
-	// Unsupported formats (DBC, HTML, R_MARKDOWN, and JUPYTER pending clean-room) refused by name.
-	for _, fmtName := range []string{"DBC", "HTML", "R_MARKDOWN", "JUPYTER"} {
+	// Unsupported formats (RAW, DBC, HTML, R_MARKDOWN, and JUPYTER pending clean-room) refused by name.
+	for _, fmtName := range []string{"RAW", "DBC", "HTML", "R_MARKDOWN", "JUPYTER"} {
 		resp := mei.want(400, "POST", wsCompat+"import", importJSON("/Users/mei@example.com/u_"+fmtName, fmtName, "PYTHON", "x=1", false))
 		if !strings.Contains(resp.at("message").(string), fmtName) {
 			t.Errorf("import format %s message = %v, want format name", fmtName, resp.at("message"))
@@ -196,15 +247,23 @@ func TestWorkspaceImportExportFormatsAndLimits(t *testing.T) {
 	// Omitted format defaults to SOURCE and requires language.
 	mei.want(400, "POST", wsCompat+"import", importJSON("/Users/mei@example.com/nolang", "", "", "x=1", false))
 
-	// Content exceeding 10 MB after decoding is refused with 413.
-	tooBig := strings.Repeat("A", (10<<20)+1)
-	mei.want(413, "POST", wsCompat+"import", importJSON("/Users/mei@example.com/big.bin", "RAW", "", tooBig, false))
+	// Content exceeding 10 MiB after decoding is refused with 413 (15 MiB request cap on import).
+	tooBig := "# Databricks notebook source\n# " + strings.Repeat("A", (10<<20)+1)
+	mei.want(413, "POST", wsCompat+"import", importJSON("/Users/mei@example.com/big_nb", "SOURCE", "PYTHON", tooBig, false))
 
-	// notebooks_modified_after filters notebooks only.
+	// notebooks_modified_after is inclusive (>=) for notebooks and always includes folders.
+	modMs := int64(st2.at("modified_at").(float64))
+	atExact := mei.want(200, "GET", fmt.Sprintf("%slist?path=%s&notebooks_modified_after=%d", wsCompat, url.QueryEscape("/Users/mei@example.com"), modMs), "")
+	if !strings.Contains(atExact.texts(atExact.at("objects"), "path"), nbPath) {
+		t.Errorf("exact notebooks_modified_after excluded %s", nbPath)
+	}
 	futureMs := time.Now().Add(time.Hour).UnixMilli()
 	filtered := mei.want(200, "GET", fmt.Sprintf("%slist?path=%s&notebooks_modified_after=%d", wsCompat, url.QueryEscape("/Users/mei@example.com"), futureMs), "")
 	if strings.Contains(filtered.texts(filtered.at("objects"), "path"), nbPath) {
 		t.Errorf("future notebooks_modified_after still included %s", nbPath)
+	}
+	if !strings.Contains(filtered.texts(filtered.at("objects"), "path"), "/Users/mei@example.com/dir1") {
+		t.Errorf("future notebooks_modified_after hid folder dir1")
 	}
 
 	// Output/content endpoints always answer application/json (Rule 2).
@@ -247,13 +306,14 @@ func TestWorkspacePermissionsEveryLevelSharedAndDeactivated(t *testing.T) {
 	stranger.want(401, "GET", wsNative+"objects/"+nbID+"/versions", "")
 	stranger.want(401, "GET", wsNative+"objects/"+nbID+"/versions/1", "")
 	stranger.want(401, "PUT", wsNative+"objects/"+nbID+"/content", `{"baseVersion":1,"content":"eD0x"}`)
-	stranger.want(401, "POST", wsNative+"objects/"+nbID+"/versions/1/restore", `{}`)
+	stranger.want(401, "POST", wsNative+"objects/"+nbID+"/versions/1/restore", `{"baseVersion":1}`)
 	stranger.want(401, "POST", wsNative+"objects/"+nbID+"/move", `{"destinationPath":"/Shared/x"}`)
 
 	// Noam has no right yet -> 404 everywhere.
 	noam.want(404, "GET", wsCompat+"get-status?path="+url.QueryEscape(nbPath), "")
 	noam.want(404, "GET", wsCompat+"export?path="+url.QueryEscape(nbPath), "")
 	noam.want(404, "GET", wsNative+"objects/"+nbID+"/versions", "")
+	noam.want(404, "GET", wsNative+"objects/"+nbID+"/versions/1", "")
 	noam.want(404, "PUT", wsNative+"objects/"+nbID+"/content", fmt.Sprintf(`{"baseVersion":1,"content":%q}`, b64("x=2")))
 	noam.want(404, "POST", wsCompat+"delete", fmt.Sprintf(`{"path":%q}`, nbPath))
 
@@ -267,34 +327,84 @@ func TestWorkspacePermissionsEveryLevelSharedAndDeactivated(t *testing.T) {
 	// AND it appears in GET /datawell/1/workspace/shared!
 	noam.want(200, "GET", wsCompat+"get-status?path="+url.QueryEscape(nbPath), "")
 	noam.want(200, "GET", wsCompat+"export?path="+url.QueryEscape(nbPath), "")
-	noam.want(200, "GET", wsNative+"objects/"+nbID+"/versions", "")
-	noam.want(200, "GET", wsNative+"objects/"+nbID+"/versions/1", "")
 	noam.want(404, "GET", wsCompat+"get-status?path="+url.QueryEscape(folderPath), "")
 	shared := noam.want(200, "GET", wsNative+"shared", "")
 	strict[api.WorkspaceSharedList](shared)
 	equal(t, "shared list contains notebook", shared.texts(shared.at("objects"), "path"), nbPath)
 
+	// Seeing old versions requires CAN_EDIT: at CAN_READ (and CAN_RUN), versions endpoints return 403!
+	noam.want(403, "GET", wsNative+"objects/"+nbID+"/versions", "")
+	noam.want(403, "GET", wsNative+"objects/"+nbID+"/versions/1", "")
+
 	// At CAN_READ: save, overwrite, restore, move, delete, and permissions management are 403.
 	noam.want(403, "PUT", wsNative+"objects/"+nbID+"/content", fmt.Sprintf(`{"baseVersion":1,"content":%q}`, b64("v = 2")))
 	noam.want(403, "POST", wsCompat+"import", importJSON(nbPath, "SOURCE", "PYTHON", "v = 2", true))
-	noam.want(403, "POST", wsNative+"objects/"+nbID+"/versions/1/restore", `{}`)
+	noam.want(403, "POST", wsNative+"objects/"+nbID+"/versions/1/restore", `{"baseVersion":1}`)
 	noam.want(403, "POST", wsNative+"objects/"+nbID+"/move", `{"destinationPath":"/Users/noam@example.com/stolen"}`)
 	noam.want(403, "POST", wsCompat+"delete", fmt.Sprintf(`{"path":%q}`, nbPath))
 	noam.want(403, "GET", permPath, "")
 
-	// At CAN_RUN: still cannot save, move, or delete (403).
+	// At CAN_RUN: still cannot read old versions, save, move, or delete (403).
 	mei.want(200, "PATCH", permPath, `{"access_control_list":[{"user_name":"noam@example.com","permission_level":"CAN_RUN"}]}`)
+	noam.want(403, "GET", wsNative+"objects/"+nbID+"/versions", "")
+	noam.want(403, "GET", wsNative+"objects/"+nbID+"/versions/1", "")
 	noam.want(403, "PUT", wsNative+"objects/"+nbID+"/content", fmt.Sprintf(`{"baseVersion":1,"content":%q}`, b64("v = 2")))
 	noam.want(403, "POST", wsCompat+"delete", fmt.Sprintf(`{"path":%q}`, nbPath))
 
-	// At CAN_EDIT: can save & restore, still cannot delete/move/manage permissions (403).
+	// At CAN_EDIT: can view old versions, save, and restore; still cannot delete/move/manage permissions (403).
 	mei.want(200, "PATCH", permPath, `{"access_control_list":[{"user_name":"noam@example.com","permission_level":"CAN_EDIT"}]}`)
+	noam.want(200, "GET", wsNative+"objects/"+nbID+"/versions", "")
+	noam.want(200, "GET", wsNative+"objects/"+nbID+"/versions/1", "")
 	saved := noam.want(200, "PUT", wsNative+"objects/"+nbID+"/content", fmt.Sprintf(`{"baseVersion":1,"content":%q}`, b64("# Databricks notebook source\nv = 2\n")))
 	strict[api.WorkspaceSaveResponse](saved)
 	equal(t, "version after edit", number(saved.at("version")), "2")
 	noam.want(403, "POST", wsCompat+"delete", fmt.Sprintf(`{"path":%q}`, nbPath))
 	noam.want(403, "POST", wsNative+"objects/"+nbID+"/move", `{"destinationPath":"/Users/noam@example.com/moved"}`)
 	noam.want(403, "GET", permPath, "")
+
+	// At CAN_MANAGE on ONLY the notebook (parent folder still hidden):
+	// Noam sees who else can open it (including inherited grants from hidden folders),
+	// but A1 leaves out inherited_from_object for the hidden folder!
+	mei.want(200, "PATCH", permPath, `{"access_control_list":[{"user_name":"noam@example.com","permission_level":"CAN_MANAGE"}]}`)
+	noamPerms := noam.want(200, "GET", permPath, "")
+	strict[compatible.IamObjectPermissions](noamPerms)
+	foundMeiInherited := false
+	for _, entry := range noamPerms.at("access_control_list").([]any) {
+		em := entry.(map[string]any)
+		if em["user_name"] != "mei@example.com" {
+			continue
+		}
+		for _, perm := range em["all_permissions"].([]any) {
+			pm := perm.(map[string]any)
+			if pm["inherited"] == true {
+				foundMeiInherited = true
+				if _, leaked := pm["inherited_from_object"]; leaked {
+					t.Errorf("hidden ancestor folder leaked to Noam in inherited_from_object: %v", pm)
+				}
+			}
+		}
+	}
+	if !foundMeiInherited {
+		t.Errorf("Noam managing shared notebook did not see Mei's inherited folder access: %v", noamPerms.at("access_control_list"))
+	}
+	// Mei CAN see the folder, so Mei DOES see inherited_from_object!
+	meiPerms := mei.want(200, "GET", permPath, "")
+	foundMeiSource := false
+	for _, entry := range meiPerms.at("access_control_list").([]any) {
+		em := entry.(map[string]any)
+		if em["user_name"] != "mei@example.com" {
+			continue
+		}
+		for _, perm := range em["all_permissions"].([]any) {
+			pm := perm.(map[string]any)
+			if pm["inherited"] == true && pm["inherited_from_object"] != nil {
+				foundMeiSource = true
+			}
+		}
+	}
+	if !foundMeiSource {
+		t.Errorf("Mei did not see inherited_from_object for her own visible folder: %v", meiPerms.at("access_control_list"))
+	}
 
 	// Granting CAN_MANAGE on the folder inherits down to the notebook for the service account!
 	mei.want(200, "PATCH", "/api/2.0/permissions/directories/"+folderID, fmt.Sprintf(`{"access_control_list":[{"service_principal_name":%q,"permission_level":"CAN_MANAGE"}]}`, appID))
@@ -314,7 +424,7 @@ func TestWorkspacePermissionsEveryLevelSharedAndDeactivated(t *testing.T) {
 	noam.want(401, "GET", wsNative+"shared", "")
 }
 
-func TestWorkspaceVersionsRestoreRetentionAndDelete(t *testing.T) {
+func TestWorkspaceVersionsLanguageRestoreRetentionAndDelete(t *testing.T) {
 	t.Parallel()
 	s, _, mei, _, _ := newPeopleSite(t)
 
@@ -322,20 +432,27 @@ func TestWorkspaceVersionsRestoreRetentionAndDelete(t *testing.T) {
 	mei.want(200, "POST", wsCompat+"import", importJSON(nbPath, "SOURCE", "PYTHON", "# Databricks notebook source\nv = 1\n", false))
 	nbID := number(mei.want(200, "GET", wsCompat+"get-status?path="+url.QueryEscape(nbPath), "").at("object_id"))
 
-	// Saving identical content does NOT create a new version.
+	// Saving identical content and language does NOT create a new version.
 	same := mei.want(200, "PUT", wsNative+"objects/"+nbID+"/content", fmt.Sprintf(`{"baseVersion":1,"content":%q}`, b64("# Databricks notebook source\nv = 1\n")))
 	equal(t, "same version", number(same.at("version")), "1")
 	equal(t, "changed=false", same.at("changed"), false)
 
-	// Saving different content creates v2; stale baseVersion returns 409 and overwrites nothing.
-	v2 := mei.want(200, "PUT", wsNative+"objects/"+nbID+"/content", fmt.Sprintf(`{"baseVersion":1,"content":%q}`, b64("# Databricks notebook source\nv = 2\n")))
+	// Language belongs to each version: saving SQL creates v2 with language=SQL;
+	// stale baseVersion returns 409 and overwrites nothing.
+	v2 := mei.want(200, "PUT", wsNative+"objects/"+nbID+"/content", fmt.Sprintf(`{"baseVersion":1,"language":"SQL","content":%q}`, b64("-- Databricks notebook source\nSELECT 2\n")))
 	equal(t, "v2", number(v2.at("version")), "2")
 	equal(t, "changed=true", v2.at("changed"), true)
+	equal(t, "current language is SQL", mei.want(200, "GET", wsCompat+"get-status?path="+url.QueryEscape(nbPath), "").at("language"), "SQL")
 	mei.want(409, "PUT", wsNative+"objects/"+nbID+"/content", fmt.Sprintf(`{"baseVersion":1,"content":%q}`, b64("# Databricks notebook source\nv = stale\n")))
 
-	// Restoring v1 creates v3 so v2 is NOT lost.
+	// Restore requires baseVersion (400 if missing/0, 409 if stale).
+	mei.want(400, "POST", wsNative+"objects/"+nbID+"/versions/1/restore", `{}`)
+	mei.want(409, "POST", wsNative+"objects/"+nbID+"/versions/1/restore", `{"baseVersion":1}`)
+
+	// Restoring v1 creates v3 with v1's content AND v1's PYTHON language, so v2 (SQL) is not lost.
 	v3 := mei.want(200, "POST", wsNative+"objects/"+nbID+"/versions/1/restore", `{"baseVersion":2}`)
 	equal(t, "restored creates v3", number(v3.at("version")), "3")
+	equal(t, "restored language is PYTHON", mei.want(200, "GET", wsCompat+"get-status?path="+url.QueryEscape(nbPath), "").at("language"), "PYTHON")
 	equal(t, "v3 content equals v1", mustUnb64(t, mei.want(200, "GET", wsCompat+"export?path="+url.QueryEscape(nbPath), "").at("content")), "# Databricks notebook source\nv = 1\n")
 
 	vers := mei.want(200, "GET", wsNative+"objects/"+nbID+"/versions", "")
@@ -343,17 +460,16 @@ func TestWorkspaceVersionsRestoreRetentionAndDelete(t *testing.T) {
 	equal(t, "3 versions listed", len(vers.at("versions").([]any)), 3)
 	v2Content := mei.want(200, "GET", wsNative+"objects/"+nbID+"/versions/2", "")
 	strict[api.WorkspaceVersionContent](v2Content)
-	equal(t, "v2 preserved", mustUnb64(t, v2Content.at("content")), "# Databricks notebook source\nv = 2\n")
+	equal(t, "v2 language preserved", v2Content.at("language"), "SQL")
+	equal(t, "v2 content preserved", mustUnb64(t, v2Content.at("content")), "-- Databricks notebook source\nSELECT 2\n")
 
 	// Retention: versions older than 30 days beyond the last 100 are pruned and their orphaned blobs GC'd.
-	// Insert 102 synthetic old versions via SQL, then trigger a save to prune.
 	for i := 4; i <= 105; i++ {
 		body := fmt.Sprintf(`{"format_version":1,"language":"PYTHON","cells":[{"cell_type":"code","source":"old=%d"}]}`, i)
 		s.exec(`INSERT INTO workspace_contents (content_hash, content, size_bytes) VALUES (sha256($1::bytea), $1::bytea, octet_length($1::bytea)) ON CONFLICT DO NOTHING`, body)
-		s.exec(`INSERT INTO workspace_versions (object_id, version, content_hash, saved_by, saved_at) VALUES ($1, $2, sha256($3::bytea), $4, now() - interval '45 days')`, nbID, i, body, s.mei)
+		s.exec(`INSERT INTO workspace_versions (object_id, version, language, content_hash, saved_by, saved_at) VALUES ($1, $2, 'PYTHON', sha256($3::bytea), $4, now() - interval '45 days')`, nbID, i, body, s.mei)
 	}
 	s.exec(`UPDATE workspace_objects SET current_version = 105 WHERE object_id = $1`, nbID)
-	// Also backdate v1..v3 beyond 30 days so only the newest 100 survive (versions 7..106).
 	s.exec(`UPDATE workspace_versions SET saved_at = now() - interval '45 days' WHERE object_id = $1`, nbID)
 
 	mei.want(200, "PUT", wsNative+"objects/"+nbID+"/content", fmt.Sprintf(`{"baseVersion":105,"content":%q}`, b64("# Databricks notebook source\nv = 106\n")))
@@ -363,19 +479,19 @@ func TestWorkspaceVersionsRestoreRetentionAndDelete(t *testing.T) {
 
 	// Non-empty folder delete requires recursive=true and cleans up all versions & orphaned contents.
 	mei.want(200, "POST", wsCompat+"mkdirs", `{"path":"/Users/mei@example.com/deltree/child"}`)
-	mei.want(200, "POST", wsCompat+"import", importJSON("/Users/mei@example.com/deltree/child/f.txt", "RAW", "", "unique-blob-to-gc-12345", false))
+	mei.want(200, "POST", wsCompat+"import", importJSON("/Users/mei@example.com/deltree/child/nb", "SOURCE", "PYTHON", "# Databricks notebook source\nunique_blob_gc_12345 = True\n", false))
 	delErr := mei.want(400, "POST", wsCompat+"delete", `{"path":"/Users/mei@example.com/deltree","recursive":false}`)
 	equal(t, "non-empty error_code", delErr.at("error_code"), "DIRECTORY_NOT_EMPTY")
 	mei.want(200, "POST", wsCompat+"delete", `{"path":"/Users/mei@example.com/deltree","recursive":true}`)
-	mei.want(404, "GET", wsCompat+"get-status?path=/Users/mei@example.com/deltree/child/f.txt", "")
-	if n := s.count("SELECT count(*) FROM workspace_contents WHERE content = 'unique-blob-to-gc-12345'::bytea"); n != 0 {
+	mei.want(404, "GET", wsCompat+"get-status?path=/Users/mei@example.com/deltree/child/nb", "")
+	if n := s.count("SELECT count(*) FROM workspace_contents WHERE encode(content, 'escape') LIKE '%unique_blob_gc_12345%'"); n != 0 {
 		t.Errorf("orphaned content blob still in workspace_contents (%d rows)", n)
 	}
 }
 
 func TestWorkspaceConcurrentSavesMoveAndSelfMove(t *testing.T) {
 	t.Parallel()
-	_, _, mei, _, _ := newPeopleSite(t)
+	_, ada, mei, _, _ := newPeopleSite(t)
 
 	mei.want(200, "POST", wsCompat+"mkdirs", `{"path":"/Users/mei@example.com/parent/child"}`)
 	mei.want(200, "POST", wsCompat+"mkdirs", `{"path":"/Users/mei@example.com/dest"}`)
@@ -384,6 +500,9 @@ func TestWorkspaceConcurrentSavesMoveAndSelfMove(t *testing.T) {
 	// Folder moved into itself or its descendant -> 400.
 	mei.want(400, "POST", wsNative+"objects/"+parentID+"/move", `{"destinationPath":"/Users/mei@example.com/parent/self"}`)
 	mei.want(400, "POST", wsNative+"objects/"+parentID+"/move", `{"destinationPath":"/Users/mei@example.com/parent/child/self"}`)
+
+	// Admin cannot move a folder to /Workspace directly in /.
+	ada.want(400, "POST", wsNative+"objects/"+parentID+"/move", `{"destinationPath":"/Workspace/Workspace"}`)
 
 	nbPath := "/Users/mei@example.com/parent/race_nb"
 	mei.want(200, "POST", wsCompat+"import", importJSON(nbPath, "SOURCE", "PYTHON", "# Databricks notebook source\nstart = 0\n", false))
@@ -447,6 +566,12 @@ func TestWorkspaceConcurrentSavesMoveAndSelfMove(t *testing.T) {
 	moved := mei.want(200, "GET", wsCompat+"get-status?path=/Users/mei@example.com/dest/renamed_nb", "")
 	equal(t, "moved id unchanged", number(moved.at("object_id")), nbID)
 	mei.want(404, "GET", wsCompat+"get-status?path="+url.QueryEscape(nbPath), "")
+
+	// Admin can move a folder directly under '/' (objects.parent_id becomes NULL cleanly).
+	ada.want(200, "POST", wsCompat+"mkdirs", `{"path":"/Users/mei@example.com/promote_me"}`)
+	promoteID := number(ada.want(200, "GET", wsCompat+"get-status?path=/Users/mei@example.com/promote_me", "").at("object_id"))
+	ada.want(200, "POST", wsNative+"objects/"+promoteID+"/move", `{"destinationPath":"/PromotedTop"}`)
+	equal(t, "promoted path", ada.want(200, "GET", wsCompat+"get-status?path=/PromotedTop", "").at("path"), "/PromotedTop")
 }
 
 // TestWorkspaceLosingARightWhileAChangeWaits proves that permission checks happen

@@ -618,7 +618,7 @@ export interface components {
         /** @enum {string} */
         WorkspaceLanguage: "PYTHON" | "SQL" | "SCALA" | "R";
         /** @enum {string} */
-        WorkspaceObjectKind: "directories" | "notebooks" | "files";
+        WorkspaceObjectKind: "directories" | "notebooks";
         WorkspaceObject: {
             /** Format: int64 */
             objectId: number;
@@ -655,6 +655,7 @@ export interface components {
         };
         WorkspaceVersionSummary: {
             version: number;
+            language: components["schemas"]["WorkspaceLanguage"];
             /** Format: int64 */
             savedBy: number;
             savedByName: string;
@@ -683,7 +684,7 @@ export interface components {
             sizeBytes: number;
         };
         WorkspaceRestoreRequest: {
-            baseVersion?: number;
+            baseVersion: number;
         };
     };
     responses: never;
@@ -2562,6 +2563,15 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description Not Found */
             404: {
                 headers: {
@@ -2614,6 +2624,15 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description Not Found */
             404: {
                 headers: {
@@ -2635,7 +2654,7 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: {
+        requestBody: {
             content: {
                 "application/json": components["schemas"]["WorkspaceRestoreRequest"];
             };

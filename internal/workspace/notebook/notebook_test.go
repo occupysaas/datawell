@@ -3,6 +3,7 @@ package notebook
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -24,6 +25,13 @@ func TestParseAndFormatSourceRoundTrip(t *testing.T) {
 			wantOut:   "# Databricks notebook source\n",
 		},
 		{
+			name:      "empty notebook without trailing newline",
+			lang:      LanguagePython,
+			input:     "# Databricks notebook source",
+			wantCells: 0,
+			wantOut:   "# Databricks notebook source",
+		},
+		{
 			name:      "completely empty input",
 			lang:      LanguagePython,
 			input:     "",
@@ -36,6 +44,13 @@ func TestParseAndFormatSourceRoundTrip(t *testing.T) {
 			input:     "x = 1 + 2",
 			wantCells: 1,
 			wantOut:   "# Databricks notebook source\nx = 1 + 2\n",
+		},
+		{
+			name:      "python notebook with header and no final newline preserves exact text",
+			lang:      LanguagePython,
+			input:     "# Databricks notebook source\nx = 1 + 2",
+			wantCells: 1,
+			wantOut:   "# Databricks notebook source\nx = 1 + 2",
 		},
 		{
 			name: "multi-cell python with sql and markdown magic",
@@ -105,11 +120,11 @@ func TestParseAndFormatSourceRoundTrip(t *testing.T) {
 				"-- MAGIC %python\n-- MAGIC print('hi')\n",
 		},
 		{
-			name:      "scala notebook with separator inside raw string",
+			name:      "scala notebook with separator inside raw string and no final newline",
 			lang:      LanguageScala,
 			input:     "// Databricks notebook source\nval s = \"\"\"\n// COMMAND ----------\n\"\"\"\n// COMMAND ----------\nprintln(s)",
 			wantCells: 2,
-			wantOut:   "// Databricks notebook source\nval s = \"\"\"\n// COMMAND ----------\n\"\"\"\n// COMMAND ----------\nprintln(s)\n",
+			wantOut:   "// Databricks notebook source\nval s = \"\"\"\n// COMMAND ----------\n\"\"\"\n// COMMAND ----------\nprintln(s)",
 		},
 		{
 			name:      "R notebook with magic",
@@ -119,7 +134,7 @@ func TestParseAndFormatSourceRoundTrip(t *testing.T) {
 			wantOut:   "# Databricks notebook source\nx <- c(1, 2, 3)\n# COMMAND ----------\n# MAGIC %md\n# MAGIC Notes\n",
 		},
 		{
-			name: "magic cells adjacent to blank separator lines parse as magic",
+			name: "magic cells adjacent to blank separator lines preserve exact text and parse as magic",
 			lang: LanguagePython,
 			input: strings.Join([]string{
 				"# Databricks notebook source",
@@ -137,7 +152,9 @@ func TestParseAndFormatSourceRoundTrip(t *testing.T) {
 				"# Databricks notebook source",
 				"# MAGIC %md",
 				"# MAGIC # Title",
+				"",
 				"# COMMAND ----------",
+				"",
 				"# MAGIC %sql",
 				"# MAGIC SELECT 1",
 				"",
@@ -178,7 +195,7 @@ func TestParseAndFormatSourceRoundTrip(t *testing.T) {
 			if string(got) != tc.wantOut {
 				t.Errorf("round-trip mismatch:\ngot:\n%q\nwant:\n%q", string(got), tc.wantOut)
 			}
-			if tc.name == "magic cells adjacent to blank separator lines parse as magic" {
+			if tc.name == "magic cells adjacent to blank separator lines preserve exact text and parse as magic" {
 				if doc.Cells[0].CellType != "markdown" || !doc.Cells[0].Magic || strings.Contains(doc.Cells[0].Source, "# MAGIC") {
 					t.Errorf("cell 0 misparsed: %+v", doc.Cells[0])
 				}
@@ -202,7 +219,6 @@ func TestDocumentPreservesUnknownFieldsOutputsAndNul(t *testing.T) {
 				"cell_type": "code",
 				"source": "x = \"nul:\u0000\"",
 				"outputs": [{"output_type": "stream", "text": "<script>alert(1)</script>"}],
-				"attachments": {"img.png": {"image/png": "AAAA"}},
 				"future_cell_field": "keep-me"
 			}
 		]
@@ -233,9 +249,6 @@ func TestDocumentPreservesUnknownFieldsOutputsAndNul(t *testing.T) {
 	if len(cell0["outputs"].([]any)) != 1 {
 		t.Errorf("outputs dropped: %s", encoded)
 	}
-	if cell0["attachments"] == nil {
-		t.Errorf("attachments dropped: %s", encoded)
-	}
 	// Formatting to SOURCE omits outputs cleanly.
 	src, err := FormatSource(doc)
 	if err != nil {
@@ -246,7 +259,67 @@ func TestDocumentPreservesUnknownFieldsOutputsAndNul(t *testing.T) {
 	}
 }
 
-func TestDetectSourceHeader(t *testing.T) {
+func TestFormatSourceRefusesLossyConversionsWithCellNumber(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name     string
+		doc      Document
+		wantCell string
+	}{
+		{
+			name: "raw cell refused",
+			doc: Document{
+				Language: LanguagePython,
+				Cells: []Cell{
+					{CellType: "code", Source: "x = 1"},
+					{CellType: "raw", Source: "raw text"},
+				},
+			},
+			wantCell: "cell 2",
+		},
+		{
+			name: "cell with attachments refused",
+			doc: Document{
+				Language: LanguagePython,
+				Cells: []Cell{
+					{
+						CellType:    "markdown",
+						Magic:       true,
+						Source:      "%md\n![img](attachment:img.png)",
+						Attachments: map[string]json.RawMessage{"img.png": json.RawMessage(`{"image/png":"AAAA"}`)},
+					},
+				},
+			},
+			wantCell: "cell 1",
+		},
+		{
+			name: "cell with unescaped separator line refused",
+			doc: Document{
+				Language: LanguagePython,
+				Cells: []Cell{
+					{CellType: "code", Source: "x = 1"},
+					{CellType: "code", Source: "y = 2"},
+					{CellType: "code", Source: "a = 1\n# COMMAND ----------\nb = 2"},
+				},
+			},
+			wantCell: "cell 3",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := FormatSource(tc.doc)
+			if !errors.Is(err, ErrUnsupportedConversion) {
+				t.Fatalf("FormatSource err = %v, want ErrUnsupportedConversion", err)
+			}
+			if !strings.Contains(err.Error(), tc.wantCell) {
+				t.Errorf("error %q does not name %q", err.Error(), tc.wantCell)
+			}
+		})
+	}
+}
+
+func TestDetectSourceHeaderAndNbformat4(t *testing.T) {
 	t.Parallel()
 	if lang, ok := DetectSourceHeader([]byte("# Databricks notebook source\nx=1")); !ok || lang != LanguagePython {
 		t.Errorf("python header = %q %v", lang, ok)
@@ -262,6 +335,15 @@ func TestDetectSourceHeader(t *testing.T) {
 	}
 	if _, ok := DetectSourceHeader([]byte{0xff, 0xfe, 0x00}); ok {
 		t.Errorf("binary bytes falsely detected as notebook")
+	}
+	if !IsNbformat4JSON([]byte(`{"nbformat": 4, "cells": []}`)) {
+		t.Errorf("nbformat 4 JSON not detected")
+	}
+	if IsNbformat4JSON([]byte(`{"nbformat": 3, "cells": []}`)) {
+		t.Errorf("nbformat 3 falsely detected as 4")
+	}
+	if IsNbformat4JSON([]byte(`plain text`)) {
+		t.Errorf("plain text falsely detected as nbformat 4")
 	}
 }
 

@@ -79,7 +79,6 @@ func (e WorkspaceLanguage) Valid() bool {
 // Defines values for WorkspaceObjectKind.
 const (
 	WorkspaceObjectKindDirectories WorkspaceObjectKind = "directories"
-	WorkspaceObjectKindFiles       WorkspaceObjectKind = "files"
 	WorkspaceObjectKindNotebooks   WorkspaceObjectKind = "notebooks"
 )
 
@@ -87,8 +86,6 @@ const (
 func (e WorkspaceObjectKind) Valid() bool {
 	switch e {
 	case WorkspaceObjectKindDirectories:
-		return true
-	case WorkspaceObjectKindFiles:
 		return true
 	case WorkspaceObjectKindNotebooks:
 		return true
@@ -334,7 +331,7 @@ type WorkspaceObjectKind string
 
 // WorkspaceRestoreRequest defines model for WorkspaceRestoreRequest.
 type WorkspaceRestoreRequest struct {
-	BaseVersion *int `json:"baseVersion,omitempty"`
+	BaseVersion int `json:"baseVersion"`
 }
 
 // WorkspaceSaveRequest defines model for WorkspaceSaveRequest.
@@ -381,11 +378,12 @@ type WorkspaceVersionList struct {
 
 // WorkspaceVersionSummary defines model for WorkspaceVersionSummary.
 type WorkspaceVersionSummary struct {
-	SavedAt     string `json:"savedAt"`
-	SavedBy     int64  `json:"savedBy"`
-	SavedByName string `json:"savedByName"`
-	SizeBytes   int64  `json:"sizeBytes"`
-	Version     int    `json:"version"`
+	Language    WorkspaceLanguage `json:"language"`
+	SavedAt     string            `json:"savedAt"`
+	SavedBy     int64             `json:"savedBy"`
+	SavedByName string            `json:"savedByName"`
+	SizeBytes   int64             `json:"sizeBytes"`
+	Version     int               `json:"version"`
 }
 
 // ListGroupMembersParams defines parameters for ListGroupMembers.

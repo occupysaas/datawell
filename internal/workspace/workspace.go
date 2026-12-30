@@ -1,4 +1,4 @@
-// Package workspace implements DataWell's workspace folders, notebooks, files,
+// Package workspace implements DataWell's workspace folders, notebooks,
 // full-copy version history, and hierarchical permissions (B1).
 package workspace
 
@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,20 +31,23 @@ import (
 const (
 	kindDirectory = "directories"
 	kindNotebook  = "notebooks"
-	kindFile      = "files"
 
 	canRead   = compatible.IamPermissionLevelCANREAD
 	canEdit   = compatible.IamPermissionLevelCANEDIT
 	canManage = compatible.IamPermissionLevelCANMANAGE
 
 	maxSegmentRunes  = 255
-	maxContentBytes  = 10 << 20 // 10 MB after base64 decoding
-	maxImportBody    = 16 << 20 // accommodates 10 MB base64 + JSON envelope
+	maxContentBytes  = 10 << 20 // 10 MiB after base64 decoding
+	maxImportBody    = 15 << 20 // 15 MiB request body limit for import / save
 	retentionKeepMax = 100
+
+	// workspaceMoveLockKey serializes workspace moves one at a time across the
+	// whole workspace so cycle checks and reparenting cannot race.
+	workspaceMoveLockKey int64 = 0x64775f77735f6d76
 )
 
 // Service answers compatible (/api/2.0/workspace/*) and native (/datawell/1/workspace/*)
-// operations for folders, notebooks, files, and version history.
+// operations for folders, notebooks, and version history.
 type Service struct {
 	DB   *pgxpool.Pool
 	Auth *auth.Service
@@ -93,8 +95,22 @@ func (r systemRoots) isSystem(id int64) bool {
 	return id == r.rootID || id == r.usersID || id == r.sharedID
 }
 
-func (r systemRoots) isAlwaysReadable(id int64) bool {
+// isVirtualRoot reports whether id is / or /Users, which always exist, have no
+// row in objects (so no permissions that pass down), and are readable by everyone.
+func (r systemRoots) isVirtualRoot(id int64) bool {
 	return id == r.rootID || id == r.usersID
+}
+
+// objectParent returns the (parent_kind, parent_id) values to store in A1's
+// objects table for a child of folderID. Children of / and /Users have NULL
+// parents in objects because / and /Users have no row in objects.
+func (r systemRoots) objectParent(folderID int64) (parentKind, parentID *string) {
+	if r.isVirtualRoot(folderID) {
+		return nil, nil
+	}
+	k := kindDirectory
+	id := strconv.FormatInt(folderID, 10)
+	return &k, &id
 }
 
 func loadRoots(ctx context.Context, q access.Querier) (systemRoots, error) {
@@ -111,9 +127,10 @@ func loadRoots(ctx context.Context, q access.Querier) (systemRoots, error) {
 }
 
 // parsePath normalizes and validates a workspace path.
-// /Workspace/... is mapped identically to /...; trailing slashes are removed
-// except on root "/"; control characters, Unicode bidi overrides, empty
-// segments, ".", "..", and segments exceeding 255 runes are rejected.
+// /Workspace/... is mapped identically to /...; a single trailing slash is
+// ignored; consecutive slashes ("//"), control characters, Unicode bidi
+// overrides, empty segments, ".", "..", and segments exceeding 255 runes are
+// rejected.
 func parsePath(raw string) (canonical string, segments []string, err error) {
 	if raw == "" || !strings.HasPrefix(raw, "/") {
 		return "", nil, bad("Path must start with '/'.")
@@ -121,14 +138,17 @@ func parsePath(raw string) (canonical string, segments []string, err error) {
 	if !utf8.ValidString(raw) {
 		return "", nil, bad("Path must be valid UTF-8.")
 	}
+	if strings.Contains(raw, "//") {
+		return "", nil, bad("Path must not contain consecutive slashes.")
+	}
+	if raw != "/" && strings.HasSuffix(raw, "/") {
+		raw = strings.TrimSuffix(raw, "/")
+	}
 	if raw == "/Workspace" {
 		return "/", nil, nil
 	}
 	if strings.HasPrefix(raw, "/Workspace/") {
 		raw = strings.TrimPrefix(raw, "/Workspace")
-	}
-	if raw != "/" && strings.HasSuffix(raw, "/") {
-		raw = strings.TrimSuffix(raw, "/")
 	}
 	if raw == "/" {
 		return "/", nil, nil
@@ -230,10 +250,10 @@ func (s *Service) ensureHomeFolder(ctx context.Context, u auth.User) error {
 			return err
 		}
 		idStr := strconv.FormatInt(id, 10)
+		// /Users has no row in objects, so home folders have NULL parent in objects.
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO objects (kind, id, parent_kind, parent_id)
-			VALUES ('directories', $1, 'directories', $2)`,
-			idStr, strconv.FormatInt(roots.usersID, 10)); err != nil {
+			VALUES ('directories', $1, NULL, NULL)`, idStr); err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, `
@@ -274,10 +294,13 @@ func resolvePath(ctx context.Context, q access.Querier, roots systemRoots, segme
 func getObjectByID(ctx context.Context, q access.Querier, id int64) (wsObject, bool, error) {
 	var o wsObject
 	err := q.QueryRow(ctx, `
-		SELECT o.object_id, o.kind, o.parent_id, o.name, o.language, o.created_at, o.modified_at, o.current_version,
-		       coalesce((SELECT c.size_bytes FROM workspace_versions v JOIN workspace_contents c USING (content_hash)
-		                 WHERE v.object_id = o.object_id AND v.version = o.current_version), 0)
+		SELECT o.object_id, o.kind, o.parent_id, o.name,
+		       coalesce(v.language, ''),
+		       o.created_at, o.modified_at, o.current_version,
+		       coalesce(c.size_bytes, 0)
 		FROM workspace_objects o
+		LEFT JOIN workspace_versions v ON v.object_id = o.object_id AND v.version = o.current_version
+		LEFT JOIN workspace_contents c ON c.content_hash = v.content_hash
 		WHERE o.object_id = $1`, id).Scan(
 		&o.ID, &o.Kind, &o.ParentID, &o.Name, &o.Language, &o.CreatedAt, &o.ModifiedAt, &o.CurrentVersion, &o.SizeBytes,
 	)
@@ -307,14 +330,9 @@ func buildPath(ctx context.Context, q access.Querier, objectID int64) (string, e
 }
 
 func objectInfo(o wsObject) compatible.WorkspaceObjectInfo {
-	var objType compatible.WorkspaceObjectType
-	switch o.Kind {
-	case kindDirectory:
-		objType = compatible.WorkspaceObjectTypeDIRECTORY
-	case kindNotebook:
+	objType := compatible.WorkspaceObjectTypeDIRECTORY
+	if o.Kind == kindNotebook {
 		objType = compatible.WorkspaceObjectTypeNOTEBOOK
-	default:
-		objType = compatible.WorkspaceObjectTypeFILE
 	}
 	id := o.ID
 	resID := strconv.FormatInt(o.ID, 10)
@@ -351,6 +369,13 @@ func checkCanCreateInFolder(ctx context.Context, q access.Querier, roots systemR
 		return nil
 	}
 	return access.Check(ctx, q, u.ID, kindDirectory, strconv.FormatInt(folderID, 10), canEdit)
+}
+
+func checkNotReservedRootName(roots systemRoots, parentID int64, name string) error {
+	if parentID == roots.rootID && name == "Workspace" {
+		return bad("Nothing in '/' can be named 'Workspace'.")
+	}
+	return nil
 }
 
 func lockObjects(ctx context.Context, tx pgx.Tx, keys [][2]string) error {
@@ -468,6 +493,9 @@ func (s *Service) mkdirs(w http.ResponseWriter, r *http.Request, u auth.User) er
 		if err != nil {
 			return err
 		}
+		if err := checkNotReservedRootName(roots, roots.rootID, segments[0]); err != nil {
+			return err
+		}
 		parentID := roots.rootID
 		for i, seg := range segments {
 			var childID int64
@@ -484,14 +512,21 @@ func (s *Service) mkdirs(w http.ResponseWriter, r *http.Request, u auth.User) er
 					}
 					return alreadyExists("An object that is not a folder already exists at this path.")
 				}
-				// If this is the final target folder and already exists, verify
-				// the caller can see it (otherwise behave as if hidden or check parent).
+				// For an existing directory segment:
+				// - If it is the final segment and readable by the caller, mkdirs is a no-op.
+				// - If it is hidden from the caller, answer identically to a missing segment
+				//   (403 for direct children of /Users where creation is forbidden, 404
+				//   when traversing through a hidden folder).
 				if i == len(segments)-1 {
-					if err := lockObjects(ctx, tx, [][2]string{{kindDirectory, strconv.FormatInt(childID, 10)}}); err != nil {
-						return err
-					}
-					if !roots.isAlwaysReadable(childID) {
-						if err := access.Check(ctx, tx, u.ID, kindDirectory, strconv.FormatInt(childID, 10), canRead); err != nil {
+					if !roots.isVirtualRoot(childID) {
+						childIDStr := strconv.FormatInt(childID, 10)
+						if err := lockObjects(ctx, tx, [][2]string{{kindDirectory, childIDStr}}); err != nil {
+							return err
+						}
+						if err := access.Check(ctx, tx, u.ID, kindDirectory, childIDStr, canRead); err != nil {
+							if parentID == roots.usersID {
+								return forbidden("New items cannot be created directly inside /Users.")
+							}
 							return err
 						}
 					}
@@ -503,11 +538,17 @@ func (s *Service) mkdirs(w http.ResponseWriter, r *http.Request, u auth.User) er
 			if !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
-			// Creating missing folder under parentID: lock parent in objects FIRST,
-			// then check permissions inside the transaction.
-			parentIDStr := strconv.FormatInt(parentID, 10)
-			if err := lockObjects(ctx, tx, [][2]string{{kindDirectory, parentIDStr}}); err != nil {
-				return err
+			// Creating missing folder under parentID.
+			// For a path through a missing /Users/<someone>/... folder, answer 404
+			// so hidden home folders and non-existent home folders are indistinguishable.
+			if parentID == roots.usersID && i < len(segments)-1 {
+				return notFound()
+			}
+			if !roots.isVirtualRoot(parentID) {
+				parentIDStr := strconv.FormatInt(parentID, 10)
+				if err := lockObjects(ctx, tx, [][2]string{{kindDirectory, parentIDStr}}); err != nil {
+					return err
+				}
 			}
 			if err := checkCanCreateInFolder(ctx, tx, roots, u, parentID); err != nil {
 				return err
@@ -539,9 +580,10 @@ func (s *Service) mkdirs(w http.ResponseWriter, r *http.Request, u auth.User) er
 				return mapUniqueConflict(err)
 			}
 			newIDStr := strconv.FormatInt(newID, 10)
+			pKind, pID := roots.objectParent(parentID)
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO objects (kind, id, parent_kind, parent_id)
-				VALUES ('directories', $1, 'directories', $2)`, newIDStr, parentIDStr); err != nil {
+				VALUES ('directories', $1, $2, $3)`, newIDStr, pKind, pID); err != nil {
 				return err
 			}
 			if _, err := tx.Exec(ctx, `
@@ -585,7 +627,7 @@ func (s *Service) getStatus(w http.ResponseWriter, r *http.Request, u auth.User)
 	if !ok {
 		return notFound()
 	}
-	if !roots.isAlwaysReadable(obj.ID) {
+	if !roots.isVirtualRoot(obj.ID) {
 		if err := access.Check(ctx, s.DB, u.ID, obj.Kind, strconv.FormatInt(obj.ID, 10), canRead); err != nil {
 			return err
 		}
@@ -629,14 +671,14 @@ func (s *Service) list(w http.ResponseWriter, r *http.Request, u auth.User) erro
 	if !ok {
 		return notFound()
 	}
-	if !roots.isAlwaysReadable(obj.ID) {
+	if !roots.isVirtualRoot(obj.ID) {
 		if err := access.Check(ctx, s.DB, u.ID, obj.Kind, strconv.FormatInt(obj.ID, 10), canRead); err != nil {
 			return err
 		}
 	}
 	if obj.Kind != kindDirectory {
 		items := []compatible.WorkspaceObjectInfo{}
-		if obj.Kind != kindNotebook || modifiedAfter == nil || obj.ModifiedAt.After(*modifiedAfter) {
+		if obj.Kind != kindNotebook || modifiedAfter == nil || !obj.ModifiedAt.Before(*modifiedAfter) {
 			items = append(items, objectInfo(obj))
 		}
 		httpapi.JSON(w, http.StatusOK, compatible.WorkspaceListResponse{Objects: &items})
@@ -644,13 +686,16 @@ func (s *Service) list(w http.ResponseWriter, r *http.Request, u auth.User) erro
 	}
 
 	rows, err := s.DB.Query(ctx, `
-		SELECT o.object_id, o.kind, o.parent_id, o.name, o.language, o.created_at, o.modified_at, o.current_version,
-		       coalesce((SELECT c.size_bytes FROM workspace_versions v JOIN workspace_contents c USING (content_hash)
-		                 WHERE v.object_id = o.object_id AND v.version = o.current_version), 0)
+		SELECT o.object_id, o.kind, o.parent_id, o.name,
+		       coalesce(v.language, ''),
+		       o.created_at, o.modified_at, o.current_version,
+		       coalesce(c.size_bytes, 0)
 		FROM workspace_objects o
+		LEFT JOIN workspace_versions v ON v.object_id = o.object_id AND v.version = o.current_version
+		LEFT JOIN workspace_contents c ON c.content_hash = v.content_hash
 		WHERE o.parent_id = $1
 		  AND (o.object_id = $2 OR access_rank($3, o.kind, o.object_id::text) > 0)
-		  AND ($4::timestamptz IS NULL OR o.kind <> 'notebooks' OR o.modified_at > $4)
+		  AND ($4::timestamptz IS NULL OR o.kind <> 'notebooks' OR o.modified_at >= $4)
 		ORDER BY o.name COLLATE "C"`, obj.ID, roots.usersID, u.ID, modifiedAfter)
 	if err != nil {
 		return err
@@ -692,69 +737,74 @@ func readLargeJSON[T any](w http.ResponseWriter, r *http.Request, limit int64) (
 	}
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
-		return body, &httpapi.Error{Status: http.StatusRequestEntityTooLarge, Code: "MAX_REQUEST_SIZE_EXCEEDED", Message: "Content exceeds the 10 MB limit."}
+		return body, &httpapi.Error{Status: http.StatusRequestEntityTooLarge, Code: "MAX_REQUEST_SIZE_EXCEEDED", Message: "Content exceeds the 10 MiB limit."}
 	}
 	return body, bad("The request body is not valid JSON for this operation.")
 }
 
 func refuseUnsupportedFormat(format string) error {
 	switch format {
-	case "DBC", "HTML", "R_MARKDOWN":
-		return bad(fmt.Sprintf("Format %s is not supported. Use SOURCE, AUTO, or RAW.", format))
+	case "RAW", "DBC", "HTML", "R_MARKDOWN":
+		return bad(fmt.Sprintf("Format %s is not supported. Use SOURCE or AUTO.", format))
 	case "JUPYTER":
-		return bad("Format JUPYTER is not supported yet while its specification awaits clean-room approval. Use SOURCE, AUTO, or RAW.")
+		return bad("Format JUPYTER is not supported yet while its specification awaits clean-room approval. Use SOURCE or AUTO.")
 	default:
-		return bad(fmt.Sprintf("Unknown format %q. Use SOURCE, AUTO, or RAW.", format))
+		return bad(fmt.Sprintf("Unknown format %q. Use SOURCE or AUTO.", format))
 	}
 }
 
-func decodeImportContent(format compatible.WorkspaceImportFormat, lang compatible.WorkspaceLanguage, raw []byte) (kind string, outLang string, storedBytes []byte, err error) {
+func decodeImportContent(format compatible.WorkspaceImportFormat, lang compatible.WorkspaceLanguage, raw []byte) (outLang string, storedBytes []byte, err error) {
 	if len(raw) > maxContentBytes {
-		return "", "", nil, &httpapi.Error{Status: http.StatusRequestEntityTooLarge, Code: "MAX_REQUEST_SIZE_EXCEEDED", Message: "Content exceeds the 10 MB limit."}
+		return "", nil, &httpapi.Error{Status: http.StatusRequestEntityTooLarge, Code: "MAX_REQUEST_SIZE_EXCEEDED", Message: "Content exceeds the 10 MiB limit."}
 	}
 	if format == "" {
 		format = compatible.WorkspaceImportFormatSOURCE
 	}
 	switch format {
-	case compatible.WorkspaceImportFormatRAW:
-		return kindFile, "", raw, nil
 	case compatible.WorkspaceImportFormatSOURCE:
 		nbLang := notebook.Language(lang)
 		if !nbLang.Valid() {
-			return "", "", nil, bad("A valid language (PYTHON, SQL, SCALA, or R) is required for SOURCE format.")
+			return "", nil, bad("A valid language (PYTHON, SQL, SCALA, or R) is required for SOURCE format.")
 		}
 		doc, err := notebook.ParseSource(raw, nbLang)
 		if err != nil {
-			return "", "", nil, bad(err.Error())
+			return "", nil, bad(err.Error())
 		}
 		enc, err := notebook.EncodeDocument(doc)
 		if err != nil {
-			return "", "", nil, err
+			return "", nil, err
 		}
-		return kindNotebook, string(nbLang), enc, nil
+		return string(nbLang), enc, nil
 	case compatible.WorkspaceImportFormatAUTO:
+		if notebook.IsNbformat4JSON(raw) {
+			return "", nil, refuseUnsupportedFormat("JUPYTER")
+		}
 		detectedLang, isNb := notebook.DetectSourceHeader(raw)
 		if !isNb {
-			return kindFile, "", raw, nil
+			return "", nil, bad("AUTO import requires a Databricks SOURCE header (ordinary files are not supported). Specify SOURCE with a language if the file has no header.")
 		}
 		nbLang := detectedLang
 		if lang != "" {
-			if !notebook.Language(lang).Valid() {
-				return "", "", nil, bad("Language must be PYTHON, SQL, SCALA, or R.")
+			explicit := notebook.Language(lang)
+			if !explicit.Valid() {
+				return "", nil, bad("Language must be PYTHON, SQL, SCALA, or R.")
 			}
-			nbLang = notebook.Language(lang)
+			if explicit.CommentPrefix() != detectedLang.CommentPrefix() {
+				return "", nil, bad(fmt.Sprintf("Language %s does not match the SOURCE header in content.", lang))
+			}
+			nbLang = explicit
 		}
 		doc, err := notebook.ParseSource(raw, nbLang)
 		if err != nil {
-			return "", "", nil, bad(err.Error())
+			return "", nil, bad(err.Error())
 		}
 		enc, err := notebook.EncodeDocument(doc)
 		if err != nil {
-			return "", "", nil, err
+			return "", nil, err
 		}
-		return kindNotebook, string(nbLang), enc, nil
+		return string(nbLang), enc, nil
 	default:
-		return "", "", nil, refuseUnsupportedFormat(string(format))
+		return "", nil, refuseUnsupportedFormat(string(format))
 	}
 }
 
@@ -785,7 +835,7 @@ func (s *Service) importObject(w http.ResponseWriter, r *http.Request, u auth.Us
 	if in.Language != nil {
 		lang = *in.Language
 	}
-	kind, outLang, storedBytes, err := decodeImportContent(format, lang, raw)
+	outLang, storedBytes, err := decodeImportContent(format, lang, raw)
 	if err != nil {
 		return err
 	}
@@ -808,6 +858,11 @@ func (s *Service) importObject(w http.ResponseWriter, r *http.Request, u auth.Us
 		}
 		parentSegs := segments[:len(segments)-1]
 		name := segments[len(segments)-1]
+		if len(parentSegs) == 0 {
+			if err := checkNotReservedRootName(roots, roots.rootID, name); err != nil {
+				return err
+			}
+		}
 		parent, ok, err := resolvePath(ctx, tx, roots, parentSegs)
 		if err != nil {
 			return err
@@ -815,10 +870,17 @@ func (s *Service) importObject(w http.ResponseWriter, r *http.Request, u auth.Us
 		if !ok || parent.Kind != kindDirectory {
 			return notFound()
 		}
-		parentIDStr := strconv.FormatInt(parent.ID, 10)
-		// Lock parent and its ancestor chain first to serialize creation/lookup.
-		if err := lockObjects(ctx, tx, [][2]string{{kindDirectory, parentIDStr}}); err != nil {
-			return err
+		// Never allow importing directly under /Users; check before probing
+		// whether a home folder with that name exists so /Users/<email> cannot
+		// be enumerated.
+		if parent.ID == roots.usersID {
+			return forbidden("New items cannot be created directly inside /Users.")
+		}
+		if !roots.isVirtualRoot(parent.ID) {
+			parentIDStr := strconv.FormatInt(parent.ID, 10)
+			if err := lockObjects(ctx, tx, [][2]string{{kindDirectory, parentIDStr}}); err != nil {
+				return err
+			}
 		}
 		// Re-verify parent still exists after acquiring the lock.
 		if _, parentStillExists, err := getObjectByID(ctx, tx, parent.ID); err != nil {
@@ -829,12 +891,10 @@ func (s *Service) importObject(w http.ResponseWriter, r *http.Request, u auth.Us
 
 		var existingID int64
 		var existingKind string
-		var existingVer int
-		var existingLang string
 		err = tx.QueryRow(ctx, `
-			SELECT object_id, kind, current_version, language
+			SELECT object_id, kind
 			FROM workspace_objects WHERE parent_id = $1 AND name = $2`, parent.ID, name).
-			Scan(&existingID, &existingKind, &existingVer, &existingLang)
+			Scan(&existingID, &existingKind)
 
 		if errors.Is(err, pgx.ErrNoRows) {
 			if err := checkCanCreateInFolder(ctx, tx, roots, u, parent.ID); err != nil {
@@ -845,25 +905,26 @@ func (s *Service) importObject(w http.ResponseWriter, r *http.Request, u auth.Us
 			}
 			var newID int64
 			if err := tx.QueryRow(ctx, `
-				INSERT INTO workspace_objects (kind, parent_id, name, language, creator_id, current_version)
-				VALUES ($1, $2, $3, $4, $5, 1)
-				RETURNING object_id`, kind, parent.ID, name, outLang, u.ID).Scan(&newID); err != nil {
+				INSERT INTO workspace_objects (kind, parent_id, name, creator_id, current_version)
+				VALUES ('notebooks', $1, $2, $3, 1)
+				RETURNING object_id`, parent.ID, name, u.ID).Scan(&newID); err != nil {
 				return mapUniqueConflict(err)
 			}
 			newIDStr := strconv.FormatInt(newID, 10)
+			pKind, pID := roots.objectParent(parent.ID)
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO objects (kind, id, parent_kind, parent_id)
-				VALUES ($1, $2, 'directories', $3)`, kind, newIDStr, parentIDStr); err != nil {
+				VALUES ('notebooks', $1, $2, $3)`, newIDStr, pKind, pID); err != nil {
 				return err
 			}
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO object_grants (kind, id, level, user_id)
-				VALUES ($1, $2, 'CAN_MANAGE', $3)`, kind, newIDStr, u.ID); err != nil {
+				VALUES ('notebooks', $1, 'CAN_MANAGE', $2)`, newIDStr, u.ID); err != nil {
 				return err
 			}
 			_, err = tx.Exec(ctx, `
-				INSERT INTO workspace_versions (object_id, version, content_hash, saved_by)
-				VALUES ($1, 1, $2, $3)`, newID, hashBytes, u.ID)
+				INSERT INTO workspace_versions (object_id, version, language, content_hash, saved_by)
+				VALUES ($1, 1, $2, $3, $4)`, newID, outLang, hashBytes, u.ID)
 			return err
 		}
 		if err != nil {
@@ -872,8 +933,10 @@ func (s *Service) importObject(w http.ResponseWriter, r *http.Request, u auth.Us
 
 		// Target exists: lock its objects row (and ancestors) before checking permissions!
 		existingIDStr := strconv.FormatInt(existingID, 10)
-		if err := lockObjects(ctx, tx, [][2]string{{existingKind, existingIDStr}}); err != nil {
-			return err
+		if !roots.isVirtualRoot(existingID) {
+			if err := lockObjects(ctx, tx, [][2]string{{existingKind, existingIDStr}}); err != nil {
+				return err
+			}
 		}
 		refreshed, stillThere, err := getObjectByID(ctx, tx, existingID)
 		if err != nil {
@@ -882,14 +945,15 @@ func (s *Service) importObject(w http.ResponseWriter, r *http.Request, u auth.Us
 		if !stillThere {
 			return notFound()
 		}
-		if err := access.Check(ctx, tx, u.ID, refreshed.Kind, existingIDStr, canEdit); err != nil {
-			return err
+		if !roots.isVirtualRoot(refreshed.ID) {
+			if err := access.Check(ctx, tx, u.ID, refreshed.Kind, existingIDStr, canEdit); err != nil {
+				return err
+			}
+		} else if !u.Administrator {
+			return forbidden("Only administrators can create items directly in /.")
 		}
 		if refreshed.Kind == kindDirectory {
 			return alreadyExists("Cannot overwrite a folder.")
-		}
-		if refreshed.Kind != kind {
-			return alreadyExists("Cannot replace an object with a different kind.")
 		}
 		if !overwrite {
 			return alreadyExists("An object already exists at this path. Set overwrite to replace it.")
@@ -917,11 +981,15 @@ func appendVersionTx(
 	userID int64,
 ) (newVer int, changed bool, err error) {
 	var curHash []byte
-	err = tx.QueryRow(ctx, "SELECT content_hash FROM workspace_versions WHERE object_id = $1 AND version = $2", objectID, currentVer).Scan(&curHash)
+	var curLang string
+	err = tx.QueryRow(ctx, "SELECT content_hash, language FROM workspace_versions WHERE object_id = $1 AND version = $2", objectID, currentVer).Scan(&curHash, &curLang)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return 0, false, err
 	}
-	if string(curHash) == string(hashBytes) && currentLang == newLang {
+	if curLang == "" {
+		curLang = currentLang
+	}
+	if string(curHash) == string(hashBytes) && curLang == newLang {
 		return currentVer, false, nil
 	}
 
@@ -930,14 +998,14 @@ func appendVersionTx(
 	}
 	newVer = currentVer + 1
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO workspace_versions (object_id, version, content_hash, saved_by)
-		VALUES ($1, $2, $3, $4)`, objectID, newVer, hashBytes, userID); err != nil {
+		INSERT INTO workspace_versions (object_id, version, language, content_hash, saved_by)
+		VALUES ($1, $2, $3, $4, $5)`, objectID, newVer, newLang, hashBytes, userID); err != nil {
 		return 0, false, err
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE workspace_objects
-		SET language = $2, current_version = $3, modified_at = now()
-		WHERE object_id = $1`, objectID, newLang, newVer); err != nil {
+		SET current_version = $2, modified_at = now()
+		WHERE object_id = $1`, objectID, newVer); err != nil {
 		return 0, false, err
 	}
 	if err := pruneVersionsTx(ctx, tx, objectID); err != nil {
@@ -983,7 +1051,7 @@ func (s *Service) exportObject(w http.ResponseWriter, r *http.Request, u auth.Us
 		format = compatible.WorkspaceExportFormatSOURCE
 	}
 	switch format {
-	case compatible.WorkspaceExportFormatSOURCE, compatible.WorkspaceExportFormatAUTO, compatible.WorkspaceExportFormatRAW:
+	case compatible.WorkspaceExportFormatSOURCE, compatible.WorkspaceExportFormatAUTO:
 	default:
 		return refuseUnsupportedFormat(string(format))
 	}
@@ -1003,7 +1071,7 @@ func (s *Service) exportObject(w http.ResponseWriter, r *http.Request, u auth.Us
 	if !ok {
 		return notFound()
 	}
-	if !roots.isAlwaysReadable(obj.ID) {
+	if !roots.isVirtualRoot(obj.ID) {
 		if err := access.Check(ctx, s.DB, u.ID, obj.Kind, strconv.FormatInt(obj.ID, 10), canRead); err != nil {
 			return err
 		}
@@ -1013,14 +1081,15 @@ func (s *Service) exportObject(w http.ResponseWriter, r *http.Request, u auth.Us
 	}
 
 	var stored []byte
+	var verLang string
 	if err := s.DB.QueryRow(ctx, `
-		SELECT c.content
+		SELECT c.content, v.language
 		FROM workspace_versions v JOIN workspace_contents c USING (content_hash)
-		WHERE v.object_id = $1 AND v.version = $2`, obj.ID, obj.CurrentVersion).Scan(&stored); err != nil {
+		WHERE v.object_id = $1 AND v.version = $2`, obj.ID, obj.CurrentVersion).Scan(&stored, &verLang); err != nil {
 		return err
 	}
 
-	outBytes, fileType, err := formatExportContent(obj, format, stored)
+	outBytes, fileType, err := formatExportContent(verLang, format, stored)
 	if err != nil {
 		return err
 	}
@@ -1032,24 +1101,24 @@ func (s *Service) exportObject(w http.ResponseWriter, r *http.Request, u auth.Us
 	return nil
 }
 
-func formatExportContent(obj wsObject, format compatible.WorkspaceExportFormat, stored []byte) ([]byte, string, error) {
-	if obj.Kind == kindFile {
-		if format == compatible.WorkspaceExportFormatSOURCE {
-			return nil, "", bad("Files can only be exported with AUTO or RAW format.")
-		}
-		ext := strings.TrimPrefix(path.Ext(obj.Name), ".")
-		return stored, ext, nil
-	}
-	// Notebook
-	if format == compatible.WorkspaceExportFormatRAW {
-		return nil, "", bad("Notebooks cannot be exported with RAW format. Use SOURCE or AUTO.")
+func formatExportContent(lang string, format compatible.WorkspaceExportFormat, stored []byte) ([]byte, string, error) {
+	switch format {
+	case compatible.WorkspaceExportFormatSOURCE, compatible.WorkspaceExportFormatAUTO:
+	default:
+		return nil, "", refuseUnsupportedFormat(string(format))
 	}
 	doc, err := notebook.ParseDocument(stored)
 	if err != nil {
 		return nil, "", err
 	}
+	if lang != "" {
+		doc.Language = notebook.Language(lang)
+	}
 	src, err := notebook.FormatSource(doc)
 	if err != nil {
+		if errors.Is(err, notebook.ErrUnsupportedConversion) {
+			return nil, "", bad(err.Error())
+		}
 		return nil, "", err
 	}
 	return src, doc.Language.FileExtension(), nil
