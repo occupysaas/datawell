@@ -1,0 +1,35 @@
+# B3: Notebook editor
+
+Issue: {{issue:B3}}
+
+- **Area:** Notebooks
+- **Size:** Large
+- **Needs:** [B2](b2-run-notebooks.md)
+- **For 0.1.0:** yes
+- **Unblocks:** [L2](l2-security-review.md)
+
+## Scope
+
+If this seems to need more, raise it on the issue rather than widening the item.
+
+- Edit, run and move cells, tables and charts in output, and keyboard use.
+
+## Out of scope
+
+- Two people typing at once.
+
+## Code areas
+
+- `web/src/notebooks`
+
+## Decisions needed
+
+- Which open-source editor is the base.
+
+## How to start
+
+1. Claim the issue (see [Claiming](README.md#claiming)).
+2. Spec: run `superpowers:brainstorming` and settle the decisions above in `docs/superpowers/specs/YYYY-MM-DD-b3-notebook-editor-design.md`.
+3. Plan: run `superpowers:writing-plans` on the approved spec and save `docs/superpowers/plans/YYYY-MM-DD-b3-notebook-editor.md`.
+4. Build it as [Working with agents](../agents.md) describes.
+5. Branch: `b3-notebook-editor`. The pull request says `Closes {{ref:B3}}`.

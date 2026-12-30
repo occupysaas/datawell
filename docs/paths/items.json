@@ -1,0 +1,471 @@
+[
+ {
+  "id": "F1",
+  "title": "F1: Source policy and project rules",
+  "slug": "f1-source-policy",
+  "needs": [],
+  "labels": [
+   "path",
+   "maintainer-only"
+  ]
+ },
+ {
+  "id": "F2",
+  "title": "F2: Talk to small data teams",
+  "slug": "f2-interviews",
+  "needs": [],
+  "labels": [
+   "path",
+   "maintainer-only"
+  ]
+ },
+ {
+  "id": "F3",
+  "title": "F3: Server and app skeleton from Gidora",
+  "slug": "f3-skeleton-from-gidora",
+  "needs": [
+   "F1"
+  ],
+  "labels": [
+   "path"
+  ]
+ },
+ {
+  "id": "F4",
+  "title": "F4: Spark, Unity Catalog and storage together",
+  "slug": "f4-local-stack",
+  "needs": [
+   "F1"
+  ],
+  "labels": [
+   "path"
+  ]
+ },
+ {
+  "id": "F5",
+  "title": "F5: API contract and mock server",
+  "slug": "f5-api-contract",
+  "needs": [
+   "F2",
+   "F3",
+   "F4"
+  ],
+  "labels": [
+   "path"
+  ]
+ },
+ {
+  "id": "A1",
+  "title": "A1: Roles and access",
+  "slug": "a1-roles-access",
+  "needs": [
+   "F5"
+  ],
+  "labels": [
+   "path"
+  ]
+ },
+ {
+  "id": "A2",
+  "title": "A2: Secrets",
+  "slug": "a2-secrets",
+  "needs": [
+   "A1",
+   "K1"
+  ],
+  "labels": [
+   "path"
+  ]
+ },
+ {
+  "id": "A3",
+  "title": "A3: Log of access and runs",
+  "slug": "a3-audit-log",
+  "needs": [
+   "A1",
+   "Q1"
+  ],
+  "labels": [
+   "path"
+  ]
+ },
+ {
+  "id": "K1",
+  "title": "K1: Run code in isolation",
+  "slug": "k1-isolated-runner",
+  "needs": [
+   "A1",
+   "F4"
+  ],
+  "labels": [
+   "path"
+  ]
+ },
+ {
+  "id": "K2",
+  "title": "K2: Limits and stopping when idle",
+  "slug": "k2-limits-idle",
+  "needs": [
+   "K1"
+  ],
+  "labels": [
+   "path"
+  ]
+ },
+ {
+  "id": "K3",
+  "title": "K3: Python libraries",
+  "slug": "k3-libraries",
+  "needs": [
+   "K1"
+  ],
+  "labels": [
+   "path"
+  ]
+ },
+ {
+  "id": "K4",
+  "title": "K4: Run on Kubernetes",
+  "slug": "k4-kubernetes",
+  "needs": [
+   "K2"
+  ],
+  "labels": [
+   "path"
+  ]
+ },
+ {
+  "id": "C1",
+  "title": "C1: Catalogs, schemas and tables",
+  "slug": "c1-catalog-api",
+  "needs": [
+   "A1",
+   "F4"
+  ],
+  "labels": [
+   "path"
+  ]
+ },
+ {
+  "id": "C2",
+  "title": "C2: Table permissions",
+  "slug": "c2-grants",
+  "needs": [
+   "C1",
+   "K1"
+  ],
+  "labels": [
+   "path"
+  ]
+ },
+ {
+  "id": "C3",
+  "title": "C3: Browse data",
+  "slug": "c3-data-explorer",
+  "needs": [
+   "C2"
+  ],
+  "labels": [
+   "path"
+  ]
+ },
+ {
+  "id": "C4",
+  "title": "C4: Files into tables",
+  "slug": "c4-upload-files",
+  "needs": [
+   "C2"
+  ],
+  "labels": [
+   "path"
+  ]
+ },
+ {
+  "id": "C5",
+  "title": "C5: Rules by row and column",
+  "slug": "c5-row-column-rules",
+  "needs": [
+   "C2"
+  ],
+  "labels": [
+   "path"
+  ]
+ },
+ {
+  "id": "Q1",
+  "title": "Q1: Run SQL",
+  "slug": "q1-sql-statements",
+  "needs": [
+   "C2",
+   "K2"
+  ],
+  "labels": [
+   "path"
+  ]
+ },
+ {
+  "id": "Q2",
+  "title": "Q2: SQL editor",
+  "slug": "q2-sql-editor",
+  "needs": [
+   "Q1",
+   "C3"
+  ],
+  "labels": [
+   "path"
+  ]
+ },
+ {
+  "id": "Q3",
+  "title": "Q3: Dashboards",
+  "slug": "q3-dashboards",
+  "needs": [
+   "Q2"
+  ],
+  "labels": [
+   "path"
+  ]
+ },
+ {
+  "id": "B1",
+  "title": "B1: Folders and notebooks",
+  "slug": "b1-workspace-notebooks",
+  "needs": [
+   "A1"
+  ],
+  "labels": [
+   "path"
+  ]
+ },
+ {
+  "id": "B2",
+  "title": "B2: Run notebooks",
+  "slug": "b2-run-notebooks",
+  "needs": [
+   "B1",
+   "K3",
+   "C2"
+  ],
+  "labels": [
+   "path"
+  ]
+ },
+ {
+  "id": "B3",
+  "title": "B3: Notebook editor",
+  "slug": "b3-notebook-editor",
+  "needs": [
+   "B2"
+  ],
+  "labels": [
+   "path"
+  ]
+ },
+ {
+  "id": "B4",
+  "title": "B4: Notebook helpers",
+  "slug": "b4-notebook-helpers",
+  "needs": [
+   "B2",
+   "A2"
+  ],
+  "labels": [
+   "path"
+  ]
+ },
+ {
+  "id": "B5",
+  "title": "B5: Notebooks in Git",
+  "slug": "b5-git-folders",
+  "needs": [
+   "B1",
+   "A2"
+  ],
+  "labels": [
+   "path"
+  ]
+ },
+ {
+  "id": "J1",
+  "title": "J1: Jobs and runs",
+  "slug": "j1-jobs-runs",
+  "needs": [
+   "B2"
+  ],
+  "labels": [
+   "path"
+  ]
+ },
+ {
+  "id": "J2",
+  "title": "J2: Schedules and alerts",
+  "slug": "j2-schedules",
+  "needs": [
+   "J1",
+   "N1"
+  ],
+  "labels": [
+   "path"
+  ]
+ },
+ {
+  "id": "J3",
+  "title": "J3: Job pages",
+  "slug": "j3-jobs-pages",
+  "needs": [
+   "J1"
+  ],
+  "labels": [
+   "path"
+  ]
+ },
+ {
+  "id": "N1",
+  "title": "N1: Notifications",
+  "slug": "n1-notifications",
+  "needs": [
+   "A1"
+  ],
+  "labels": [
+   "path"
+  ]
+ },
+ {
+  "id": "M1",
+  "title": "M1: Experiments and models with MLflow",
+  "slug": "m1-mlflow",
+  "needs": [
+   "B2"
+  ],
+  "labels": [
+   "path"
+  ]
+ },
+ {
+  "id": "M2",
+  "title": "M2: Serve a model",
+  "slug": "m2-model-serving",
+  "needs": [
+   "M1",
+   "K2"
+  ],
+  "labels": [
+   "path"
+  ]
+ },
+ {
+  "id": "S1",
+  "title": "S1: Data from the rest of the suite",
+  "slug": "s1-suite-data",
+  "needs": [
+   "J2",
+   "C4"
+  ],
+  "labels": [
+   "path"
+  ]
+ },
+ {
+  "id": "I1",
+  "title": "I1: Import notebooks, queries and jobs",
+  "slug": "i1-import-workspace",
+  "needs": [
+   "J1",
+   "Q2"
+  ],
+  "labels": [
+   "path"
+  ]
+ },
+ {
+  "id": "I2",
+  "title": "I2: Copy tables",
+  "slug": "i2-import-tables",
+  "needs": [
+   "C2",
+   "J1"
+  ],
+  "labels": [
+   "path"
+  ]
+ },
+ {
+  "id": "I3",
+  "title": "I3: Try a real move, and a guide",
+  "slug": "i3-real-import-check",
+  "needs": [
+   "I1",
+   "I2",
+   "J2"
+  ],
+  "labels": [
+   "path",
+   "maintainer-only"
+  ]
+ },
+ {
+  "id": "P1",
+  "title": "P1: Check with Databricks' own libraries",
+  "slug": "p1-client-checks",
+  "needs": [
+   "J1",
+   "Q1",
+   "B1"
+  ],
+  "labels": [
+   "path"
+  ]
+ },
+ {
+  "id": "P2",
+  "title": "P2: The rest of the API",
+  "slug": "p2-rest-of-api",
+  "needs": [
+   "P1"
+  ],
+  "labels": [
+   "path"
+  ]
+ },
+ {
+  "id": "L1",
+  "title": "L1: Release pipeline",
+  "slug": "l1-release-pipeline",
+  "needs": [
+   "F3"
+  ],
+  "labels": [
+   "path"
+  ]
+ },
+ {
+  "id": "L2",
+  "title": "L2: Security review",
+  "slug": "l2-security-review",
+  "needs": [
+   "I3",
+   "P1",
+   "J3",
+   "B3",
+   "B4",
+   "A3"
+  ],
+  "labels": [
+   "path",
+   "maintainer-only"
+  ]
+ },
+ {
+  "id": "L3",
+  "title": "L3: Release 0.1.0",
+  "slug": "l3-release-0-1-0",
+  "needs": [
+   "L1",
+   "L2"
+  ],
+  "labels": [
+   "path",
+   "maintainer-only"
+  ]
+ }
+]
