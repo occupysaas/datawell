@@ -45,49 +45,56 @@ func (s *Service) listShared(w http.ResponseWriter, r *http.Request, u auth.User
 		return err
 	}
 	ctx := r.Context()
-	roots, err := loadRoots(ctx, s.DB)
-	if err != nil {
-		return err
-	}
-	rows, err := s.DB.Query(ctx, `
-		SELECT o.object_id, o.kind, o.parent_id, o.name,
-		       coalesce(v.language, ''),
-		       o.created_at, o.modified_at, o.current_version,
-		       coalesce(c.size_bytes, 0)
-		FROM workspace_objects o
-		LEFT JOIN workspace_versions v ON v.object_id = o.object_id AND v.version = o.current_version
-		LEFT JOIN workspace_contents c ON c.content_hash = v.content_hash
-		WHERE o.parent_id IS NOT NULL
-		  AND o.object_id NOT IN ($1, $2, $3)
-		  AND o.parent_id NOT IN ($1, $2)
-		  AND access_rank($4, o.kind, o.object_id::text) > 0
-		  AND access_rank($4, 'directories', o.parent_id::text) = 0
-		ORDER BY o.modified_at DESC, o.object_id`,
-		roots.rootID, roots.usersID, roots.sharedID, u.ID)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-
-	var objs []wsObject
-	for rows.Next() {
-		var o wsObject
-		if err := rows.Scan(&o.ID, &o.Kind, &o.ParentID, &o.Name, &o.Language, &o.CreatedAt, &o.ModifiedAt, &o.CurrentVersion, &o.SizeBytes); err != nil {
-			return err
-		}
-		objs = append(objs, o)
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	items := make([]api.WorkspaceObject, 0, len(objs))
-	for _, o := range objs {
-		fullPath, err := buildPath(ctx, s.DB, o.ID)
+	var items []api.WorkspaceObject
+	err := readTx(ctx, s.DB, func(tx pgx.Tx) error {
+		roots, err := loadRoots(ctx, tx)
 		if err != nil {
 			return err
 		}
-		o.Path = fullPath
-		items = append(items, toNativeObject(o))
+		rows, err := tx.Query(ctx, `
+			SELECT o.object_id, o.kind, o.parent_id, o.name,
+			       coalesce(v.language, ''),
+			       o.created_at, o.modified_at, o.current_version,
+			       coalesce(c.size_bytes, 0)
+			FROM workspace_objects o
+			LEFT JOIN workspace_versions v ON v.object_id = o.object_id AND v.version = o.current_version
+			LEFT JOIN workspace_contents c ON c.content_hash = v.content_hash
+			WHERE o.parent_id IS NOT NULL
+			  AND o.object_id NOT IN ($1, $2, $3)
+			  AND o.parent_id NOT IN ($1, $2)
+			  AND access_rank($4, o.kind, o.object_id::text) > 0
+			  AND access_rank($4, 'directories', o.parent_id::text) = 0
+			ORDER BY o.modified_at DESC, o.object_id`,
+			roots.rootID, roots.usersID, roots.sharedID, u.ID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+
+		var objs []wsObject
+		for rows.Next() {
+			var o wsObject
+			if err := rows.Scan(&o.ID, &o.Kind, &o.ParentID, &o.Name, &o.Language, &o.CreatedAt, &o.ModifiedAt, &o.CurrentVersion, &o.SizeBytes); err != nil {
+				return err
+			}
+			objs = append(objs, o)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		items = make([]api.WorkspaceObject, 0, len(objs))
+		for _, o := range objs {
+			fullPath, err := buildPath(ctx, tx, o.ID)
+			if err != nil {
+				return err
+			}
+			o.Path = fullPath
+			items = append(items, toNativeObject(o))
+		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	httpapi.JSON(w, http.StatusOK, api.WorkspaceSharedList{Objects: items})
 	return nil
@@ -356,67 +363,75 @@ func (s *Service) listVersions(w http.ResponseWriter, r *http.Request, u auth.Us
 		return notFound()
 	}
 	ctx := r.Context()
-	roots, err := loadRoots(ctx, s.DB)
-	if err != nil {
-		return err
-	}
-	obj, ok, err := getObjectByID(ctx, s.DB, objID)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return notFound()
-	}
-	if roots.isVirtualRoot(obj.ID) {
-		return bad("Folders do not have versions.")
-	}
-	if err := access.Check(ctx, s.DB, u.ID, obj.Kind, strconv.FormatInt(obj.ID, 10), canEdit); err != nil {
-		return err
-	}
-	if obj.Kind == kindDirectory {
-		return bad("Folders do not have versions.")
-	}
-
-	rows, err := s.DB.Query(ctx, `
-		SELECT v.version, v.language, coalesce(v.saved_by, 0), coalesce(u.display_name, ''), v.saved_at, c.size_bytes
-		FROM workspace_versions v
-		JOIN workspace_contents c USING (content_hash)
-		LEFT JOIN users u ON u.user_id = v.saved_by
-		WHERE v.object_id = $1
-		ORDER BY v.version DESC`, obj.ID)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-
-	versions := []api.WorkspaceVersionSummary{}
-	for rows.Next() {
-		var ver int
-		var lang string
-		var savedBy int64
-		var savedByName string
-		var savedAt time.Time
-		var sizeBytes int64
-		if err := rows.Scan(&ver, &lang, &savedBy, &savedByName, &savedAt, &sizeBytes); err != nil {
+	var resp api.WorkspaceVersionList
+	err := readTx(ctx, s.DB, func(tx pgx.Tx) error {
+		roots, err := loadRoots(ctx, tx)
+		if err != nil {
 			return err
 		}
-		versions = append(versions, api.WorkspaceVersionSummary{
-			Version:     ver,
-			Language:    api.WorkspaceLanguage(lang),
-			SavedBy:     savedBy,
-			SavedByName: savedByName,
-			SavedAt:     savedAt.UTC().Format(time.RFC3339Nano),
-			SizeBytes:   sizeBytes,
-		})
-	}
-	if err := rows.Err(); err != nil {
+		obj, ok, err := getObjectByID(ctx, tx, objID)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return notFound()
+		}
+		if roots.isVirtualRoot(obj.ID) {
+			return bad("Folders do not have versions.")
+		}
+		if err := access.Check(ctx, tx, u.ID, obj.Kind, strconv.FormatInt(obj.ID, 10), canEdit); err != nil {
+			return err
+		}
+		if obj.Kind == kindDirectory {
+			return bad("Folders do not have versions.")
+		}
+
+		rows, err := tx.Query(ctx, `
+			SELECT v.version, v.language, coalesce(v.saved_by, 0), coalesce(u.display_name, ''), v.saved_at, c.size_bytes
+			FROM workspace_versions v
+			JOIN workspace_contents c USING (content_hash)
+			LEFT JOIN users u ON u.user_id = v.saved_by
+			WHERE v.object_id = $1
+			ORDER BY v.version DESC`, obj.ID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+
+		versions := []api.WorkspaceVersionSummary{}
+		for rows.Next() {
+			var ver int
+			var lang string
+			var savedBy int64
+			var savedByName string
+			var savedAt time.Time
+			var sizeBytes int64
+			if err := rows.Scan(&ver, &lang, &savedBy, &savedByName, &savedAt, &sizeBytes); err != nil {
+				return err
+			}
+			versions = append(versions, api.WorkspaceVersionSummary{
+				Version:     ver,
+				Language:    api.WorkspaceLanguage(lang),
+				SavedBy:     savedBy,
+				SavedByName: savedByName,
+				SavedAt:     savedAt.UTC().Format(time.RFC3339Nano),
+				SizeBytes:   sizeBytes,
+			})
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		resp = api.WorkspaceVersionList{
+			ObjectId:       obj.ID,
+			CurrentVersion: obj.CurrentVersion,
+			Versions:       versions,
+		}
+		return nil
+	})
+	if err != nil {
 		return err
 	}
-	httpapi.JSON(w, http.StatusOK, api.WorkspaceVersionList{
-		ObjectId:       obj.ID,
-		CurrentVersion: obj.CurrentVersion,
-		Versions:       versions,
-	})
+	httpapi.JSON(w, http.StatusOK, resp)
 	return nil
 }
 
@@ -432,47 +447,6 @@ func (s *Service) getVersion(w http.ResponseWriter, r *http.Request, u auth.User
 	if objID <= 0 || ver <= 0 {
 		return notFound()
 	}
-	ctx := r.Context()
-	roots, err := loadRoots(ctx, s.DB)
-	if err != nil {
-		return err
-	}
-	obj, ok, err := getObjectByID(ctx, s.DB, objID)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return notFound()
-	}
-	if roots.isVirtualRoot(obj.ID) {
-		return bad("Folders do not have versions.")
-	}
-	if err := access.Check(ctx, s.DB, u.ID, obj.Kind, strconv.FormatInt(obj.ID, 10), canEdit); err != nil {
-		return err
-	}
-	if obj.Kind == kindDirectory {
-		return bad("Folders do not have versions.")
-	}
-
-	var stored []byte
-	var verLang string
-	var savedBy int64
-	var savedByName string
-	var savedAt time.Time
-	var sizeBytes int64
-	err = s.DB.QueryRow(ctx, `
-		SELECT v.language, c.content, coalesce(v.saved_by, 0), coalesce(u.display_name, ''), v.saved_at, c.size_bytes
-		FROM workspace_versions v
-		JOIN workspace_contents c USING (content_hash)
-		LEFT JOIN users u ON u.user_id = v.saved_by
-		WHERE v.object_id = $1 AND v.version = $2`, obj.ID, ver).Scan(&verLang, &stored, &savedBy, &savedByName, &savedAt, &sizeBytes)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return notFound()
-	}
-	if err != nil {
-		return err
-	}
-
 	format := compatible.WorkspaceExportFormatSOURCE
 	if qf := r.URL.Query().Get("format"); qf != "" {
 		format = compatible.WorkspaceExportFormat(qf)
@@ -483,13 +457,57 @@ func (s *Service) getVersion(w http.ResponseWriter, r *http.Request, u auth.User
 		}
 	}
 
+	ctx := r.Context()
+	var stored []byte
+	var verLang string
+	var savedBy int64
+	var savedByName string
+	var savedAt time.Time
+	var sizeBytes int64
+	err := readTx(ctx, s.DB, func(tx pgx.Tx) error {
+		roots, err := loadRoots(ctx, tx)
+		if err != nil {
+			return err
+		}
+		obj, ok, err := getObjectByID(ctx, tx, objID)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return notFound()
+		}
+		if roots.isVirtualRoot(obj.ID) {
+			return bad("Folders do not have versions.")
+		}
+		if err := access.Check(ctx, tx, u.ID, obj.Kind, strconv.FormatInt(obj.ID, 10), canEdit); err != nil {
+			return err
+		}
+		if obj.Kind == kindDirectory {
+			return bad("Folders do not have versions.")
+		}
+
+		err = tx.QueryRow(ctx, `
+			SELECT v.language, c.content, coalesce(v.saved_by, 0), coalesce(u.display_name, ''), v.saved_at, c.size_bytes
+			FROM workspace_versions v
+			JOIN workspace_contents c USING (content_hash)
+			LEFT JOIN users u ON u.user_id = v.saved_by
+			WHERE v.object_id = $1 AND v.version = $2`, obj.ID, ver).Scan(&verLang, &stored, &savedBy, &savedByName, &savedAt, &sizeBytes)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return notFound()
+		}
+		return err
+	})
+	if err != nil {
+		return err
+	}
+
 	outBytes, _, err := formatExportContent(verLang, format, stored)
 	if err != nil {
 		return err
 	}
 	lang := api.WorkspaceLanguage(verLang)
 	resp := api.WorkspaceVersionContent{
-		ObjectId:    obj.ID,
+		ObjectId:    objID,
 		Version:     ver,
 		Format:      string(format),
 		Language:    &lang,

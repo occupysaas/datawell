@@ -39,11 +39,11 @@ func TestParseAndFormatSourceRoundTrip(t *testing.T) {
 			wantOut:   "# Databricks notebook source\n",
 		},
 		{
-			name:      "one python cell without header or final newline",
+			name:      "one python cell without header or final newline keeps no final newline",
 			lang:      LanguagePython,
 			input:     "x = 1 + 2",
 			wantCells: 1,
-			wantOut:   "# Databricks notebook source\nx = 1 + 2\n",
+			wantOut:   "# Databricks notebook source\nx = 1 + 2",
 		},
 		{
 			name:      "python notebook with header and no final newline preserves exact text",
@@ -286,18 +286,18 @@ func TestJupyterRoundTripPreservesExactBytesFieldsOutputsAttachmentsAndNul(t *te
 	}
 }
 
-func TestJupyterToSourceOmitsOutputsAndConvertsMarkdown(t *testing.T) {
+func TestJupyterToSourceOmitsOutputsConvertsMarkdownAndLanguageMarkers(t *testing.T) {
 	t.Parallel()
 	raw := []byte(`{
   "nbformat": 4,
   "nbformat_minor": 5,
-  "metadata": {"language_info": {"name": "sql"}},
+  "metadata": {"language_info": {"name": "python"}},
   "cells": [
     {
       "id": "c1",
       "cell_type": "markdown",
-      "metadata": {},
-      "source": ["# Query\n", "Runs a check."]
+      "metadata": {"datawell": {"empty_body": true}},
+      "source": ["# Query\n", "Never dropped."]
     },
     {
       "id": "c2",
@@ -305,7 +305,15 @@ func TestJupyterToSourceOmitsOutputsAndConvertsMarkdown(t *testing.T) {
       "execution_count": 1,
       "metadata": {},
       "outputs": [{"output_type": "stream", "name": "stdout", "text": "<script>alert(1)</script>"}],
-      "source": ["SELECT 1\n", "FROM dual"]
+      "source": ["%sql\n", "SELECT 1\n", "FROM dual"]
+    },
+    {
+      "id": "c3",
+      "cell_type": "code",
+      "execution_count": 2,
+      "metadata": {},
+      "outputs": [],
+      "source": "print(42)"
     }
   ]
 }`)
@@ -313,21 +321,24 @@ func TestJupyterToSourceOmitsOutputsAndConvertsMarkdown(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseJupyter: %v", err)
 	}
-	if lang != LanguageSQL {
-		t.Fatalf("lang = %q, want SQL", lang)
+	if lang != LanguagePython {
+		t.Fatalf("lang = %q, want PYTHON", lang)
 	}
 	src, err := FormatSource(stored, lang)
 	if err != nil {
 		t.Fatalf("FormatSource: %v", err)
 	}
 	want := strings.Join([]string{
-		"-- Databricks notebook source",
-		"-- MAGIC %md",
-		"-- MAGIC # Query",
-		"-- MAGIC Runs a check.",
-		"-- COMMAND ----------",
-		"SELECT 1",
-		"FROM dual",
+		"# Databricks notebook source",
+		"# MAGIC %md",
+		"# MAGIC # Query",
+		"# MAGIC Never dropped.",
+		"# COMMAND ----------",
+		"# MAGIC %sql",
+		"# MAGIC SELECT 1",
+		"# MAGIC FROM dual",
+		"# COMMAND ----------",
+		"print(42)",
 		"",
 	}, "\n")
 	if string(src) != want {
@@ -338,12 +349,12 @@ func TestJupyterToSourceOmitsOutputsAndConvertsMarkdown(t *testing.T) {
 	}
 }
 
-func TestFormatSourceRefusesLossyConversionsWithCellNumber(t *testing.T) {
+func TestFormatSourceRefusesLossyConversionsAndAbusiveBlanks(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
-		name     string
-		raw      string
-		wantCell string
+		name    string
+		raw     string
+		wantSub string
 	}{
 		{
 			name: "raw cell refused",
@@ -354,7 +365,7 @@ func TestFormatSourceRefusesLossyConversionsWithCellNumber(t *testing.T) {
 					{"id": "c2", "cell_type": "raw", "metadata": {}, "source": "raw text"}
 				]
 			}`,
-			wantCell: "cell 2",
+			wantSub: "cell 2",
 		},
 		{
 			name: "cell with attachments refused",
@@ -370,7 +381,7 @@ func TestFormatSourceRefusesLossyConversionsWithCellNumber(t *testing.T) {
 					}
 				]
 			}`,
-			wantCell: "cell 1",
+			wantSub: "cell 1",
 		},
 		{
 			name: "cell with unescaped separator line refused",
@@ -382,7 +393,38 @@ func TestFormatSourceRefusesLossyConversionsWithCellNumber(t *testing.T) {
 					{"id": "c3", "cell_type": "code", "metadata": {}, "source": "a = 1\n# COMMAND ----------\nb = 2", "outputs": [], "execution_count": null}
 				]
 			}`,
-			wantCell: "cell 3",
+			wantSub: "cell 3",
+		},
+		{
+			name: "unclosed triple-quoted string before next cell refused",
+			raw: `{
+				"nbformat": 4, "nbformat_minor": 5, "metadata": {},
+				"cells": [
+					{"id": "c1", "cell_type": "code", "metadata": {}, "source": "x = \"\"\"unclosed", "outputs": [], "execution_count": null},
+					{"id": "c2", "cell_type": "code", "metadata": {}, "source": "y = 2", "outputs": [], "execution_count": null}
+				]
+			}`,
+			wantSub: "cell 1",
+		},
+		{
+			name: "huge leading_blanks memory bomb refused before writing",
+			raw: `{
+				"nbformat": 4, "nbformat_minor": 5, "metadata": {},
+				"cells": [
+					{"id": "c1", "cell_type": "markdown", "metadata": {"datawell": {"leading_blanks": 50000000}}, "source": "hi"}
+				]
+			}`,
+			wantSub: "cell 1",
+		},
+		{
+			name: "negative trailing_blanks refused",
+			raw: `{
+				"nbformat": 4, "nbformat_minor": 5, "metadata": {},
+				"cells": [
+					{"id": "c1", "cell_type": "markdown", "metadata": {"datawell": {"trailing_blanks": -5}}, "source": "hi"}
+				]
+			}`,
+			wantSub: "cell 1",
 		},
 	}
 	for _, tc := range cases {
@@ -396,8 +438,8 @@ func TestFormatSourceRefusesLossyConversionsWithCellNumber(t *testing.T) {
 			if !errors.Is(err, ErrUnsupportedConversion) {
 				t.Fatalf("FormatSource err = %v, want ErrUnsupportedConversion", err)
 			}
-			if !strings.Contains(err.Error(), tc.wantCell) {
-				t.Errorf("error %q does not name %q", err.Error(), tc.wantCell)
+			if !strings.Contains(err.Error(), tc.wantSub) {
+				t.Errorf("error %q does not contain %q", err.Error(), tc.wantSub)
 			}
 		})
 	}
@@ -431,30 +473,72 @@ func TestDetectSourceHeaderAndNbformat4(t *testing.T) {
 	}
 }
 
+func extractCellsForTest(t *testing.T, stored []byte) []struct {
+	CellType string
+	Source   string
+} {
+	t.Helper()
+	var doc struct {
+		Cells []struct {
+			CellType string          `json:"cell_type"`
+			Source   json.RawMessage `json:"source"`
+		} `json:"cells"`
+	}
+	if err := json.Unmarshal(stored, &doc); err != nil {
+		t.Fatalf("unmarshal stored cells: %v", err)
+	}
+	out := make([]struct {
+		CellType string
+		Source   string
+	}, len(doc.Cells))
+	for i, c := range doc.Cells {
+		s, err := decodeMultilineString(c.Source)
+		if err != nil {
+			t.Fatalf("cell %d source: %v", i, err)
+		}
+		out[i].CellType = c.CellType
+		out[i].Source = s
+	}
+	return out
+}
+
 func FuzzParseSource(f *testing.F) {
 	f.Add([]byte("# Databricks notebook source\nprint(1)\n# COMMAND ----------\n# MAGIC %sql\n# MAGIC SELECT 1\n"), 0)
 	f.Add([]byte("-- Databricks notebook source\r\nSELECT 1\r\n-- COMMAND ----------\r\n"), 1)
 	f.Add([]byte("// Databricks notebook source\nval s = \"\"\"\n// COMMAND ----------\n"), 2)
 	f.Add([]byte("a\x00b\n# COMMAND ----------\n"), 3)
+	f.Add([]byte("x = 1"), 0)
+	f.Add([]byte("# MAGIC %md\n# MAGIC hi\n"), 0)
 	langs := []Language{LanguagePython, LanguageSQL, LanguageScala, LanguageR}
 	f.Fuzz(func(t *testing.T, data []byte, idx int) {
 		if idx < 0 {
 			idx = -idx
 		}
 		lang := langs[idx%len(langs)]
-		stored, err := ParseSource(data, lang)
+		stored1, err := ParseSource(data, lang)
 		if err != nil {
 			return
 		}
-		if _, _, err := ParseJupyter(stored, ""); err != nil {
+		if _, _, err := ParseJupyter(stored1, ""); err != nil {
 			t.Fatalf("ParseSource produced invalid nbformat v4: %v", err)
 		}
-		out, err := FormatSource(stored, lang)
+		out, err := FormatSource(stored1, lang)
 		if err != nil {
 			t.Fatalf("FormatSource failed on parsed source: %v", err)
 		}
-		if _, err := ParseSource(out, lang); err != nil {
+		stored2, err := ParseSource(out, lang)
+		if err != nil {
 			t.Fatalf("re-parsing formatted source failed: %v", err)
+		}
+		c1 := extractCellsForTest(t, stored1)
+		c2 := extractCellsForTest(t, stored2)
+		if len(c1) != len(c2) {
+			t.Fatalf("cell count changed across parse -> format -> parse: %d vs %d\nin=%q\nout=%q", len(c1), len(c2), data, out)
+		}
+		for i := range c1 {
+			if c1[i] != c2[i] {
+				t.Fatalf("cell %d changed across parse -> format -> parse:\ngot:  %+v\nwant: %+v\nin=%q\nout=%q", i, c2[i], c1[i], data, out)
+			}
 		}
 	})
 }

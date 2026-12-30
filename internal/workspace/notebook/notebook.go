@@ -8,7 +8,8 @@
 //   - Jupyter nbformat v4 specification: https://github.com/jupyter/nbformat
 //     at commit cfb73afdd2a7f358953f2a34f747fd0d0e9d6288 (BSD-3-Clause).
 //   - Databricks SOURCE format (Python, SQL, Scala, R): Databricks public
-//     notebook export/import documentation.
+//     documentation ("Export and import Databricks notebooks" and
+//     "Develop code in Databricks notebooks").
 package notebook
 
 import (
@@ -91,12 +92,18 @@ const (
 	headerSuffix    = " Databricks notebook source"
 	separatorSuffix = " COMMAND ----------"
 	magicSuffix     = " MAGIC"
+
+	// MaxSourceExportBytes bounds the total bytes FormatSource may produce,
+	// checked before writing so untrusted metadata cannot amplify a tiny
+	// notebook into huge allocations.
+	MaxSourceExportBytes = 10 << 20
 )
 
 var (
 	// ErrInvalidNotebook reports a malformed notebook payload.
 	ErrInvalidNotebook = errors.New("invalid notebook document")
-	// ErrUnsupportedConversion reports a conversion that would lose cell data.
+	// ErrUnsupportedConversion reports a conversion that would lose cell data
+	// or exceed output limits.
 	ErrUnsupportedConversion = errors.New("cannot convert notebook without losing data")
 )
 
@@ -106,6 +113,7 @@ type datawellDocMeta struct {
 
 type datawellCellMeta struct {
 	Magic          bool   `json:"magic,omitempty"`
+	PlainCode      bool   `json:"plain_code,omitempty"`
 	MagicHeader    string `json:"magic_header,omitempty"`
 	InlineHeader   bool   `json:"inline_header,omitempty"`
 	EmptyBody      bool   `json:"empty_body,omitempty"`
@@ -442,13 +450,11 @@ func ParseSource(raw []byte, lang Language) ([]byte, error) {
 	}
 
 	start := 0
-	hasHeader := false
 	if len(lines) > 0 && strings.TrimRight(lines[0], " \t") == headerLine {
 		start = 1
-		hasHeader = true
 	}
 
-	if hasHeader && !hasTrailingNewline {
+	if !hasTrailingNewline {
 		docMeta["datawell"] = datawellDocMeta{NoTrailingNewline: true}
 	}
 
@@ -501,10 +507,14 @@ func FormatJupyter(stored []byte) ([]byte, error) {
 //
 // Conversion rules:
 //   - Source -> Source preserves the same text (apart from line endings).
-//   - Jupyter -> Source omits outputs, which the SOURCE format does not have.
-//   - Raw cells, unrecognized cell types, non-empty attachments, or a code cell
-//     containing an unescaped separator line are refused with the 1-based cell
-//     number because exporting to SOURCE would lose data.
+//   - Jupyter -> Source omits outputs, which the SOURCE format does not have,
+//     and emits code cells starting with a Databricks language marker (%sql,
+//     %python, %scala, %r, %md, %sh, %fs, %run, etc.) as MAGIC lines.
+//   - Raw cells, unrecognized cell types, non-empty attachments, an unescaped
+//     separator line, or an unclosed multiline string before another cell are
+//     refused with the 1-based cell number.
+//   - Total exported size is checked before writing against MaxSourceExportBytes,
+//     and negative or out-of-bounds blank counts are refused.
 func FormatSource(stored []byte, lang Language) ([]byte, error) {
 	if !lang.Valid() {
 		return nil, fmt.Errorf("%w: unsupported language %q", ErrInvalidNotebook, lang)
@@ -533,12 +543,26 @@ func FormatSource(stored []byte, lang Language) ([]byte, error) {
 	prefix := lang.CommentPrefix()
 	sepLine := prefix + separatorSuffix
 
-	var buf bytes.Buffer
-	buf.WriteString(prefix)
-	buf.WriteString(headerSuffix)
-	if len(rawCells) > 0 || !docMeta.NoTrailingNewline {
-		buf.WriteByte('\n')
+	totalBytes := len(prefix) + len(headerSuffix)
+	headerNewline := len(rawCells) > 0 || !docMeta.NoTrailingNewline
+	if headerNewline {
+		totalBytes++
 	}
+	finalNewline := len(rawCells) > 0 && !docMeta.NoTrailingNewline
+	if finalNewline {
+		totalBytes++
+	}
+	if totalBytes > MaxSourceExportBytes {
+		return nil, fmt.Errorf("%w: exported SOURCE exceeds %d byte limit", ErrUnsupportedConversion, MaxSourceExportBytes)
+	}
+
+	type preparedCell struct {
+		asMagic        bool
+		text           string
+		leadingBlanks  int
+		trailingBlanks int
+	}
+	prepared := make([]preparedCell, len(rawCells))
 
 	for i, rc := range rawCells {
 		cellNum := i + 1
@@ -580,46 +604,125 @@ func FormatSource(stored []byte, lang Language) ([]byte, error) {
 				}
 			}
 		}
+		if dwCell.LeadingBlanks < 0 || dwCell.LeadingBlanks > MaxSourceExportBytes {
+			return nil, fmt.Errorf("%w: cell %d has invalid leading_blanks", ErrUnsupportedConversion, cellNum)
+		}
+		if dwCell.TrailingBlanks < 0 || dwCell.TrailingBlanks > MaxSourceExportBytes {
+			return nil, fmt.Errorf("%w: cell %d has invalid trailing_blanks", ErrUnsupportedConversion, cellNum)
+		}
 
+		if i > 0 {
+			totalBytes += 1 + len(sepLine) + 1
+		}
+
+		var p preparedCell
+		if cellType == "markdown" {
+			p = preparedCell{
+				asMagic:        true,
+				text:           formatMarkdownCellText(src, dwCell),
+				leadingBlanks:  dwCell.LeadingBlanks,
+				trailingBlanks: dwCell.TrailingBlanks,
+			}
+		} else if dwCell.Magic || (!dwCell.PlainCode && startsWithLanguageMarker(src)) {
+			p = preparedCell{
+				asMagic:        true,
+				text:           src,
+				leadingBlanks:  dwCell.LeadingBlanks,
+				trailingBlanks: dwCell.TrailingBlanks,
+			}
+		} else {
+			if err := validateCodeCellForSource(src, lang, sepLine, i < len(rawCells)-1, cellNum); err != nil {
+				return nil, err
+			}
+			p = preparedCell{asMagic: false, text: src}
+		}
+
+		if p.asMagic {
+			totalBytes += magicCellSize(prefix, p.text, p.leadingBlanks, p.trailingBlanks)
+		} else {
+			totalBytes += len(p.text)
+		}
+		if totalBytes > MaxSourceExportBytes {
+			return nil, fmt.Errorf("%w: exported SOURCE exceeds %d byte limit", ErrUnsupportedConversion, MaxSourceExportBytes)
+		}
+		prepared[i] = p
+	}
+
+	var buf bytes.Buffer
+	buf.Grow(totalBytes)
+	buf.WriteString(prefix)
+	buf.WriteString(headerSuffix)
+	if headerNewline {
+		buf.WriteByte('\n')
+	}
+	for i, p := range prepared {
 		if i > 0 {
 			buf.WriteByte('\n')
 			buf.WriteString(sepLine)
 			buf.WriteByte('\n')
 		}
-
-		if cellType == "markdown" {
-			mdText := formatMarkdownCellText(src, dwCell)
-			writeMagicCell(&buf, prefix, mdText, dwCell.LeadingBlanks, dwCell.TrailingBlanks)
-			continue
+		if p.asMagic {
+			writeMagicCell(&buf, prefix, p.text, p.leadingBlanks, p.trailingBlanks)
+		} else {
+			buf.WriteString(p.text)
 		}
-		if dwCell.Magic {
-			writeMagicCell(&buf, prefix, src, dwCell.LeadingBlanks, dwCell.TrailingBlanks)
-			continue
-		}
-		if containsUnescapedSeparator(src, lang, sepLine) {
-			return nil, fmt.Errorf("%w: cell %d contains a line that looks like a cell separator and cannot be exported to SOURCE", ErrUnsupportedConversion, cellNum)
-		}
-		buf.WriteString(src)
 	}
-
-	if len(rawCells) > 0 && !docMeta.NoTrailingNewline {
+	if finalNewline {
 		buf.WriteByte('\n')
 	}
 	return buf.Bytes(), nil
 }
 
-func formatMarkdownCellText(src string, dw datawellCellMeta) string {
-	header := dw.MagicHeader
-	if header == "" {
-		header = "%md"
+func isValidMarkdownMagicHeader(h string, inline bool) bool {
+	if strings.ContainsAny(h, "\r\n") {
+		return false
 	}
-	if dw.InlineHeader {
+	trimmed := strings.TrimSpace(h)
+	if inline {
+		return strings.HasSuffix(h, " ") && (trimmed == "%md" || trimmed == "%md-sandbox")
+	}
+	return trimmed == "%md" || trimmed == "%md-sandbox"
+}
+
+func formatMarkdownCellText(src string, dw datawellCellMeta) string {
+	header := "%md"
+	hasValidHeader := dw.MagicHeader != "" && isValidMarkdownMagicHeader(dw.MagicHeader, dw.InlineHeader)
+	if hasValidHeader {
+		header = dw.MagicHeader
+	}
+	// Only apply inline_header when magic_header is valid and cell has text.
+	if dw.InlineHeader && hasValidHeader {
+		if src == "" {
+			return strings.TrimRight(header, " ")
+		}
 		return header + src
 	}
-	if dw.EmptyBody || (dw.MagicHeader == "" && src == "") {
+	// Only honor empty_body when the cell source is actually empty, so custom
+	// metadata can never drop real cell text.
+	if src == "" && (dw.EmptyBody || !hasValidHeader) {
 		return header
 	}
 	return header + "\n" + src
+}
+
+// startsWithLanguageMarker reports whether a code cell starts with a Databricks
+// magic command line (such as %sql, %python, %scala, %r, %md, %sh, %fs, %run, %pip).
+func startsWithLanguageMarker(src string) bool {
+	firstLine, _, _ := strings.Cut(src, "\n")
+	trimmed := strings.TrimSpace(firstLine)
+	if !strings.HasPrefix(trimmed, "%") {
+		return false
+	}
+	cmd := trimmed
+	if idx := strings.IndexAny(trimmed, " \t"); idx >= 0 {
+		cmd = trimmed[:idx]
+	}
+	switch strings.ToLower(cmd) {
+	case "%python", "%sql", "%scala", "%r", "%md", "%md-sandbox", "%sh", "%fs", "%run", "%pip", "%lsmagic", "%skip":
+		return true
+	default:
+		return false
+	}
 }
 
 func decodeJSONObject(raw []byte) (map[string]json.RawMessage, error) {
@@ -695,22 +798,25 @@ func normalizeNewlines(s string) string {
 	return strings.ReplaceAll(s, "\r", "\n")
 }
 
-// containsUnescapedSeparator reports whether src contains a line outside a
-// multiline string literal that would be parsed as a cell separator.
-func containsUnescapedSeparator(src string, lang Language, sepLine string) bool {
-	if src == "" {
-		return false
-	}
+// validateCodeCellForSource checks that a plain code cell does not contain an
+// unescaped cell separator line AND, when another cell follows, does not leave
+// a multiline string literal open (which would swallow the next separator).
+func validateCodeCellForSource(src string, lang Language, sepLine string, hasNextCell bool, cellNum int) error {
 	var delim string
-	for _, line := range strings.Split(src, "\n") {
-		if delim == "" && strings.TrimRight(line, " \t") == sepLine {
-			return true
-		}
-		if lang == LanguagePython || lang == LanguageScala {
-			delim = advanceMultilineStringState(line, delim, lang)
+	if src != "" {
+		for _, line := range strings.Split(src, "\n") {
+			if delim == "" && strings.TrimRight(line, " \t") == sepLine {
+				return fmt.Errorf("%w: cell %d contains a line that looks like a cell separator and cannot be exported to SOURCE", ErrUnsupportedConversion, cellNum)
+			}
+			if lang == LanguagePython || lang == LanguageScala {
+				delim = advanceMultilineStringState(line, delim, lang)
+			}
 		}
 	}
-	return false
+	if hasNextCell && delim != "" {
+		return fmt.Errorf("%w: cell %d has an unclosed %s string that would swallow the next cell separator", ErrUnsupportedConversion, cellNum, delim)
+	}
+	return nil
 }
 
 // splitSourceCells splits lines on sepLine while ignoring separator lines that
@@ -828,11 +934,16 @@ func parseSourceCell(lines []string, prefix string, num int) nbv4Cell {
 		}
 	}
 	if !allMagic {
+		src := strings.Join(lines, "\n")
+		meta := map[string]any{}
+		if startsWithLanguageMarker(src) {
+			meta["datawell"] = datawellCellMeta{PlainCode: true}
+		}
 		return nbv4Cell{
 			ID:          cellID,
 			CellType:    "code",
-			Metadata:    map[string]any{},
-			Source:      splitNbformatLines(strings.Join(lines, "\n")),
+			Metadata:    meta,
+			Source:      splitNbformatLines(src),
 			includeCode: true,
 		}
 	}
@@ -855,7 +966,7 @@ func parseSourceCell(lines []string, prefix string, num int) nbv4Cell {
 
 	first := stripped[0]
 	firstTrimmed := strings.TrimSpace(first)
-	if firstTrimmed == "%md" || firstTrimmed == "%md-sandbox" || strings.HasPrefix(firstTrimmed, "%md ") {
+	if firstTrimmed == "%md" || firstTrimmed == "%md-sandbox" || strings.HasPrefix(firstTrimmed, "%md ") || strings.HasPrefix(firstTrimmed, "%md-sandbox ") {
 		mdSrc := ""
 		if firstTrimmed == "%md" || firstTrimmed == "%md-sandbox" {
 			dw.MagicHeader = first
@@ -865,11 +976,14 @@ func parseSourceCell(lines []string, prefix string, num int) nbv4Cell {
 				mdSrc = strings.Join(stripped[1:], "\n")
 			}
 		} else {
-			// Inline markdown on the %md line itself, e.g. "%md # Title".
-			idx := strings.Index(first, "%md ")
-			dw.MagicHeader = first[:idx+4]
+			marker := "%md "
+			if strings.HasPrefix(firstTrimmed, "%md-sandbox ") {
+				marker = "%md-sandbox "
+			}
+			idx := strings.Index(first, marker)
+			dw.MagicHeader = first[:idx+len(marker)]
 			dw.InlineHeader = true
-			rest := append([]string{first[idx+4:]}, stripped[1:]...)
+			rest := append([]string{first[idx+len(marker):]}, stripped[1:]...)
 			mdSrc = strings.Join(rest, "\n")
 		}
 		return nbv4Cell{
@@ -887,6 +1001,22 @@ func parseSourceCell(lines []string, prefix string, num int) nbv4Cell {
 		Source:      splitNbformatLines(strings.Join(stripped, "\n")),
 		includeCode: true,
 	}
+}
+
+func magicCellSize(prefix, src string, leadingBlanks, trailingBlanks int) int {
+	n := leadingBlanks + trailingBlanks
+	lines := strings.Split(src, "\n")
+	leadLen := len(prefix) + len(magicSuffix)
+	for i, line := range lines {
+		if i > 0 {
+			n++
+		}
+		n += leadLen
+		if line != "" {
+			n += 1 + len(line)
+		}
+	}
+	return n
 }
 
 func writeMagicCell(buf *bytes.Buffer, prefix, src string, leadingBlanks, trailingBlanks int) {

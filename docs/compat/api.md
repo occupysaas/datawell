@@ -32,12 +32,12 @@ It remembers nothing, and lists hold one thing.
 DataWell stores notebooks as raw UTF-8 Jupyter nbformat v4 JSON bytes (never PostgreSQL `jsonb`, so `U+0000`, key order, and unknown fields survive round-tripping).
 
 - **Jupyter (`JUPYTER`):** follows [jupyter/nbformat](https://github.com/jupyter/nbformat) v4 at commit `cfb73afdd2a7f358953f2a34f747fd0d0e9d6288` (BSD-3-Clause). `JUPYTER` in and out preserves the exact cells, IDs, metadata, attachments, outputs, and unknown fields.
-- **Databricks source (`SOURCE`):** rules come from Databricks' public documentation on exporting and importing notebooks:
+- **Databricks source (`SOURCE`):** rules come from Databricks' public documentation pages *Export and import Databricks notebooks* (`https://docs.databricks.com/aws/en/notebooks/notebook-export-import`) and *Develop code in Databricks notebooks* (`https://docs.databricks.com/aws/en/notebooks/notebooks-code`):
   - A source file begins with `<prefix> Databricks notebook source`, where `<prefix>` is `#` (Python, R), `--` (SQL), or `//` (Scala).
   - Cells are separated by `<prefix> COMMAND ----------` lines outside multiline string literals.
   - Cells in another language (such as `%md`, `%sql`, `%python`, `%scala`, `%r`, `%sh`, `%fs`, `%run`) prefix each line with `<prefix> MAGIC ` (or `<prefix> MAGIC` for blank lines).
   - `SOURCE` in and out preserves the same text, apart from line endings; `SOURCE` to `JUPYTER` keeps the same cells.
-  - `JUPYTER` to `SOURCE` omits outputs because the text format has none, and refuses raw cells, attachments, or a line in a cell that looks like a separator with the 1-based cell number rather than silently losing data.
+  - `JUPYTER` to `SOURCE` omits outputs because the text format has none, emits code cells starting with a language marker (`%sql`, `%md`, etc.) as `MAGIC` lines, and refuses raw cells, attachments, an unescaped separator line, or an unclosed multiline string before another cell with the 1-based cell number rather than silently losing data.
 
 ## Differences to know
 

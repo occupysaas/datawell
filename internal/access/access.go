@@ -104,19 +104,32 @@ func object(r *http.Request) (kind, id string) {
 
 func (s *Service) get(w http.ResponseWriter, r *http.Request, u auth.User) error {
 	kind, id := object(r)
-	if err := Check(r.Context(), s.DB, u.ID, kind, id, manage); err != nil {
+	var out compatible.IamObjectPermissions
+	err := pgx.BeginTxFunc(r.Context(), s.DB, pgx.TxOptions{
+		IsoLevel:   pgx.RepeatableRead,
+		AccessMode: pgx.ReadOnly,
+	}, func(tx pgx.Tx) error {
+		if err := Check(r.Context(), tx, u.ID, kind, id, manage); err != nil {
+			return err
+		}
+		var err error
+		out, err = readPermissions(r.Context(), tx, u.ID, kind, id)
+		return err
+	})
+	if err != nil {
 		return err
 	}
-	return s.answer(w, r, u.ID, kind, id)
+	httpapi.JSON(w, http.StatusOK, out)
+	return nil
 }
 
 func address(kind, id string) string { return "/" + kind + "/" + id }
 
-// answer lists who may do what, with what comes from the objects above.
+// readPermissions lists who may do what, with what comes from the objects above.
 // If person may not see an ancestor object, inherited permissions from that
 // ancestor are still shown, but inherited_from_object omits which object it is.
-func (s *Service) answer(w http.ResponseWriter, r *http.Request, person int64, kind, id string) error {
-	rows, err := s.DB.Query(r.Context(), `
+func readPermissions(ctx context.Context, q Querier, person int64, kind, id string) (compatible.IamObjectPermissions, error) {
+	rows, err := q.Query(ctx, `
 		SELECT coalesce(u.email::text, ''), coalesce(u.application_id::text, ''), coalesce(group_name(g), ''),
 			coalesce(u.display_name, ''), p.level, up.kind, up.id,
 			access_rank($3, up.kind, up.id) > 0
@@ -124,7 +137,7 @@ func (s *Service) answer(w http.ResponseWriter, r *http.Request, person int64, k
 		LEFT JOIN users u USING (user_id) LEFT JOIN groups g USING (group_id)
 		ORDER BY g.name NULLS FIRST, u.display_name, coalesce(u.user_id, g.group_id), (up.kind, up.id) = ($1, $2) DESC`, kind, id, person)
 	if err != nil {
-		return err
+		return compatible.IamObjectPermissions{}, err
 	}
 	defer rows.Close()
 	list := []compatible.IamAccessControlResponse{}
@@ -133,7 +146,7 @@ func (s *Service) answer(w http.ResponseWriter, r *http.Request, person int64, k
 		var email, application, group, name, level, fromKind, fromID string
 		var canSeeSource bool
 		if err := rows.Scan(&email, &application, &group, &name, &level, &fromKind, &fromID, &canSeeSource); err != nil {
-			return err
+			return compatible.IamObjectPermissions{}, err
 		}
 		if who := email + "\x00" + application + "\x00" + group; who != last || len(list) == 0 {
 			last = who
@@ -151,18 +164,17 @@ func (s *Service) answer(w http.ResponseWriter, r *http.Request, person int64, k
 		*all = append(*all, p)
 	}
 	if err := rows.Err(); err != nil {
-		return err
+		return compatible.IamObjectPermissions{}, err
 	}
 	// Administrators can manage everything, and nobody can take that away.
 	list = append(list, compatible.IamAccessControlResponse{GroupName: new("admins"), AllPermissions: &[]compatible.IamPermission{
 		{PermissionLevel: new(Level(manage)), Inherited: new(true), InheritedFromObject: &[]string{"/" + kind + "/"}},
 	}})
 	var kindType string
-	if err := s.DB.QueryRow(r.Context(), "SELECT type FROM object_kinds WHERE kind = $1", kind).Scan(&kindType); err != nil {
-		return err
+	if err := q.QueryRow(ctx, "SELECT type FROM object_kinds WHERE kind = $1", kind).Scan(&kindType); err != nil {
+		return compatible.IamObjectPermissions{}, err
 	}
-	httpapi.JSON(w, http.StatusOK, compatible.IamObjectPermissions{ObjectId: new(address(kind, id)), ObjectType: &kindType, AccessControlList: &list})
-	return nil
+	return compatible.IamObjectPermissions{ObjectId: new(address(kind, id)), ObjectType: &kindType, AccessControlList: &list}, nil
 }
 
 func text(s string) *string {
@@ -193,6 +205,7 @@ func (s *Service) update(w http.ResponseWriter, r *http.Request, u auth.User) er
 func (s *Service) change(w http.ResponseWriter, r *http.Request, u auth.User, list *[]compatible.IamAccessControlRequest, replace bool) error {
 	ctx := r.Context()
 	kind, id := object(r)
+	var out compatible.IamObjectPermissions
 	err := pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
 		if err := audit.Record(ctx, tx, u.ID, "api"); err != nil {
 			return err
@@ -211,25 +224,58 @@ func (s *Service) change(w http.ResponseWriter, r *http.Request, u auth.User, li
 		if err := Check(ctx, tx, u.ID, kind, id, manage); err != nil {
 			return err
 		}
+		// /Shared permissions may only be changed by administrators, and everyone
+		// always keeps at least CAN_READ on /Shared.
+		isShared := false
+		if kind == "directories" {
+			if err := tx.QueryRow(ctx, `
+				SELECT EXISTS (
+					SELECT 1 FROM workspace_objects o
+					JOIN workspace_objects r ON r.object_id = o.parent_id
+					WHERE o.kind = 'directories' AND o.object_id::text = $1
+					  AND o.name = 'Shared' AND r.parent_id IS NULL AND r.name = ''
+				)`, id).Scan(&isShared); err != nil {
+				return err
+			}
+			if isShared {
+				var isAdmin bool
+				if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM users WHERE user_id = $1 AND active AND administrator)", u.ID).Scan(&isAdmin); err != nil {
+					return err
+				}
+				if !isAdmin {
+					return httpapi.Fail(http.StatusForbidden, "Only administrators may change permissions on /Shared.")
+				}
+			}
+		}
 		if replace {
 			if _, err := tx.Exec(ctx, "DELETE FROM object_grants WHERE kind = $1 AND id = $2 AND level <> $3", kind, id, string(owner)); err != nil {
 				return err
 			}
 		}
-		if list == nil {
-			return nil
+		if list != nil {
+			for _, entry := range *list {
+				if err := grant(ctx, tx, kind, id, entry); err != nil {
+					return err
+				}
+			}
 		}
-		for _, entry := range *list {
-			if err := grant(ctx, tx, kind, id, entry); err != nil {
+		if isShared {
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO object_grants (kind, id, level, group_id)
+				SELECT $1, $2, 'CAN_READ', group_id FROM groups WHERE built_in = 'everyone'
+				ON CONFLICT (kind, id, user_id, group_id) DO NOTHING`, kind, id); err != nil {
 				return err
 			}
 		}
-		return nil
+		var err error
+		out, err = readPermissions(ctx, tx, u.ID, kind, id)
+		return err
 	})
 	if err != nil {
 		return err
 	}
-	return s.answer(w, r, u.ID, kind, id)
+	httpapi.JSON(w, http.StatusOK, out)
+	return nil
 }
 
 func grant(ctx context.Context, tx pgx.Tx, kind, id string, entry compatible.IamAccessControlRequest) error {
@@ -308,17 +354,24 @@ var descriptions = map[Level]string{
 
 func (s *Service) levels(w http.ResponseWriter, r *http.Request, u auth.User) error {
 	kind, id := object(r)
-	if err := Check(r.Context(), s.DB, u.ID, kind, id, manage); err != nil {
+	var list []compatible.IamPermissionsDescription
+	err := pgx.BeginTxFunc(r.Context(), s.DB, pgx.TxOptions{
+		IsoLevel:   pgx.RepeatableRead,
+		AccessMode: pgx.ReadOnly,
+	}, func(tx pgx.Tx) error {
+		if err := Check(r.Context(), tx, u.ID, kind, id, manage); err != nil {
+			return err
+		}
+		rows, err := tx.Query(r.Context(), "SELECT level FROM object_levels WHERE kind = $1 ORDER BY rank", kind)
+		if err != nil {
+			return err
+		}
+		list, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (compatible.IamPermissionsDescription, error) {
+			var level Level
+			err := row.Scan(&level)
+			return compatible.IamPermissionsDescription{PermissionLevel: &level, Description: text(descriptions[level])}, err
+		})
 		return err
-	}
-	rows, err := s.DB.Query(r.Context(), "SELECT level FROM object_levels WHERE kind = $1 ORDER BY rank", kind)
-	if err != nil {
-		return err
-	}
-	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (compatible.IamPermissionsDescription, error) {
-		var level Level
-		err := row.Scan(&level)
-		return compatible.IamPermissionsDescription{PermissionLevel: &level, Description: text(descriptions[level])}, err
 	})
 	if err != nil {
 		return err

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -72,10 +71,20 @@ func TestWorkspaceFoldersPathsAndSystemRoots(t *testing.T) {
 	ada.want(404, "PATCH", "/api/2.0/permissions/directories/"+rootID, `{"access_control_list":[{"group_name":"users","permission_level":"CAN_EDIT"}]}`)
 	ada.want(404, "PATCH", "/api/2.0/permissions/directories/"+usersID, `{"access_control_list":[{"group_name":"users","permission_level":"CAN_EDIT"}]}`)
 
-	// /Shared IS an object with CAN_READ for everyone; admin can manage it.
+	// /Shared IS an object with CAN_READ for everyone; only admins can change
+	// its permissions, and everyone always keeps at least CAN_READ even on PUT.
 	sharedRoot := mei.want(200, "GET", wsCompat+"get-status?path=/Shared", "")
 	sharedID := number(sharedRoot.at("object_id"))
-	ada.want(200, "GET", "/api/2.0/permissions/directories/"+sharedID, "")
+	sharedPermPath := "/api/2.0/permissions/directories/" + sharedID
+	ada.want(200, "GET", sharedPermPath, "")
+	// Granting Mei CAN_MANAGE on /Shared still does NOT let her modify /Shared permissions.
+	ada.want(200, "PATCH", sharedPermPath, `{"access_control_list":[{"user_name":"mei@example.com","permission_level":"CAN_MANAGE"}]}`)
+	mei.want(403, "PUT", sharedPermPath, `{"access_control_list":[]}`)
+	mei.want(403, "PATCH", sharedPermPath, `{"access_control_list":[{"user_name":"noam@example.com","permission_level":"CAN_EDIT"}]}`)
+	// Admin PUT with empty ACL still keeps everyone (users) with CAN_READ on /Shared!
+	ada.want(200, "PUT", sharedPermPath, `{"access_control_list":[]}`)
+	noam.want(200, "GET", wsCompat+"get-status?path=/Shared", "")
+	mei.want(200, "GET", wsCompat+"get-status?path=/Shared", "")
 
 	// /Workspace/... normalizes identically to /..., trailing '/' is ignored.
 	wsRoot := mei.want(200, "GET", wsCompat+"get-status?path=/Workspace", "")
@@ -475,11 +484,21 @@ func TestWorkspacePermissionsEveryLevelSharedAndDeactivated(t *testing.T) {
 	mei.want(200, "GET", wsCompat+"export?path=/Shared/handbook", "")
 	mei.want(403, "POST", wsCompat+"import", importJSON("/Shared/handbook", "SOURCE", "PYTHON", "hacked", true))
 
-	// Turning Noam's account off immediately blocks all workspace access (401).
+	// Turning Noam's account off immediately blocks ALL 12 workspace operations (401).
 	noamID := s.one("SELECT user_id::text FROM users WHERE email = 'noam@example.com'")
 	s.deactivate(noamID)
 	noam.want(401, "GET", wsCompat+"get-status?path="+url.QueryEscape(nbPath), "")
+	noam.want(401, "GET", wsCompat+"list?path="+url.QueryEscape(folderPath), "")
+	noam.want(401, "GET", wsCompat+"export?path="+url.QueryEscape(nbPath), "")
+	noam.want(401, "POST", wsCompat+"mkdirs", `{"path":"/Users/noam@example.com/nope"}`)
+	noam.want(401, "POST", wsCompat+"import", importJSON(nbPath, "SOURCE", "PYTHON", "x=1\n", true))
+	noam.want(401, "POST", wsCompat+"delete", fmt.Sprintf(`{"path":%q}`, nbPath))
 	noam.want(401, "GET", wsNative+"shared", "")
+	noam.want(401, "POST", wsNative+"objects/"+nbID+"/move", `{"destinationPath":"/Shared/nope"}`)
+	noam.want(401, "PUT", wsNative+"objects/"+nbID+"/content", fmt.Sprintf(`{"baseVersion":2,"content":%q}`, b64("x=1\n")))
+	noam.want(401, "GET", wsNative+"objects/"+nbID+"/versions", "")
+	noam.want(401, "GET", wsNative+"objects/"+nbID+"/versions/1", "")
+	noam.want(401, "POST", wsNative+"objects/"+nbID+"/versions/1/restore", `{"baseVersion":2}`)
 }
 
 func TestWorkspaceVersionsLanguageRestoreRetentionAndDelete(t *testing.T) {
@@ -543,6 +562,14 @@ func TestWorkspaceVersionsLanguageRestoreRetentionAndDelete(t *testing.T) {
 	mei.want(200, "PUT", wsNative+"objects/"+nbID+"/content", fmt.Sprintf(`{"baseVersion":105,"language":"PYTHON","content":%q}`, b64("# Databricks notebook source\nv = 106\n")))
 	if n := s.count("SELECT count(*) FROM workspace_versions WHERE object_id = " + nbID); n != 100 {
 		t.Errorf("versions after retention pruning = %d, want 100", n)
+	}
+	// Verify pruned version content blobs were actually freed from workspace_contents,
+	// while retained versions still have their blobs.
+	if n := s.count(`SELECT count(*) FROM workspace_contents WHERE encode(content, 'escape') LIKE '%old=6"%'`); n != 0 {
+		t.Errorf("pruned version 6 content blob leaked in workspace_contents (%d rows)", n)
+	}
+	if n := s.count(`SELECT count(*) FROM workspace_contents WHERE encode(content, 'escape') LIKE '%old=7"%'`); n != 1 {
+		t.Errorf("retained version 7 content blob missing from workspace_contents (%d rows)", n)
 	}
 
 	// Non-empty folder delete requires recursive=true and cleans up all versions & orphaned contents.
@@ -634,6 +661,9 @@ func TestWorkspaceConcurrentSavesMoveAndSelfMove(t *testing.T) {
 	moved := mei.want(200, "GET", wsCompat+"get-status?path=/Users/mei@example.com/dest/renamed_nb", "")
 	equal(t, "moved id unchanged", number(moved.at("object_id")), nbID)
 	mei.want(404, "GET", wsCompat+"get-status?path="+url.QueryEscape(nbPath), "")
+	// Verify the saved content itself landed at the moved path (not only 200 status).
+	gotMoved := mustUnb64(t, mei.want(200, "GET", wsCompat+"export?path=/Users/mei@example.com/dest/renamed_nb", "").at("content"))
+	equal(t, "saved content preserved across concurrent move", gotMoved, "# Databricks notebook source\nafter_move = 1\n")
 
 	// Admin can move a folder directly under '/' (objects.parent_id becomes NULL cleanly).
 	ada.want(200, "POST", wsCompat+"mkdirs", `{"path":"/Users/mei@example.com/promote_me"}`)
@@ -731,9 +761,180 @@ func TestWorkspaceLosingARightWhileAChangeWaits(t *testing.T) {
 	if status := <-answered2; status != 404 {
 		t.Errorf("child save after losing ancestor folder grant gave %d, want 404", status)
 	}
-	gotChild := mustUnb64(t, mei.want(200, "GET", wsCompat+"export?path="+url.QueryEscape(childPath), "").at("content"))
-	equal(t, "child content untouched after ancestor revocation", gotChild, "# Databricks notebook source\nkeep = 1\n")
+	// Now prove A1's REAL permissions endpoint takes the workspace lock:
+	// hold FOR UPDATE on the ancestor folder row, launch a REAL PUT on A1's
+	// permissions endpoint (which acquires LockWorkspace(exclusive) then waits
+	// on the folder row), then launch Noam's save on the child notebook.
+	// If A1 stopped taking LockWorkspace, Noam's save would slip through with 200!
+	mei.want(200, "PATCH", "/api/2.0/permissions/directories/"+folderID, `{"access_control_list":[{"user_name":"noam@example.com","permission_level":"CAN_EDIT"}]}`)
+	tx3, err := s.db.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx3.Rollback(context.Background()) }()
+	if _, err := tx3.Exec(t.Context(), "SELECT FROM objects WHERE kind = 'directories' AND id = $1 FOR UPDATE", folderID); err != nil {
+		t.Fatal(err)
+	}
+
+	a1Done := make(chan int, 1)
+	go func() {
+		// Real A1 PUT revoking Noam from folderPath while keeping Mei's CAN_MANAGE.
+		st, _ := mei.send("PUT", "/api/2.0/permissions/directories/"+folderID, `{"access_control_list":[{"user_name":"mei@example.com","permission_level":"CAN_MANAGE"}]}`)
+		a1Done <- st
+	}()
+	// Wait for A1's real request to acquire LockWorkspace(exclusive) and block on the folder row.
+	for waiters := 0; waiters < 1 && len(a1Done) == 0; time.Sleep(time.Millisecond) {
+		if err := s.db.QueryRow(t.Context(), "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'").Scan(&waiters); err != nil {
+			t.Fatal(err)
+		}
+	}
+	saveDone := make(chan int, 1)
+	go func() {
+		st, _ := noam.send("PUT", wsNative+"objects/"+childID+"/content", fmt.Sprintf(`{"baseVersion":1,"content":%q}`, b64("# Databricks notebook source\nslipped_past_a1 = 1\n")))
+		saveDone <- st
+	}()
+	// Wait for Noam's save to block on the workspace advisory lock held by A1.
+	for waiters := 0; waiters < 2 && len(saveDone) == 0; time.Sleep(time.Millisecond) {
+		if err := s.db.QueryRow(t.Context(), "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'").Scan(&waiters); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx3.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if st := <-a1Done; st != 200 {
+		t.Fatalf("real A1 revoke returned %d, want 200", st)
+	}
+	if st := <-saveDone; st != 404 {
+		t.Errorf("child save racing real A1 revoke returned %d, want 404", st)
+	}
+	gotChild2 := mustUnb64(t, mei.want(200, "GET", wsCompat+"export?path="+url.QueryEscape(childPath), "").at("content"))
+	equal(t, "child content untouched after real A1 revocation", gotChild2, "# Databricks notebook source\nkeep = 1\n")
+
+	// Also prove administrator rights in '/' are re-read AFTER waiting on the workspace lock!
+	s.exec("UPDATE users SET administrator = true WHERE user_id = $1", s.mei)
+	tx4, err := s.db.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx4.Rollback(context.Background()) }()
+	if err := access.LockWorkspace(t.Context(), tx4, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx4.Exec(t.Context(), "UPDATE users SET administrator = false WHERE user_id = $1", s.mei); err != nil {
+		t.Fatal(err)
+	}
+	rootDone := make(chan int, 1)
+	go func() {
+		st, _ := mei.send("POST", wsCompat+"mkdirs", `{"path":"/DemotedWhileWaiting"}`)
+		rootDone <- st
+	}()
+	for waits := false; !waits && len(rootDone) == 0; time.Sleep(time.Millisecond) {
+		if err := s.db.QueryRow(t.Context(), "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock')").Scan(&waits); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx4.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if st := <-rootDone; st != 403 {
+		t.Errorf("mkdirs in '/' after losing admin while waiting gave %d, want 403", st)
+	}
 }
 
-// Keep strconv referenced even if refactored.
-var _ = strconv.Itoa
+// TestWorkspaceReadSnapshotConsistency verifies that exportObject, getVersion,
+// and listVersions run permission checks and content reads in one REPEATABLE READ
+// snapshot: a reader can never mix old secret content with a newly granted share,
+// nor read a version after losing CAN_EDIT.
+func TestWorkspaceReadSnapshotConsistency(t *testing.T) {
+	t.Parallel()
+	_, _, mei, noam, _ := newPeopleSite(t)
+
+	// 1. Export across content-change + share: Mei creates a notebook with SECRET
+	// content, then replaces it with CLEAN content and shares it with Noam, while
+	// Noam concurrently races export. Noam must only ever see 404 or CLEAN, never SECRET.
+	for i := range 12 {
+		p := fmt.Sprintf("/Users/mei@example.com/snap_export_%d", i)
+		mei.want(200, "POST", wsCompat+"import", importJSON(p, "SOURCE", "PYTHON", "# Databricks notebook source\nSECRET = True\n", false))
+		id := number(mei.want(200, "GET", wsCompat+"get-status?path="+url.QueryEscape(p), "").at("object_id"))
+
+		stop := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					req, _ := http.NewRequestWithContext(t.Context(), "GET", noam.site.url+wsCompat+"export?path="+url.QueryEscape(p), nil)
+					res, err := noam.http.Do(req)
+					if err != nil {
+						return
+					}
+					var body map[string]any
+					_ = json.NewDecoder(res.Body).Decode(&body)
+					_ = res.Body.Close()
+					if res.StatusCode == 200 {
+						decoded, _ := base64.StdEncoding.DecodeString(body["content"].(string))
+						if strings.Contains(string(decoded), "SECRET") {
+							t.Errorf("export mixed old SECRET content with new share on iteration %d: %q", i, string(decoded))
+						}
+					} else if res.StatusCode != 404 {
+						t.Errorf("unexpected export status %d on iteration %d", res.StatusCode, i)
+					}
+				}
+			}
+		}()
+
+		mei.want(200, "PUT", wsNative+"objects/"+id+"/content", fmt.Sprintf(`{"baseVersion":1,"content":%q}`, b64("# Databricks notebook source\nCLEAN = True\n")))
+		mei.want(200, "PATCH", "/api/2.0/permissions/notebooks/"+id, `{"access_control_list":[{"user_name":"noam@example.com","permission_level":"CAN_READ"}]}`)
+		close(stop)
+		wg.Wait()
+		// After share, export cleanly returns CLEAN.
+		got := mustUnb64(t, noam.want(200, "GET", wsCompat+"export?path="+url.QueryEscape(p), "").at("content"))
+		equal(t, "clean content after share", got, "# Databricks notebook source\nCLEAN = True\n")
+	}
+
+	// 2. Version read after losing CAN_EDIT: Mei shares a notebook at CAN_EDIT,
+	// then revokes Noam's CAN_EDIT (downgrades to CAN_READ) and saves v2 with
+	// POST_REVOKE_SECRET, while Noam races GET /versions/2 and GET /versions.
+	// Noam must NEVER read v2 (only 404 before v2 exists or 403 after downgrade).
+	for i := range 12 {
+		p := fmt.Sprintf("/Users/mei@example.com/snap_ver_%d", i)
+		mei.want(200, "POST", wsCompat+"import", importJSON(p, "SOURCE", "PYTHON", "# Databricks notebook source\nV1 = True\n", false))
+		id := number(mei.want(200, "GET", wsCompat+"get-status?path="+url.QueryEscape(p), "").at("object_id"))
+		mei.want(200, "PATCH", "/api/2.0/permissions/notebooks/"+id, `{"access_control_list":[{"user_name":"noam@example.com","permission_level":"CAN_EDIT"}]}`)
+
+		stop := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					st, err := noam.send("GET", wsNative+"objects/"+id+"/versions/2", "")
+					if err != nil {
+						return
+					}
+					if st == 200 {
+						t.Errorf("read version 2 after losing CAN_EDIT on iteration %d", i)
+					} else if st != 404 && st != 403 {
+						t.Errorf("unexpected getVersion status %d on iteration %d", st, i)
+					}
+				}
+			}
+		}()
+
+		mei.want(200, "PATCH", "/api/2.0/permissions/notebooks/"+id, `{"access_control_list":[{"user_name":"noam@example.com","permission_level":"CAN_READ"}]}`)
+		mei.want(200, "PUT", wsNative+"objects/"+id+"/content", fmt.Sprintf(`{"baseVersion":1,"content":%q}`, b64("# Databricks notebook source\nPOST_REVOKE_SECRET = True\n")))
+		close(stop)
+		wg.Wait()
+		noam.want(403, "GET", wsNative+"objects/"+id+"/versions", "")
+		noam.want(403, "GET", wsNative+"objects/"+id+"/versions/2", "")
+	}
+}

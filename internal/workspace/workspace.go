@@ -356,12 +356,31 @@ func objectInfo(o wsObject) compatible.WorkspaceObjectInfo {
 	return info
 }
 
+func readTx(ctx context.Context, db *pgxpool.Pool, fn func(pgx.Tx) error) error {
+	return pgx.BeginTxFunc(ctx, db, pgx.TxOptions{
+		IsoLevel:   pgx.RepeatableRead,
+		AccessMode: pgx.ReadOnly,
+	}, fn)
+}
+
+// isActiveAdmin re-reads administrator and active status inside a transaction
+// after acquiring the workspace lock (matching access.Check).
+func isActiveAdmin(ctx context.Context, q access.Querier, userID int64) (bool, error) {
+	var admin bool
+	err := q.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM users WHERE user_id = $1 AND active AND administrator)", userID).Scan(&admin)
+	return admin, err
+}
+
 func checkCanCreateInFolder(ctx context.Context, q access.Querier, roots systemRoots, u auth.User, folderID int64) error {
 	if folderID == roots.usersID {
 		return forbidden("New items cannot be created directly inside /Users.")
 	}
 	if folderID == roots.rootID {
-		if !u.Administrator {
+		admin, err := isActiveAdmin(ctx, q, u.ID)
+		if err != nil {
+			return err
+		}
+		if !admin {
 			return forbidden("Only administrators can create items directly in /.")
 		}
 		return nil
@@ -437,6 +456,10 @@ func (s *Service) mkdirs(w http.ResponseWriter, r *http.Request, u auth.User) er
 		if err := access.LockWorkspace(ctx, tx, false); err != nil {
 			return err
 		}
+		admin, err := isActiveAdmin(ctx, tx, u.ID)
+		if err != nil {
+			return err
+		}
 		roots, err := loadRoots(ctx, tx)
 		if err != nil {
 			return err
@@ -463,7 +486,7 @@ func (s *Service) mkdirs(w http.ResponseWriter, r *http.Request, u auth.User) er
 							if parentID == roots.usersID {
 								return forbidden("New items cannot be created directly inside /Users.")
 							}
-							if parentID == roots.rootID && !u.Administrator {
+							if parentID == roots.rootID && !admin {
 								return forbidden("Only administrators can create items directly in /.")
 							}
 						}
@@ -477,7 +500,7 @@ func (s *Service) mkdirs(w http.ResponseWriter, r *http.Request, u auth.User) er
 							if parentID == roots.usersID {
 								return forbidden("New items cannot be created directly inside /Users.")
 							}
-							if parentID == roots.rootID && !u.Administrator {
+							if parentID == roots.rootID && !admin {
 								return forbidden("Only administrators can create items directly in /.")
 							}
 							return err
@@ -494,7 +517,7 @@ func (s *Service) mkdirs(w http.ResponseWriter, r *http.Request, u auth.User) er
 			// Creating missing folder under parentID.
 			// For a path through a missing folder under /Users or (for non-admins) /,
 			// answer 404 so hidden folders and non-existent folders are indistinguishable.
-			if (parentID == roots.usersID || (parentID == roots.rootID && !u.Administrator)) && i < len(segments)-1 {
+			if (parentID == roots.usersID || (parentID == roots.rootID && !admin)) && i < len(segments)-1 {
 				return notFound()
 			}
 			if err := checkCanCreateInFolder(ctx, tx, roots, u, parentID); err != nil {
@@ -559,23 +582,31 @@ func (s *Service) getStatus(w http.ResponseWriter, r *http.Request, u auth.User)
 		return err
 	}
 	ctx := r.Context()
-	roots, err := loadRoots(ctx, s.DB)
-	if err != nil {
-		return err
-	}
-	obj, ok, err := resolvePath(ctx, s.DB, roots, segments)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return notFound()
-	}
-	if !roots.isVirtualRoot(obj.ID) {
-		if err := access.Check(ctx, s.DB, u.ID, obj.Kind, strconv.FormatInt(obj.ID, 10), canRead); err != nil {
+	var info compatible.WorkspaceObjectInfo
+	err = readTx(ctx, s.DB, func(tx pgx.Tx) error {
+		roots, err := loadRoots(ctx, tx)
+		if err != nil {
 			return err
 		}
+		obj, ok, err := resolvePath(ctx, tx, roots, segments)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return notFound()
+		}
+		if !roots.isVirtualRoot(obj.ID) {
+			if err := access.Check(ctx, tx, u.ID, obj.Kind, strconv.FormatInt(obj.ID, 10), canRead); err != nil {
+				return err
+			}
+		}
+		info = objectInfo(obj)
+		return nil
+	})
+	if err != nil {
+		return err
 	}
-	httpapi.JSON(w, http.StatusOK, objectInfo(obj))
+	httpapi.JSON(w, http.StatusOK, info)
 	return nil
 }
 
@@ -603,62 +634,63 @@ func (s *Service) list(w http.ResponseWriter, r *http.Request, u auth.User) erro
 		return err
 	}
 	ctx := r.Context()
-	roots, err := loadRoots(ctx, s.DB)
-	if err != nil {
-		return err
-	}
-	obj, ok, err := resolvePath(ctx, s.DB, roots, segments)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return notFound()
-	}
-	if !roots.isVirtualRoot(obj.ID) {
-		if err := access.Check(ctx, s.DB, u.ID, obj.Kind, strconv.FormatInt(obj.ID, 10), canRead); err != nil {
-			return err
-		}
-	}
-	if obj.Kind != kindDirectory {
-		items := []compatible.WorkspaceObjectInfo{}
-		if obj.Kind != kindNotebook || modifiedAfter == nil || !obj.ModifiedAt.Before(*modifiedAfter) {
-			items = append(items, objectInfo(obj))
-		}
-		httpapi.JSON(w, http.StatusOK, compatible.WorkspaceListResponse{Objects: &items})
-		return nil
-	}
-
-	rows, err := s.DB.Query(ctx, `
-		SELECT o.object_id, o.kind, o.parent_id, o.name,
-		       coalesce(v.language, ''),
-		       o.created_at, o.modified_at, o.current_version,
-		       coalesce(c.size_bytes, 0)
-		FROM workspace_objects o
-		LEFT JOIN workspace_versions v ON v.object_id = o.object_id AND v.version = o.current_version
-		LEFT JOIN workspace_contents c ON c.content_hash = v.content_hash
-		WHERE o.parent_id = $1
-		  AND (o.object_id = $2 OR access_rank($3, o.kind, o.object_id::text) > 0)
-		  AND ($4::timestamptz IS NULL OR o.kind <> 'notebooks' OR o.modified_at >= $4)
-		ORDER BY o.name COLLATE "C"`, obj.ID, roots.usersID, u.ID, modifiedAfter)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-
 	items := []compatible.WorkspaceObjectInfo{}
-	for rows.Next() {
-		var child wsObject
-		if err := rows.Scan(&child.ID, &child.Kind, &child.ParentID, &child.Name, &child.Language, &child.CreatedAt, &child.ModifiedAt, &child.CurrentVersion, &child.SizeBytes); err != nil {
+	err = readTx(ctx, s.DB, func(tx pgx.Tx) error {
+		roots, err := loadRoots(ctx, tx)
+		if err != nil {
 			return err
 		}
-		if canonical == "/" {
-			child.Path = "/" + child.Name
-		} else {
-			child.Path = canonical + "/" + child.Name
+		obj, ok, err := resolvePath(ctx, tx, roots, segments)
+		if err != nil {
+			return err
 		}
-		items = append(items, objectInfo(child))
-	}
-	if err := rows.Err(); err != nil {
+		if !ok {
+			return notFound()
+		}
+		if !roots.isVirtualRoot(obj.ID) {
+			if err := access.Check(ctx, tx, u.ID, obj.Kind, strconv.FormatInt(obj.ID, 10), canRead); err != nil {
+				return err
+			}
+		}
+		if obj.Kind != kindDirectory {
+			if obj.Kind != kindNotebook || modifiedAfter == nil || !obj.ModifiedAt.Before(*modifiedAfter) {
+				items = append(items, objectInfo(obj))
+			}
+			return nil
+		}
+
+		rows, err := tx.Query(ctx, `
+			SELECT o.object_id, o.kind, o.parent_id, o.name,
+			       coalesce(v.language, ''),
+			       o.created_at, o.modified_at, o.current_version,
+			       coalesce(c.size_bytes, 0)
+			FROM workspace_objects o
+			LEFT JOIN workspace_versions v ON v.object_id = o.object_id AND v.version = o.current_version
+			LEFT JOIN workspace_contents c ON c.content_hash = v.content_hash
+			WHERE o.parent_id = $1
+			  AND (o.object_id = $2 OR access_rank($3, o.kind, o.object_id::text) > 0)
+			  AND ($4::timestamptz IS NULL OR o.kind <> 'notebooks' OR o.modified_at >= $4)
+			ORDER BY o.name COLLATE "C"`, obj.ID, roots.usersID, u.ID, modifiedAfter)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			var child wsObject
+			if err := rows.Scan(&child.ID, &child.Kind, &child.ParentID, &child.Name, &child.Language, &child.CreatedAt, &child.ModifiedAt, &child.CurrentVersion, &child.SizeBytes); err != nil {
+				return err
+			}
+			if canonical == "/" {
+				child.Path = "/" + child.Name
+			} else {
+				child.Path = canonical + "/" + child.Name
+			}
+			items = append(items, objectInfo(child))
+		}
+		return rows.Err()
+	})
+	if err != nil {
 		return err
 	}
 	httpapi.JSON(w, http.StatusOK, compatible.WorkspaceListResponse{Objects: &items})
@@ -806,6 +838,10 @@ func (s *Service) importObject(w http.ResponseWriter, r *http.Request, u auth.Us
 		if err := access.LockWorkspace(ctx, tx, false); err != nil {
 			return err
 		}
+		admin, err := isActiveAdmin(ctx, tx, u.ID)
+		if err != nil {
+			return err
+		}
 		roots, err := loadRoots(ctx, tx)
 		if err != nil {
 			return err
@@ -890,12 +926,12 @@ func (s *Service) importObject(w http.ResponseWriter, r *http.Request, u auth.Us
 		}
 		if !roots.isVirtualRoot(refreshed.ID) {
 			if err := access.Check(ctx, tx, u.ID, refreshed.Kind, existingIDStr, canEdit); err != nil {
-				if parent.ID == roots.rootID && !u.Administrator {
+				if parent.ID == roots.rootID && !admin {
 					return forbidden("Only administrators can create items directly in /.")
 				}
 				return err
 			}
-		} else if !u.Administrator {
+		} else if !admin {
 			return forbidden("Only administrators can create items directly in /.")
 		}
 		if refreshed.Kind == kindDirectory {
@@ -961,23 +997,45 @@ func appendVersionTx(
 }
 
 func pruneVersionsTx(ctx context.Context, tx pgx.Tx, objectID int64) error {
-	_, err := tx.Exec(ctx, `
-		WITH doomed AS (
-			DELETE FROM workspace_versions v
-			WHERE v.object_id = $1
-			  AND v.saved_at < now() - interval '30 days'
-			  AND v.version NOT IN (
-				SELECT version FROM workspace_versions
-				WHERE object_id = $1
-				ORDER BY version DESC
-				LIMIT $2
-			  )
-			RETURNING v.content_hash
-		),
-		candidates AS (
+	rows, err := tx.Query(ctx, `
+		DELETE FROM workspace_versions v
+		WHERE v.object_id = $1
+		  AND v.saved_at < now() - interval '30 days'
+		  AND v.version NOT IN (
+			SELECT version FROM workspace_versions
+			WHERE object_id = $1
+			ORDER BY version DESC
+			LIMIT $2
+		  )
+		RETURNING v.content_hash`, objectID, retentionKeepMax)
+	if err != nil {
+		return err
+	}
+	var hashes [][]byte
+	for rows.Next() {
+		var h []byte
+		if err := rows.Scan(&h); err != nil {
+			rows.Close()
+			return err
+		}
+		hashes = append(hashes, h)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	if len(hashes) == 0 {
+		return nil
+	}
+	// Run garbage collection in a second statement so it sees the version rows
+	// deleted above. FOR UPDATE SKIP LOCKED skips any blob concurrently pinned
+	// with FOR KEY SHARE by another save under the shared workspace lock.
+	_, err = tx.Exec(ctx, `
+		WITH candidates AS (
 			SELECT c2.content_hash
 			FROM workspace_contents c2
-			WHERE c2.content_hash IN (SELECT content_hash FROM doomed)
+			WHERE c2.content_hash = ANY($1)
 			  AND NOT EXISTS (
 				SELECT 1 FROM workspace_versions v WHERE v.content_hash = c2.content_hash
 			  )
@@ -987,7 +1045,7 @@ func pruneVersionsTx(ctx context.Context, tx pgx.Tx, objectID int64) error {
 		WHERE c.content_hash IN (SELECT content_hash FROM candidates)
 		  AND NOT EXISTS (
 			SELECT 1 FROM workspace_versions v WHERE v.content_hash = c.content_hash
-		  )`, objectID, retentionKeepMax)
+		  )`, hashes)
 	return err
 }
 
@@ -1015,32 +1073,34 @@ func (s *Service) exportObject(w http.ResponseWriter, r *http.Request, u auth.Us
 		return err
 	}
 	ctx := r.Context()
-	roots, err := loadRoots(ctx, s.DB)
-	if err != nil {
-		return err
-	}
-	obj, ok, err := resolvePath(ctx, s.DB, roots, segments)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return notFound()
-	}
-	if !roots.isVirtualRoot(obj.ID) {
-		if err := access.Check(ctx, s.DB, u.ID, obj.Kind, strconv.FormatInt(obj.ID, 10), canRead); err != nil {
-			return err
-		}
-	}
-	if obj.Kind == kindDirectory {
-		return bad("Folders cannot be exported.")
-	}
-
 	var stored []byte
 	var verLang string
-	if err := s.DB.QueryRow(ctx, `
-		SELECT c.content, v.language
-		FROM workspace_versions v JOIN workspace_contents c USING (content_hash)
-		WHERE v.object_id = $1 AND v.version = $2`, obj.ID, obj.CurrentVersion).Scan(&stored, &verLang); err != nil {
+	err = readTx(ctx, s.DB, func(tx pgx.Tx) error {
+		roots, err := loadRoots(ctx, tx)
+		if err != nil {
+			return err
+		}
+		obj, ok, err := resolvePath(ctx, tx, roots, segments)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return notFound()
+		}
+		if !roots.isVirtualRoot(obj.ID) {
+			if err := access.Check(ctx, tx, u.ID, obj.Kind, strconv.FormatInt(obj.ID, 10), canRead); err != nil {
+				return err
+			}
+		}
+		if obj.Kind == kindDirectory {
+			return bad("Folders cannot be exported.")
+		}
+		return tx.QueryRow(ctx, `
+			SELECT c.content, v.language
+			FROM workspace_versions v JOIN workspace_contents c USING (content_hash)
+			WHERE v.object_id = $1 AND v.version = $2`, obj.ID, obj.CurrentVersion).Scan(&stored, &verLang)
+	})
+	if err != nil {
 		return err
 	}
 
