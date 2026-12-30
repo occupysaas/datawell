@@ -309,8 +309,9 @@ func (s *Service) saveContent(w http.ResponseWriter, r *http.Request, u auth.Use
 		lang := compatible.WorkspaceLanguage(obj.Language)
 		if in.Language != nil && *in.Language != "" {
 			lang = compatible.WorkspaceLanguage(*in.Language)
-		} else if format == compatible.WorkspaceImportFormatJUPYTER {
-			// Allow Jupyter metadata to supply language if caller didn't override it.
+		} else if format == compatible.WorkspaceImportFormatJUPYTER || format == compatible.WorkspaceImportFormatAUTO {
+			// Allow Jupyter metadata or SOURCE header in AUTO mode to supply language
+			// when the caller did not specify an explicit language override.
 			lang = ""
 		}
 		outLang, storedBytes, err := decodeImportContent(format, lang, raw)

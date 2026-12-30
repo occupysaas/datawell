@@ -459,6 +459,14 @@ func (s *Service) mkdirs(w http.ResponseWriter, r *http.Request, u auth.User) er
 						}
 					}
 					if err := access.Check(ctx, tx, u.ID, childKind, strconv.FormatInt(childID, 10), canRead); err != nil {
+						if i == len(segments)-1 {
+							if parentID == roots.usersID {
+								return forbidden("New items cannot be created directly inside /Users.")
+							}
+							if parentID == roots.rootID && !u.Administrator {
+								return forbidden("Only administrators can create items directly in /.")
+							}
+						}
 						return err
 					}
 					return alreadyExists("An object that is not a folder already exists at this path.")
@@ -468,6 +476,9 @@ func (s *Service) mkdirs(w http.ResponseWriter, r *http.Request, u auth.User) er
 						if err := access.Check(ctx, tx, u.ID, kindDirectory, strconv.FormatInt(childID, 10), canRead); err != nil {
 							if parentID == roots.usersID {
 								return forbidden("New items cannot be created directly inside /Users.")
+							}
+							if parentID == roots.rootID && !u.Administrator {
+								return forbidden("Only administrators can create items directly in /.")
 							}
 							return err
 						}
@@ -481,9 +492,9 @@ func (s *Service) mkdirs(w http.ResponseWriter, r *http.Request, u auth.User) er
 				return err
 			}
 			// Creating missing folder under parentID.
-			// For a path through a missing /Users/<someone>/... folder, answer 404
-			// so hidden home folders and non-existent home folders are indistinguishable.
-			if parentID == roots.usersID && i < len(segments)-1 {
+			// For a path through a missing folder under /Users or (for non-admins) /,
+			// answer 404 so hidden folders and non-existent folders are indistinguishable.
+			if (parentID == roots.usersID || (parentID == roots.rootID && !u.Administrator)) && i < len(segments)-1 {
 				return notFound()
 			}
 			if err := checkCanCreateInFolder(ctx, tx, roots, u, parentID); err != nil {
@@ -879,6 +890,9 @@ func (s *Service) importObject(w http.ResponseWriter, r *http.Request, u auth.Us
 		}
 		if !roots.isVirtualRoot(refreshed.ID) {
 			if err := access.Check(ctx, tx, u.ID, refreshed.Kind, existingIDStr, canEdit); err != nil {
+				if parent.ID == roots.rootID && !u.Administrator {
+					return forbidden("Only administrators can create items directly in /.")
+				}
 				return err
 			}
 		} else if !u.Administrator {
@@ -959,9 +973,18 @@ func pruneVersionsTx(ctx context.Context, tx pgx.Tx, objectID int64) error {
 				LIMIT $2
 			  )
 			RETURNING v.content_hash
+		),
+		candidates AS (
+			SELECT c2.content_hash
+			FROM workspace_contents c2
+			WHERE c2.content_hash IN (SELECT content_hash FROM doomed)
+			  AND NOT EXISTS (
+				SELECT 1 FROM workspace_versions v WHERE v.content_hash = c2.content_hash
+			  )
+			FOR UPDATE SKIP LOCKED
 		)
 		DELETE FROM workspace_contents c
-		WHERE c.content_hash IN (SELECT content_hash FROM doomed)
+		WHERE c.content_hash IN (SELECT content_hash FROM candidates)
 		  AND NOT EXISTS (
 			SELECT 1 FROM workspace_versions v WHERE v.content_hash = c.content_hash
 		  )`, objectID, retentionKeepMax)

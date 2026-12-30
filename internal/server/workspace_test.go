@@ -131,12 +131,26 @@ func TestWorkspaceFoldersPathsAndSystemRoots(t *testing.T) {
 	noam.want(403, "POST", wsCompat+"import", importJSON("/Users/nobody@example.com", "SOURCE", "PYTHON", "x = 1\n", false))
 	mei.want(200, "POST", wsCompat+"delete", `{"path":"/Users/mei@example.com/private_nb"}`)
 
-	// New top-level items in / are administrators only; top-level folders in /
-	// do not spuriously appear in /datawell/1/workspace/shared.
+	// New top-level items in / are administrators only; hidden and non-existent
+	// top-level paths must return identical status codes (no existence oracle in /).
 	mei.want(403, "POST", wsCompat+"mkdirs", `{"path":"/TeamA"}`)
 	ada.want(200, "POST", wsCompat+"mkdirs", `{"path":"/TeamA/sub/leaf"}`)
+	ada.want(200, "POST", wsCompat+"import", importJSON("/RootPrivateNb", "SOURCE", "PYTHON", "x = 1\n", false))
 	equal(t, "leaf exists for admin", ada.want(200, "GET", wsCompat+"get-status?path=/Workspace/TeamA/sub/leaf", "").at("path"), "/TeamA/sub/leaf")
 	mei.want(404, "GET", wsCompat+"get-status?path=/TeamA", "")
+	// Direct children of /: hidden folder, hidden notebook, and missing all answer 403.
+	mei.want(403, "POST", wsCompat+"mkdirs", `{"path":"/TeamA"}`)
+	mei.want(403, "POST", wsCompat+"mkdirs", `{"path":"/RootPrivateNb"}`)
+	mei.want(403, "POST", wsCompat+"mkdirs", `{"path":"/DoesNotExist"}`)
+	mei.want(403, "POST", wsCompat+"import", importJSON("/TeamA", "SOURCE", "PYTHON", "x = 1\n", false))
+	mei.want(403, "POST", wsCompat+"import", importJSON("/RootPrivateNb", "SOURCE", "PYTHON", "x = 1\n", false))
+	mei.want(403, "POST", wsCompat+"import", importJSON("/DoesNotExist", "SOURCE", "PYTHON", "x = 1\n", false))
+	// Paths below hidden vs missing top-level folders all answer 404.
+	mei.want(404, "POST", wsCompat+"mkdirs", `{"path":"/TeamA/sub"}`)
+	mei.want(404, "POST", wsCompat+"mkdirs", `{"path":"/RootPrivateNb/sub"}`)
+	mei.want(404, "POST", wsCompat+"mkdirs", `{"path":"/DoesNotExist/sub"}`)
+	mei.want(404, "POST", wsCompat+"import", importJSON("/TeamA/nb", "SOURCE", "PYTHON", "x = 1\n", false))
+	mei.want(404, "POST", wsCompat+"import", importJSON("/DoesNotExist/nb", "SOURCE", "PYTHON", "x = 1\n", false))
 	adaShared := ada.want(200, "GET", wsNative+"shared", "")
 	if strings.Contains(adaShared.texts(adaShared.at("objects"), "path"), "/TeamA") {
 		t.Errorf("top-level folder /TeamA should not appear in /shared: %v", adaShared.texts(adaShared.at("objects"), "path"))
@@ -499,16 +513,26 @@ func TestWorkspaceVersionsLanguageRestoreRetentionAndDelete(t *testing.T) {
 	equal(t, "restored language is PYTHON", mei.want(200, "GET", wsCompat+"get-status?path="+url.QueryEscape(nbPath), "").at("language"), "PYTHON")
 	equal(t, "v3 content equals v1", mustUnb64(t, mei.want(200, "GET", wsCompat+"export?path="+url.QueryEscape(nbPath), "").at("content")), "# Databricks notebook source\nv = 1\n")
 
+	// Saving with format=AUTO and omitted language infers language from SOURCE header
+	// or Jupyter metadata without conflicting with the previous version's language.
+	v4 := mei.want(200, "PUT", wsNative+"objects/"+nbID+"/content", fmt.Sprintf(`{"baseVersion":3,"format":"AUTO","content":%q}`, b64("-- Databricks notebook source\nSELECT 4\n")))
+	equal(t, "AUTO save SQL header -> v4", number(v4.at("version")), "4")
+	equal(t, "v4 language inferred SQL", mei.want(200, "GET", wsCompat+"get-status?path="+url.QueryEscape(nbPath), "").at("language"), "SQL")
+	scalaJup := `{"nbformat":4,"nbformat_minor":5,"metadata":{"language_info":{"name":"scala"}},"cells":[{"id":"c1","cell_type":"code","metadata":{},"source":["val x = 5"],"outputs":[],"execution_count":null}]}`
+	v5 := mei.want(200, "PUT", wsNative+"objects/"+nbID+"/content", fmt.Sprintf(`{"baseVersion":4,"format":"AUTO","content":%q}`, b64(scalaJup)))
+	equal(t, "AUTO save Jupyter scala -> v5", number(v5.at("version")), "5")
+	equal(t, "v5 language inferred SCALA", mei.want(200, "GET", wsCompat+"get-status?path="+url.QueryEscape(nbPath), "").at("language"), "SCALA")
+
 	vers := mei.want(200, "GET", wsNative+"objects/"+nbID+"/versions", "")
 	strict[api.WorkspaceVersionList](vers)
-	equal(t, "3 versions listed", len(vers.at("versions").([]any)), 3)
+	equal(t, "5 versions listed", len(vers.at("versions").([]any)), 5)
 	v2Content := mei.want(200, "GET", wsNative+"objects/"+nbID+"/versions/2", "")
 	strict[api.WorkspaceVersionContent](v2Content)
 	equal(t, "v2 language preserved", v2Content.at("language"), "SQL")
 	equal(t, "v2 content preserved", mustUnb64(t, v2Content.at("content")), "-- Databricks notebook source\nSELECT 2\n")
 
 	// Retention: versions older than 30 days beyond the last 100 are pruned and their orphaned blobs GC'd.
-	for i := 4; i <= 105; i++ {
+	for i := 6; i <= 105; i++ {
 		body := fmt.Sprintf(`{"nbformat":4,"nbformat_minor":5,"metadata":{"language_info":{"name":"python"}},"cells":[{"id":"c1","cell_type":"code","metadata":{},"source":["old=%d"],"outputs":[],"execution_count":null}]}`, i)
 		s.exec(`INSERT INTO workspace_contents (content_hash, content, size_bytes) VALUES (sha256($1::bytea), $1::bytea, octet_length($1::bytea)) ON CONFLICT DO NOTHING`, body)
 		s.exec(`INSERT INTO workspace_versions (object_id, version, language, content_hash, saved_by, saved_at) VALUES ($1, $2, 'PYTHON', sha256($3::bytea), $4, now() - interval '45 days')`, nbID, i, body, s.mei)
@@ -516,7 +540,7 @@ func TestWorkspaceVersionsLanguageRestoreRetentionAndDelete(t *testing.T) {
 	s.exec(`UPDATE workspace_objects SET current_version = 105 WHERE object_id = $1`, nbID)
 	s.exec(`UPDATE workspace_versions SET saved_at = now() - interval '45 days' WHERE object_id = $1`, nbID)
 
-	mei.want(200, "PUT", wsNative+"objects/"+nbID+"/content", fmt.Sprintf(`{"baseVersion":105,"content":%q}`, b64("# Databricks notebook source\nv = 106\n")))
+	mei.want(200, "PUT", wsNative+"objects/"+nbID+"/content", fmt.Sprintf(`{"baseVersion":105,"language":"PYTHON","content":%q}`, b64("# Databricks notebook source\nv = 106\n")))
 	if n := s.count("SELECT count(*) FROM workspace_versions WHERE object_id = " + nbID); n != 100 {
 		t.Errorf("versions after retention pruning = %d, want 100", n)
 	}
