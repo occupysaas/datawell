@@ -70,7 +70,9 @@ func run() error {
 	if err := os.Chmod(path, 0o666); err != nil {
 		return err
 	}
-	server := &http.Server{Handler: r.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	server := &http.Server{Handler: r.Handler(), ReadHeaderTimeout: 10 * time.Second,
+		// Connections to Spark don't have these. They have limits of their own.
+		ReadTimeout: 30 * time.Second, WriteTimeout: 2 * time.Minute, IdleTimeout: time.Minute}
 	go func() {
 		for {
 			if err := r.Tidy(ctx); err != nil && ctx.Err() == nil {

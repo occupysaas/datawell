@@ -38,7 +38,10 @@ var services = map[string]int{"catalog": 2, "files": 3}
 const (
 	ownPlace  = 4
 	rangeBits = 28 // 16 addresses for each environment
-	spark     = "185:185"
+
+	changeTime = 50 * time.Second // for starting or stopping one
+	perEnv     = 32               // connections to one environment
+	spark      = "185:185"
 )
 
 type size struct {
@@ -58,6 +61,7 @@ var (
 	errMissing = errors.New("there is no such environment")
 	errInvalid = errors.New("an environment needs a valid ID and size")
 	errFull    = errors.New("no more environments fit")
+	errBusy    = errors.New("the environment has too many connections")
 )
 
 // Config is what the administrator of the machine sets.
@@ -82,7 +86,25 @@ type Runner struct {
 	Config
 	docker *docker
 	// One change at a time, so that nothing is tidied up while it is being made.
-	mu sync.Mutex
+	changing chan struct{}
+
+	mu   sync.Mutex
+	open map[string]int // connections by environment
+	idle time.Duration  // how long a connection may be silent
+	rest time.Duration  // and how long after the server's side has ended
+}
+
+// alone waits for its turn to change something, and limits how long that may take.
+func (r *Runner) alone(ctx context.Context, do func(ctx context.Context) error) error {
+	ctx, done := context.WithTimeout(ctx, changeTime)
+	defer done()
+	select {
+	case r.changing <- struct{}{}:
+		defer func() { <-r.changing }()
+		return do(ctx)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // New returns a runner, if Docker is there and new enough.
@@ -90,7 +112,11 @@ func New(ctx context.Context, c Config) (*Runner, error) {
 	if !validID.MatchString(c.Install) || c.Image == "" || c.Max < 1 || !c.Range.Addr().Is4() || c.Range.Bits() > rangeBits || c.Range != c.Range.Masked() {
 		return nil, errors.New("the runner needs a name, an image, a limit and a range of IPv4 addresses such as 10.213.0.0/16")
 	}
-	r := &Runner{Config: c, docker: newDocker(c.Docker)}
+	r := &Runner{
+		Config: c, docker: newDocker(c.Docker), changing: make(chan struct{}, 1), open: map[string]int{},
+		idle: time.Hour, // a long query can be silent
+		rest: time.Minute,
+	}
 	var info struct {
 		Runtimes map[string]any
 	}
@@ -112,6 +138,8 @@ func describe(c container) Environment {
 	state := "stopped"
 	switch {
 	case c.State != "running" && c.State != "created":
+	// Spark hasn't answered for minutes. Whoever starts it again gets a new one.
+	case strings.Contains(c.Status, "(unhealthy)"):
 	case strings.Contains(c.Status, "(healthy)"):
 		state = "running"
 	default:
@@ -159,13 +187,22 @@ func (r *Runner) Get(ctx context.Context, id string) (Environment, error) {
 
 // Start starts an environment. One that already runs stays as it is, and a stopped
 // one is replaced.
-func (r *Runner) Start(ctx context.Context, id, wanted string) (Environment, error) {
+func (r *Runner) Start(ctx context.Context, id, wanted string) (e Environment, err error) {
+	return e, r.alone(ctx, func(ctx context.Context) error {
+		e, err = r.start(ctx, id, wanted)
+		return err
+	})
+}
+
+func (r *Runner) start(ctx context.Context, id, wanted string) (Environment, error) {
 	limits, ok := sizes[wanted]
 	if !ok || !validID.MatchString(id) {
 		return Environment{}, errInvalid
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	// Nothing is being made now, so what was made and never started is left over.
+	if err := r.removeUnstarted(ctx); err != nil {
+		return Environment{}, err
+	}
 	all, err := r.List(ctx)
 	if err != nil {
 		return Environment{}, err
@@ -276,9 +313,24 @@ func (r *Runner) Stop(ctx context.Context, id string) error {
 	if !validID.MatchString(id) {
 		return errMissing
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.remove(ctx, id)
+	return r.alone(ctx, func(ctx context.Context) error { return r.remove(ctx, id) })
+}
+
+// removeUnstarted removes environments that a runner made and couldn't start,
+// because it ended in between.
+func (r *Runner) removeUnstarted(ctx context.Context) error {
+	found, err := r.docker.containers(ctx, true, r.mine(), environmentLabel)
+	if err != nil {
+		return err
+	}
+	for _, c := range found {
+		if c.State == "created" {
+			if err := r.remove(ctx, c.Labels[environmentLabel]); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (r *Runner) remove(ctx context.Context, id string) error {
@@ -325,9 +377,12 @@ func (r *Runner) Dial(ctx context.Context, id string) (net.Conn, error) {
 
 // Tidy joins a replaced catalog or gateway to the environments again, and removes
 // networks whose environment is gone.
-func (r *Runner) Tidy(ctx context.Context) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+func (r *Runner) Tidy(ctx context.Context) error { return r.alone(ctx, r.tidy) }
+
+func (r *Runner) tidy(ctx context.Context) error {
+	if err := r.removeUnstarted(ctx); err != nil {
+		return err
+	}
 	nets, err := r.ownNetworks(ctx)
 	if err != nil || len(nets) == 0 {
 		return err
