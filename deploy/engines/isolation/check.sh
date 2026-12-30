@@ -79,11 +79,24 @@ for _ in $(seq 30); do ask GET /environments >/dev/null 2>&1 && break; sleep 1; 
 expect "200 {'id': 'ada', 'size': 'small', 'state': 'running'}" wait ada
 
 echo "Ada takes all they can get"
-docker exec -i "$(container ada)" python3 - programs <isolation/greedy.py || fail "programs aren't limited"
-echo "ok    programs are limited"
-if docker exec -i "$(container ada)" python3 - memory <isolation/greedy.py; then fail "memory isn't limited"; fi
-echo "ok    memory is limited"
-ask spark ben
+for what in programs memory; do
+	# In gVisor, reaching a limit can end the whole environment. Otherwise only the
+	# greedy program is refused or ended.
+	code=0
+	said=$(docker exec -i "$(container ada)" python3 - $what <isolation/greedy.py 2>&1) || code=$?
+	if [[ "$said" == *"got it all"* ]] || { [ "$code" = 0 ] && [[ "$said" != *"was refused"* ]]; }; then fail "$what: $said"; fi
+	echo "ok    $what are limited, exit status $code: ${said:0:120}"
+	ask spark ben
+	for _ in $(seq 10); do
+		state=$(ask GET /environments/ada)
+		[[ "$state" != *stopped* ]] || break
+		sleep 0.5
+	done
+	echo "ada is now: $state"
+	expect 200 PUT /environments/ada '{"size":"small"}'
+	expect "200 {'id': 'ada', 'size': 'small', 'state': 'running'}" wait ada
+	ask spark ada
+done
 
 echo "Nothing is left"
 expect 200 DELETE /environments/ada
