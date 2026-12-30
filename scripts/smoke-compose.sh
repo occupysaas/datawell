@@ -39,13 +39,13 @@ curl -sS --fail -b "$work/cookies" "$site/datawell/1/people" | grep -q '"Ada Bel
 curl -sS --fail "$site/" | grep -q '<div id="app">'
 
 echo "Only the server reaches the database"
-image=$(docker compose config --images db)
+image=$(docker inspect -f '{{.Config.Image}}' "$(docker compose ps -q db)")
 reach() { docker run --rm --network "${COMPOSE_PROJECT_NAME}_$1" --entrypoint pg_isready "$image" -h db -t 5; }
 reach database
-if reach default; then
-	echo "A container on the default network reached the database." >&2
-	exit 1
-fi
+# 2 is "no answer". Anything else means that the check itself didn't work.
+status=0
+reach default || status=$?
+[ "$status" = 2 ] || { echo "From the default network, pg_isready ended with $status instead of 2." >&2; exit 1; }
 
 echo "Stopping keeps the data"
 docker compose down
