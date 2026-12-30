@@ -1,0 +1,100 @@
+{
+  "name": "jobs",
+  "about": "A job that never runs: make, read, rename, list, delete",
+  "sources": [
+    "https://github.com/databricks/databricks-sdk-go/blob/v0.218.0/service/jobs/impl.go"
+  ],
+  "steps": [
+    {
+      "name": "make a job",
+      "call": "POST /api/2.2/jobs/create",
+      "body": {
+        "name": "{{run}}",
+        "max_concurrent_runs": 1,
+        "tasks": [
+          {
+            "task_key": "one",
+            "notebook_task": {
+              "notebook_path": "/Users/{{me}}/{{run}}"
+            }
+          }
+        ]
+      },
+      "save": {
+        "job": "job_id"
+      },
+      "undo": {
+        "call": "POST /api/2.2/jobs/delete",
+        "body": {
+          "job_id": "{{#job}}"
+        }
+      }
+    },
+    {
+      "name": "read it",
+      "call": "GET /api/2.2/jobs/get?job_id={{job}}",
+      "keep": [
+        "settings.format",
+        "settings.max_concurrent_runs",
+        "settings.timeout_seconds",
+        "settings.tasks.0.run_if",
+        "settings.tasks.0.timeout_seconds"
+      ]
+    },
+    {
+      "name": "change its limit",
+      "call": "POST /api/2.2/jobs/update",
+      "body": {
+        "job_id": "{{#job}}",
+        "new_settings": {
+          "max_concurrent_runs": 2
+        }
+      },
+      "readOnly": true
+    },
+    {
+      "name": "read it again",
+      "call": "GET /api/2.2/jobs/get?job_id={{job}}",
+      "keep": [
+        "settings.max_concurrent_runs"
+      ]
+    },
+    {
+      "name": "list by name",
+      "call": "GET /api/2.2/jobs/list?name={{run}}&limit=1"
+    },
+    {
+      "name": "list its runs",
+      "call": "GET /api/2.2/jobs/runs/list?job_id={{job}}&limit=1"
+    },
+    {
+      "name": "delete it",
+      "call": "POST /api/2.2/jobs/delete",
+      "body": {
+        "job_id": "{{#job}}"
+      },
+      "readOnly": true
+    },
+    {
+      "name": "read it afterwards",
+      "call": "GET /api/2.2/jobs/get?job_id={{job}}"
+    },
+    {
+      "name": "make one without tasks",
+      "call": "POST /api/2.2/jobs/create",
+      "body": {
+        "name": "{{run}}",
+        "tasks": "wrong"
+      },
+      "save": {
+        "job": "job_id"
+      },
+      "undo": {
+        "call": "POST /api/2.2/jobs/delete",
+        "body": {
+          "job_id": "{{#job}}"
+        }
+      }
+    }
+  ]
+}

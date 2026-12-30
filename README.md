@@ -36,3 +36,5 @@ go run ./cmd/datawell
 ## Contributing
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) and [CLEAN_ROOM.md](CLEAN_ROOM.md) first. Report security problems in private, as [SECURITY.md](SECURITY.md) describes.
+
+[docs/compat](docs/compat/README.md) describes the tool that compares DataWell with a free Databricks account.

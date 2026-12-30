@@ -1,0 +1,39 @@
+{
+  "name": "errors",
+  "about": "Wrong requests: what the status and error_code are",
+  "sources": [
+    "https://github.com/databricks/databricks-sdk-go/blob/v0.218.0/service/workspace/impl.go",
+    "https://github.com/databricks/databricks-sdk-go/blob/v0.218.0/service/jobs/impl.go",
+    "https://github.com/databricks/databricks-sdk-go/blob/v0.218.0/service/catalog/impl.go"
+  ],
+  "steps": [
+    {
+      "name": "a folder that isn't there",
+      "call": "GET /api/2.0/workspace/get-status?path=/Users/{{me}}/{{run}}"
+    },
+    {
+      "name": "a missing parameter",
+      "call": "GET /api/2.0/workspace/get-status"
+    },
+    {
+      "name": "a relative path",
+      "call": "GET /api/2.0/workspace/get-status?path={{run}}"
+    },
+    {
+      "name": "a job that isn't there",
+      "call": "GET /api/2.2/jobs/get?job_id=1"
+    },
+    {
+      "name": "a job number that is text",
+      "call": "GET /api/2.2/jobs/get?job_id=one"
+    },
+    {
+      "name": "a catalog that isn't there",
+      "call": "GET /api/2.1/unity-catalog/catalogs/{{run}}"
+    },
+    {
+      "name": "a statement that isn't there",
+      "call": "GET /api/2.0/sql/statements/00000000-0000-0000-0000-000000000000"
+    }
+  ]
+}
