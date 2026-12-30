@@ -22,7 +22,7 @@ How versions are kept:
 |---|---|
 | `/` and `/Users` | Always there, and not objects: they have no row in `objects`, so no permissions that would pass down. Everyone may list them and sees only what they may. Nobody can share, move or delete them. |
 | `/Users/<email>` | Made when that person first uses the workspace. They manage it. Others don't see it, except administrators, who see everything. |
-| `/Shared` | Everyone can read it. Administrators decide who may change it. Nobody can move or delete it. This follows the maintainer's rule that people read by default. |
+| `/Shared` | Everyone can read it. Only administrators change its permissions, and everyone always keeps `CAN_READ`. Nobody can move or delete it. This follows the maintainer's rule that people read by default. |
 | New things in `/` | Administrators only |
 | `/Workspace/...` | The same as without `/Workspace`. Nothing in `/` can have that name. |
 | Names | Up to 255 characters. Not empty. No `/`, control characters, `.` or `..`. A `/` at the end of a path is ignored, two in a row are refused. Upper and lower case differ. |
@@ -36,10 +36,10 @@ Service accounts get `/Users/<application_id>`.
 - **Reading** needs `CAN_READ`. **Saving** needs `CAN_EDIT`. **Creating** needs `CAN_EDIT` on the folder. **Deleting, moving and sharing** need `CAN_MANAGE` on the thing. Moving also needs `CAN_EDIT` on the new folder.
 - Whoever makes something manages it at first. Others who manage it can take that away. Administrators can always repair it.
 - **Whoever manages a shared notebook sees who else can open it,** also through a folder above. If they may not see that folder, A1's answer leaves out which one it is. That is a small change in `internal/access`.
-- Something that a person may not see gives the same 404 as something that doesn't exist. A notebook can be shared without its folder: it then opens by its path, but the folder stays hidden. `GET /datawell/1/workspace/shared` lists such things.
+- Something that a person may not see gives the same 404 as something that doesn't exist. A notebook can be shared without its folder: it then opens by its path, but the folder stays hidden. `GET /datawell/1/workspace/shared` lists such things with their whole path, so it shows the names of the hidden folders above them.
 - **Hidden folders on the way:** a notebook that the person may open is found by its path all the same. Everything else below a folder that they may not see gives 404, before anything is said about what exists there. That includes listing it, `mkdirs` and new imports.
 - **Moving** changes the parent in `workspace_objects` and in `objects` together. It checks for loops.
-- **One lock for the workspace,** because rights come from every folder above. Moving, deleting and changing permissions of folders or notebooks take it alone. Creating and saving share it. Each checks rights after it has the lock. A1's operation for permissions has to take it too, for these two kinds.
+- **One lock for the workspace,** because rights come from every folder above. Moving, deleting and changing permissions of folders or notebooks take it alone. Creating and saving share it. Each checks rights after it has the lock. Reading takes no lock, but checks rights and reads in one `REPEATABLE READ` transaction, so it never mixes two moments. A1's operation for permissions has to take it too, for these two kinds.
 
 ### Notebooks
 
@@ -52,7 +52,7 @@ Service accounts get `/Users/<application_id>`.
 
 | From | To | Result |
 |---|---|---|
-| Source | Source | The same text, apart from line endings |
+| Source | Source | The same text, apart from line endings and spaces at the end of separator and `MAGIC` lines. A file without the header gets one. |
 | Jupyter | Jupyter | The same cells, IDs, metadata, attachments and outputs |
 | Source | Jupyter | The same cells |
 | Jupyter | Source | The same cells without outputs, which the format doesn't have |
@@ -68,7 +68,7 @@ The six in `api/operations.json`: delete, export, get-status, import, list and m
 | `AUTO` | Jupyter if it is JSON with `nbformat` 4. Source if the first line is that format's header, which also gives the language. Otherwise refused. When exporting, `AUTO` is `SOURCE`. |
 | `notebooks_modified_after` | Milliseconds. Shows notebooks changed at that time or later. Folders are always shown. |
 | No format | `SOURCE`, which needs a `language` for a notebook |
-| Largest content | 10 MiB after decoding. `httpapi.Read` stops at 1 MiB, so only this operation gets a higher limit of 15 MiB. |
+| Largest content | 10 MiB after decoding. `httpapi.Read` stops at 1 MiB, so importing and saving get a higher limit of 15 MiB. Nothing else does. |
 | Existing path | `RESOURCE_ALREADY_EXISTS`, unless `overwrite`. Never replaces a folder. |
 | Overwriting | A new version of the same notebook. Its ID and permissions stay. |
 | `mkdirs` | Also makes the folders above. An existing folder is fine. |

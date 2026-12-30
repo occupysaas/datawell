@@ -20,6 +20,13 @@ Programs written for Databricks can list, create and change catalogs, schemas an
 - **Only the catalog's own signing key can create people,** with its usual rules.
 - **403 and 404 tell a hidden table from a missing one.** Lists leave hidden things out.
 
+A second round, with the catalog asking for permission ([results](https://github.com/occupysaas/datawell/issues/13#issuecomment-8237071090)):
+
+- **The `opa` setting works,** and DataWell can create people without the catalog's key. Without an answer, everything is refused, and it works again as soon as answers come.
+- **Tables from Spark work in a schema that the person owns,** and someone else never gets a key. In a schema of someone else they don't: the question doesn't say who made the unfinished table, and there is no way to look it up.
+- **`setup.sh` doesn't wait** for answers. It fails, and works when it runs again.
+- **A list of 100 tables can take 360 questions.** With a lookup of the owner for each, it ran into the catalog's limit of 10 seconds. With remembered owners it took 2.
+
 ## Decisions
 
 ### Who decides
@@ -42,6 +49,10 @@ Programs written for Databricks can list, create and change catalogs, schemas an
 | Anyone else | What a grant says, for the thing or something above it |
 
 Creating something needs a grant, or ownership of what it goes into. At first nobody has either, so only administrators can. This follows the maintainer's rule that people read by default.
+
+**Making tables from Spark needs ownership of the schema,** or being an administrator. For an unfinished table, DataWell looks only at who owns what is above it, and otherwise says no. A grant to create tables would fail halfway with a confusing error, so C2 doesn't offer it yet. For a team, C2 can let a group own a schema. Its members can then open each other's tables there. The other way, sending Spark's requests through a program of ours, adds a part that has to follow the catalog's API exactly, so we leave it until someone needs it.
+
+**Owners are read once for a whole schema,** with one list by DataWell's own account, and remembered for 5 seconds. Changes that go through DataWell count at once. After one that goes straight to the catalog, the old owner can keep access for those seconds. For its own account, DataWell answers without a lookup, or the questions would never end.
 
 ### Who is asking
 
@@ -93,23 +104,19 @@ Creating something needs a grant, or ownership of what it goes into. At first no
 - **Handing a person's catalog token to an environment** (B2, with C2). C1 only offers the function that gets one. An administrator's token can do everything in the catalog, which breaks [rule 3](../../user-code.md), so B2 and C2 have to settle that first.
 - **Groups** (C2), volumes, models and functions.
 
-## To prove next
+## Two setups
 
-Try these with the real engines before building on them. If one fails, say so on the issue.
-
-1. **Who made it.** The question doesn't say who owns a thing. DataWell can look that up with its own account, for tables that Spark makes too. But Spark first makes a *staging* table, which can't be looked up like others. Can Ada create a managed table from Spark, and is Ben refused a key for it at every moment?
-2. **Starting up.** `setup.sh` runs before DataWell may be ready to answer. Does it wait, and does everything start from nothing in either order? **Two setups:** the engines alone keep the catalog's own rules, so `check.sh` works without DataWell. An extra Compose file switches the catalog to asking DataWell, and a second check uses that. Moving from the first to the second must not lose tables.
-3. **How many questions** a list of 100 tables causes, and how long that takes. Note it, don't test it.
+The engines alone keep the catalog's own rules, so `check.sh` works without DataWell. An extra Compose file switches the catalog to asking DataWell, and a second check uses that. There, `setup.sh` tries again while it gets 503, for up to two minutes, so that everything starts from nothing in either order. Moving from the first setup to the second must not lose tables.
 
 ## Steps
 
 Each is one commit or a few, with its tests.
 
-1. The proofs above, and what they showed, written here.
-2. The signing key, the public addresses, the network, and the port that answers questions. Test: the real catalog accepts DataWell's token, refuses one from another key, and refuses everything while DataWell is down.
+1. The proofs. Done.
+2. The signing key, the public addresses, the network, and the port that answers questions, with `{"result": {"allow": true}}` or `false`. Test: the real catalog accepts DataWell's token, refuses one from another key, and refuses everything while DataWell is down. Both setups start from nothing.
 3. `internal/catalog`: a client with the person's token, creation of people, and translated errors. Unit tests with a pretend catalog.
 4. Catalogs and schemas.
-5. Tables, their keys, and the three operations that are ours. In the second check: an administrator makes a table through DataWell, Ada makes one from Spark, and Spark reads both. Ben can't see it, can't get a key for it, and can after being given access. An account that is turned off gets nothing. The places above, through DataWell and straight at the catalog.
+5. Tables, their keys, and the three operations that are ours. In the second check: an administrator makes a table through DataWell, Ada makes one from Spark in a schema that they own, and Spark reads both. Ben gets no key for it, also before it is finished, and may not make one in that schema. Ben can't see it, can't get a key for it, and can after being given access. An account that is turned off gets nothing. The places above, through DataWell and straight at the catalog.
 6. Someone who stops being an administrator loses access with their next request, also in a running Spark session. A key for storage still works until it ends.
 7. Keys for engines outside, such as DuckDB: an optional Compose file that publishes the `files` gateway on this computer only. The guide says to put TLS in front before opening it further. Never publish the storage itself.
 8. `docs/engines.md`, `docs/compat/`, `CHANGELOG.md`, and `Closes #13`.
