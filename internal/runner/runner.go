@@ -114,7 +114,7 @@ func New(ctx context.Context, c Config) (*Runner, error) {
 	}
 	r := &Runner{
 		Config: c, docker: newDocker(c.Docker), changing: make(chan struct{}, 1), open: map[string]int{},
-		idle: time.Hour, // a long query can be silent
+		idle: 24 * time.Hour, // a long query can be silent, and their number is limited
 		rest: time.Minute,
 	}
 	var info struct {

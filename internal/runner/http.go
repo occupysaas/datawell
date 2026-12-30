@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"sync/atomic"
 	"time"
 )
 
@@ -110,18 +109,17 @@ func (r *Runner) leave(id string) {
 	}
 }
 
-// carry copies both ways until the environment's side ends, or nothing has moved
-// for too long. Neither side can be trusted to end a connection.
+// carry copies both ways until the environment's side ends, nothing has moved for too
+// long, or the server's side ended a while ago. The environment can't be trusted to
+// end a connection.
 func (r *Runner) carry(outside net.Conn, from io.Reader, inside net.Conn) {
-	var limit atomic.Int64
-	limit.Store(int64(r.idle))
-	watch := time.AfterFunc(r.idle, func() { outside.Close(); inside.Close() })
+	end := func() { outside.Close(); inside.Close() }
+	watch := time.AfterFunc(r.idle, end)
 	defer watch.Stop()
-	moved := func() { watch.Reset(time.Duration(limit.Load())) }
+	moved := func() { watch.Reset(r.idle) }
 	go func() {
 		_, _ = io.Copy(noting{inside, moved}, from)
-		limit.Store(int64(r.rest))
-		moved()
+		time.AfterFunc(r.rest, end) // whatever still moves
 		_ = inside.(interface{ CloseWrite() error }).CloseWrite()
 	}()
 	_, _ = io.Copy(noting{outside, moved}, inside)
