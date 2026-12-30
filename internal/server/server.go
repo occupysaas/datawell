@@ -12,11 +12,13 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/occupysaas/datawell/internal/access"
 	"github.com/occupysaas/datawell/internal/auth"
 	"github.com/occupysaas/datawell/internal/httpapi"
 	"github.com/occupysaas/datawell/internal/mail"
 	"github.com/occupysaas/datawell/internal/people"
 	"github.com/occupysaas/datawell/internal/s3"
+	"github.com/occupysaas/datawell/internal/scim"
 )
 
 // Config is what the server needs.
@@ -78,12 +80,15 @@ func New(c Config) (http.Handler, error) {
 	accounts.PeopleRoutes(mux)
 	accounts.OIDCAdminRoutes(mux)
 	accounts.EmailRoutes(mux)
+	accounts.TokenRoutes(mux)
 	(&people.Service{DB: c.DB, Auth: accounts}).Routes(mux)
+	(&scim.Service{DB: c.DB, Auth: accounts}).Routes(mux)
+	(&access.Service{DB: c.DB, Auth: accounts}).Routes(mux)
 	// API paths never fall back to the web app: a client that asks for a
 	// missing endpoint must not get a page with status 200.
 	for _, prefix := range []string{"/datawell/", "/api/"} {
 		mux.HandleFunc(prefix, httpapi.Handle(func(http.ResponseWriter, *http.Request) error {
-			return httpapi.Fail(http.StatusNotFound, "There is nothing at this address.")
+			return &httpapi.Error{Status: http.StatusNotFound, Code: "ENDPOINT_NOT_FOUND", Message: "There is nothing at this address."}
 		}))
 	}
 	mux.Handle("/", webApp(c.App))

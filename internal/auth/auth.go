@@ -40,6 +40,8 @@ type User struct {
 	Administrator bool
 	Active        bool
 	TimeZone      string
+	// Token is the API token that the request came with, or 0.
+	Token int64
 }
 
 // API returns u in the API's format. The email address and the time zone are
@@ -113,9 +115,17 @@ func (s *Service) user(r *http.Request) (User, bool, error) {
 func (s *Service) userByToken(ctx context.Context, email, token string) (User, bool, error) {
 	hash := hashSecret(token)
 	user, ok, err := s.one(ctx, `SELECT `+Columns+` FROM users u JOIN api_tokens t USING (user_id)
-		WHERE t.token_hash = $1 AND ($2 = '' OR email_matches(u.email, $2)) AND u.active`, hash, email)
+		WHERE t.token_hash = $1 AND ($2 = '' OR email_matches(u.email, $2)) AND u.active
+			AND (t.expires_at IS NULL OR t.expires_at > now()) AND access_rank(u.user_id, 'authorization', 'tokens') > 0`, hash, email)
 	if err != nil || !ok {
 		return user, ok, err
+	}
+	err = s.DB.QueryRow(ctx, "SELECT id FROM api_tokens WHERE token_hash = $1", hash).Scan(&user.Token)
+	if errors.Is(err, pgx.ErrNoRows) { // revoked just now
+		return User{}, false, nil
+	}
+	if err != nil {
+		return User{}, false, err
 	}
 	// Once a minute is exact enough, and saves a write on most requests.
 	_, err = s.DB.Exec(ctx, `UPDATE api_tokens SET last_used_at = now()
@@ -124,7 +134,7 @@ func (s *Service) userByToken(ctx context.Context, email, token string) (User, b
 }
 
 // Columns are the columns of users, as u, that ScanUser reads.
-const Columns = "u.user_id, u.email::text, u.display_name, u.administrator, u.active, u.time_zone"
+const Columns = "u.user_id, coalesce(u.email::text, ''), u.display_name, u.administrator, u.active, u.time_zone"
 
 // ScanUser reads a row of Columns.
 func ScanUser(row pgx.CollectableRow) (User, error) {

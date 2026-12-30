@@ -1,10 +1,10 @@
 # The compatible API
 
-`api/compatible.json` describes the operations that programs written for Databricks call and that DataWell will have. **None of them works yet:** each roadmap item builds its own.
+`api/compatible.json` describes the operations that programs written for Databricks call and that DataWell will have. Each roadmap item builds its own. **So far, those for people, groups, service accounts, tokens and permissions work** (A1). The others answer 404 with `ENDPOINT_NOT_FOUND`. [Decisions](decisions.md) says what DataWell does where the sources leave something open.
 
 ## Which operations
 
-`api/operations.json` lists them by roadmap item. 0.1.0 has 120: people and access (A1), secrets (A2), environments (K1), libraries (K3), the catalog (C1), table permissions (C2), SQL (Q1), saved queries (Q2), notebooks and folders (B1), running commands (B2) and jobs (J1). The rest waits for later items and [P2](../paths/p2-rest-of-api.md).
+`api/operations.json` lists them by roadmap item. 0.1.0 has 124: people and access (A1), secrets (A2), environments (K1), libraries (K3), the catalog (C1), table permissions (C2), SQL (Q1), saved queries (Q2), notebooks and folders (B1), running commands (B2) and jobs (J1). The rest waits for later items and [P2](../paths/p2-rest-of-api.md).
 
 To add some, write their names there and run `cd api && npm ci && npm run generate`. The names are those of the methods in `service/<service>/interface.go` of the library.
 

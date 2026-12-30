@@ -38,7 +38,7 @@ func TestRoutes(t *testing.T) {
 		{"asset", "GET", "/assets/app-1a.js", 200, "run()", "public, max-age=31536000, immutable"},
 		{"missing asset", "GET", "/assets/old.js", 404, "", ""},
 		{"asset directory", "GET", "/assets/", 200, "the app", "no-cache"},
-		{"missing API path", "GET", "/api/2.1/nothing", 404, `"errorMessages"`, "no-store"},
+		{"missing API path", "GET", "/api/2.1/nothing", 404, `"error_code":"ENDPOINT_NOT_FOUND"`, "no-store"},
 		{"missing API path by POST", "POST", "/datawell/1/nothing", 404, `"errorMessages"`, "no-store"},
 		{"page by POST", "POST", "/", 405, "", ""},
 	}
