@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/occupysaas/datawell/internal/access"
 	"github.com/occupysaas/datawell/internal/api"
 	"github.com/occupysaas/datawell/internal/api/compatible"
 )
@@ -217,7 +218,7 @@ func TestWorkspaceImportExportFormatsAndLimits(t *testing.T) {
 	mei.want(400, "POST", wsCompat+"import", importJSON("/Users/mei@example.com/dir1", "SOURCE", "PYTHON", "x = 1\n", true))
 	mei.want(400, "POST", wsCompat+"mkdirs", fmt.Sprintf(`{"path":%q}`, nbPath))
 
-	// AUTO: detects SOURCE from Databricks header; refuses ordinary files and nbformat 4 (until JUPYTER approved).
+	// AUTO: detects SOURCE from Databricks header and JUPYTER from nbformat 4 JSON; refuses ordinary files.
 	autoNb := "/Users/mei@example.com/auto_sql"
 	mei.want(200, "POST", wsCompat+"import", importJSON(autoNb, "AUTO", "", "-- Databricks notebook source\nSELECT 42\n", false))
 	equal(t, "auto notebook type", mei.want(200, "GET", wsCompat+"get-status?path="+url.QueryEscape(autoNb), "").at("object_type"), "NOTEBOOK")
@@ -226,14 +227,52 @@ func TestWorkspaceImportExportFormatsAndLimits(t *testing.T) {
 	// AUTO refuses ordinary plain text (ordinary files are out of B1).
 	mei.want(400, "POST", wsCompat+"import", importJSON("/Users/mei@example.com/notes.csv", "AUTO", "", "a,b\n1,2\n", false))
 
-	// AUTO on nbformat 4 JSON names JUPYTER as deferred pending clean-room approval.
-	jupAuto := mei.want(400, "POST", wsCompat+"import", importJSON("/Users/mei@example.com/nb4", "AUTO", "", `{"nbformat": 4, "cells": []}`, false))
-	if !strings.Contains(jupAuto.at("message").(string), "JUPYTER") {
-		t.Errorf("AUTO nbformat 4 message = %v, want mention of JUPYTER", jupAuto.at("message"))
+	// Source -> Jupyter keeps the same cells and returns valid nbformat v4 with file_type=ipynb.
+	expJupFromSrc := mei.want(200, "GET", wsCompat+"export?format=JUPYTER&path="+url.QueryEscape(nbPath), "")
+	equal(t, "jupyter file_type", expJupFromSrc.at("file_type"), "ipynb")
+	var jupDoc map[string]any
+	if err := json.Unmarshal([]byte(mustUnb64(t, expJupFromSrc.at("content"))), &jupDoc); err != nil {
+		t.Fatalf("Source -> Jupyter invalid JSON: %v", err)
+	}
+	equal(t, "nbformat major", jupDoc["nbformat"], float64(4))
+
+	// Jupyter -> Jupyter preserves exact cells, IDs, metadata, attachments, outputs, unknown fields, and U+0000.
+	jupRaw := `{"nbformat":4,"nbformat_minor":5,"metadata":{"language_info":{"name":"python"},"custom":{"k":1}},"cells":[{"id":"md-1","cell_type":"markdown","metadata":{"tags":["intro"]},"attachments":{"a.png":{"image/png":"AAAA"}},"source":["# Hi\n","There"]},{"id":"code-1","cell_type":"code","execution_count":3,"metadata":{},"outputs":[{"output_type":"stream","name":"stdout","text":["<script>alert(1)</script>\n"]}],"source":"x = \"nul:\u0000\""}]}`
+	jupPath := "/Users/mei@example.com/jup_nb"
+	mei.want(200, "POST", wsCompat+"import", importJSON(jupPath, "AUTO", "", jupRaw, false))
+	equal(t, "auto jupyter lang", mei.want(200, "GET", wsCompat+"get-status?path="+url.QueryEscape(jupPath), "").at("language"), "PYTHON")
+	expJup := mei.want(200, "GET", wsCompat+"export?format=JUPYTER&path="+url.QueryEscape(jupPath), "")
+	equal(t, "jupyter round-trip exact", mustUnb64(t, expJup.at("content")), jupRaw)
+	// Exporting a Jupyter notebook with attachments to SOURCE is refused with the 1-based cell number.
+	attErr := mei.want(400, "GET", wsCompat+"export?format=SOURCE&path="+url.QueryEscape(jupPath), "")
+	if !strings.Contains(attErr.at("message").(string), "cell 1") {
+		t.Errorf("attachment export error = %v, want cell 1", attErr.at("message"))
 	}
 
-	// Unsupported formats (RAW, DBC, HTML, R_MARKDOWN, and JUPYTER pending clean-room) refused by name.
-	for _, fmtName := range []string{"RAW", "DBC", "HTML", "R_MARKDOWN", "JUPYTER"} {
+	// Jupyter -> Source omits outputs cleanly; raw cell and separator-like line are refused with cell number.
+	jupClean := `{"nbformat":4,"nbformat_minor":5,"metadata":{"language_info":{"name":"python"}},"cells":[{"id":"c1","cell_type":"code","execution_count":1,"metadata":{},"outputs":[{"output_type":"stream","name":"stdout","text":["secret-output"]}],"source":["a = 1\n","b = 2"]}]}`
+	jupCleanPath := "/Users/mei@example.com/jup_clean"
+	mei.want(200, "POST", wsCompat+"import", importJSON(jupCleanPath, "JUPYTER", "", jupClean, false))
+	expSrcFromJup := mei.want(200, "GET", wsCompat+"export?format=SOURCE&path="+url.QueryEscape(jupCleanPath), "")
+	gotSrcFromJup := mustUnb64(t, expSrcFromJup.at("content"))
+	equal(t, "jupyter to source omits outputs", gotSrcFromJup, "# Databricks notebook source\na = 1\nb = 2\n")
+
+	jupRawCell := `{"nbformat":4,"nbformat_minor":5,"metadata":{},"cells":[{"id":"c1","cell_type":"code","execution_count":null,"metadata":{},"outputs":[],"source":"x=1"},{"id":"c2","cell_type":"raw","metadata":{},"source":"raw"}]}`
+	mei.want(200, "POST", wsCompat+"import", importJSON("/Users/mei@example.com/jup_raw", "JUPYTER", "PYTHON", jupRawCell, false))
+	rawCellErr := mei.want(400, "GET", wsCompat+"export?format=SOURCE&path=/Users/mei@example.com/jup_raw", "")
+	if !strings.Contains(rawCellErr.at("message").(string), "cell 2") {
+		t.Errorf("raw cell export error = %v, want cell 2", rawCellErr.at("message"))
+	}
+
+	jupSepCell := `{"nbformat":4,"nbformat_minor":5,"metadata":{},"cells":[{"id":"c1","cell_type":"code","execution_count":null,"metadata":{},"outputs":[],"source":"x=1\n# COMMAND ----------\ny=2"}]}`
+	mei.want(200, "POST", wsCompat+"import", importJSON("/Users/mei@example.com/jup_sep", "JUPYTER", "PYTHON", jupSepCell, false))
+	sepCellErr := mei.want(400, "GET", wsCompat+"export?format=SOURCE&path=/Users/mei@example.com/jup_sep", "")
+	if !strings.Contains(sepCellErr.at("message").(string), "cell 1") {
+		t.Errorf("separator cell export error = %v, want cell 1", sepCellErr.at("message"))
+	}
+
+	// Unsupported formats (RAW, DBC, HTML, R_MARKDOWN) refused by name.
+	for _, fmtName := range []string{"RAW", "DBC", "HTML", "R_MARKDOWN"} {
 		resp := mei.want(400, "POST", wsCompat+"import", importJSON("/Users/mei@example.com/u_"+fmtName, fmtName, "PYTHON", "x=1", false))
 		if !strings.Contains(resp.at("message").(string), fmtName) {
 			t.Errorf("import format %s message = %v, want format name", fmtName, resp.at("message"))
@@ -324,10 +363,15 @@ func TestWorkspacePermissionsEveryLevelSharedAndDeactivated(t *testing.T) {
 	mei.want(200, "PATCH", permPath, `{"access_control_list":[{"user_name":"noam@example.com","permission_level":"CAN_READ"}]}`)
 
 	// Noam can open the notebook directly by path, while its parent folder stays hidden (404),
-	// AND it appears in GET /datawell/1/workspace/shared!
+	// mkdirs below the hidden folder also gives 404, AND it appears in GET /datawell/1/workspace/shared!
 	noam.want(200, "GET", wsCompat+"get-status?path="+url.QueryEscape(nbPath), "")
 	noam.want(200, "GET", wsCompat+"export?path="+url.QueryEscape(nbPath), "")
+	noam.want(200, "GET", wsCompat+"list?path="+url.QueryEscape(nbPath), "")
 	noam.want(404, "GET", wsCompat+"get-status?path="+url.QueryEscape(folderPath), "")
+	noam.want(404, "GET", wsCompat+"list?path="+url.QueryEscape(folderPath), "")
+	noam.want(404, "POST", wsCompat+"mkdirs", fmt.Sprintf(`{"path":%q}`, nbPath))
+	noam.want(404, "POST", wsCompat+"mkdirs", fmt.Sprintf(`{"path":%q}`, folderPath+"/new_dir"))
+	noam.want(404, "POST", wsCompat+"import", importJSON(folderPath+"/new_nb", "SOURCE", "PYTHON", "x=1\n", false))
 	shared := noam.want(200, "GET", wsNative+"shared", "")
 	strict[api.WorkspaceSharedList](shared)
 	equal(t, "shared list contains notebook", shared.texts(shared.at("objects"), "path"), nbPath)
@@ -465,7 +509,7 @@ func TestWorkspaceVersionsLanguageRestoreRetentionAndDelete(t *testing.T) {
 
 	// Retention: versions older than 30 days beyond the last 100 are pruned and their orphaned blobs GC'd.
 	for i := 4; i <= 105; i++ {
-		body := fmt.Sprintf(`{"format_version":1,"language":"PYTHON","cells":[{"cell_type":"code","source":"old=%d"}]}`, i)
+		body := fmt.Sprintf(`{"nbformat":4,"nbformat_minor":5,"metadata":{"language_info":{"name":"python"}},"cells":[{"id":"c1","cell_type":"code","metadata":{},"source":["old=%d"],"outputs":[],"execution_count":null}]}`, i)
 		s.exec(`INSERT INTO workspace_contents (content_hash, content, size_bytes) VALUES (sha256($1::bytea), $1::bytea, octet_length($1::bytea)) ON CONFLICT DO NOTHING`, body)
 		s.exec(`INSERT INTO workspace_versions (object_id, version, language, content_hash, saved_by, saved_at) VALUES ($1, $2, 'PYTHON', sha256($3::bytea), $4, now() - interval '45 days')`, nbID, i, body, s.mei)
 	}
@@ -636,6 +680,10 @@ func TestWorkspaceLosingARightWhileAChangeWaits(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx2.Rollback(context.Background()) }()
+	// Simulate A1 changing permissions on the ancestor folder (takes exclusive workspace lock first).
+	if err := access.LockWorkspace(t.Context(), tx2, true); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := tx2.Exec(t.Context(), "SELECT FROM objects WHERE kind = 'directories' AND id = $1 FOR UPDATE", folderID); err != nil {
 		t.Fatal(err)
 	}

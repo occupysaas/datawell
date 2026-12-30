@@ -78,6 +78,25 @@ func TestDatabricksSDKGoWorkspace(t *testing.T) {
 		t.Fatalf("export mismatch:\ngot:\n%q\nwant:\n%q", string(decoded), source)
 	}
 
+	expJup, err := w.Workspace.Export(ctx, workspace.ExportRequest{
+		Path:   nbPath,
+		Format: workspace.ExportFormatJupyter,
+	})
+	if err != nil {
+		t.Fatalf("Export JUPYTER: %v", err)
+	}
+	if expJup.FileType != "ipynb" {
+		t.Fatalf("unexpected jupyter file_type: %q", expJup.FileType)
+	}
+	if err := w.Workspace.Import(ctx, workspace.Import{
+		Path:      folder + "/demo_jup",
+		Format:    workspace.ImportFormatJupyter,
+		Content:   expJup.Content,
+		Overwrite: true,
+	}); err != nil {
+		t.Fatalf("Import JUPYTER: %v", err)
+	}
+
 	if err := w.Workspace.Delete(ctx, workspace.Delete{
 		Path:      folder,
 		Recursive: true,

@@ -1,11 +1,14 @@
 // Package notebook reads and writes notebook documents without a database.
 //
-// Notebooks are stored in DataWell as raw UTF-8 JSON bytes (not PostgreSQL
-// jsonb) so that U+0000 characters and arbitrary unknown fields survive
-// round-tripping untouched. The Databricks SOURCE format (Python, SQL, Scala,
-// and R) is parsed and serialized according to Databricks' public
-// documentation. Support for the JUPYTER format is intentionally deferred
-// until the Jupyter specification is approved in CLEAN_ROOM.md.
+// Notebooks are stored in DataWell as raw UTF-8 Jupyter nbformat v4 JSON bytes
+// (not PostgreSQL jsonb) so that U+0000 characters, key order, IDs, metadata,
+// attachments, outputs, and unknown fields survive round-tripping untouched.
+//
+// Sources:
+//   - Jupyter nbformat v4 specification: https://github.com/jupyter/nbformat
+//     at commit cfb73afdd2a7f358953f2a34f747fd0d0e9d6288 (BSD-3-Clause).
+//   - Databricks SOURCE format (Python, SQL, Scala, R): Databricks public
+//     notebook export/import documentation.
 package notebook
 
 import (
@@ -13,11 +16,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
 
-// Language is the primary language of a notebook.
+// Language is the primary language of a notebook version.
 type Language string
 
 const (
@@ -67,6 +71,22 @@ func (l Language) FileExtension() string {
 	}
 }
 
+// NbformatLanguageName returns the lowercase nbformat language_info.name for l.
+func (l Language) NbformatLanguageName() string {
+	switch l {
+	case LanguagePython:
+		return "python"
+	case LanguageSQL:
+		return "sql"
+	case LanguageScala:
+		return "scala"
+	case LanguageR:
+		return "r"
+	default:
+		return "python"
+	}
+}
+
 const (
 	headerSuffix    = " Databricks notebook source"
 	separatorSuffix = " COMMAND ----------"
@@ -80,231 +100,92 @@ var (
 	ErrUnsupportedConversion = errors.New("cannot convert notebook without losing data")
 )
 
-// Document is DataWell's internal stored notebook representation.
-// Extra preserves any unknown top-level JSON fields on round-trip.
-type Document struct {
-	FormatVersion     int                        `json:"format_version"`
-	Language          Language                   `json:"language"`
-	Cells             []Cell                     `json:"cells"`
-	Metadata          map[string]json.RawMessage `json:"metadata,omitempty"`
-	NoTrailingNewline bool                       `json:"no_trailing_newline,omitempty"`
-	Extra             map[string]json.RawMessage `json:"-"`
+type datawellDocMeta struct {
+	NoTrailingNewline bool `json:"no_trailing_newline,omitempty"`
 }
 
-// Cell is one cell inside a notebook Document.
-// Magic is true when the cell came from `<prefix> MAGIC ...` lines (for example
-// `%sql`, `%md`, `%sh`, `%run`, etc.) and should be re-emitted with MAGIC lines.
-// LeadingBlanks and TrailingBlanks preserve blank separator lines adjacent to
-// MAGIC cells so Source -> Source round-trips keep the exact text.
-// Extra preserves any unknown cell-level JSON fields on round-trip.
-type Cell struct {
-	ID             string                     `json:"id,omitempty"`
-	CellType       string                     `json:"cell_type"`
-	Magic          bool                       `json:"magic,omitempty"`
-	LeadingBlanks  int                        `json:"leading_blanks,omitempty"`
-	TrailingBlanks int                        `json:"trailing_blanks,omitempty"`
-	Source         string                     `json:"source"`
-	Metadata       map[string]json.RawMessage `json:"metadata,omitempty"`
-	Outputs        []json.RawMessage          `json:"outputs,omitempty"`
-	Attachments    map[string]json.RawMessage `json:"attachments,omitempty"`
-	Extra          map[string]json.RawMessage `json:"-"`
+type datawellCellMeta struct {
+	Magic          bool   `json:"magic,omitempty"`
+	MagicHeader    string `json:"magic_header,omitempty"`
+	InlineHeader   bool   `json:"inline_header,omitempty"`
+	EmptyBody      bool   `json:"empty_body,omitempty"`
+	LeadingBlanks  int    `json:"leading_blanks,omitempty"`
+	TrailingBlanks int    `json:"trailing_blanks,omitempty"`
 }
 
-// MarshalJSON writes Document while preserving any unknown top-level Extra keys.
-func (d Document) MarshalJSON() ([]byte, error) {
-	if d.FormatVersion == 0 {
-		d.FormatVersion = 1
-	}
-	if d.Cells == nil {
-		d.Cells = []Cell{}
-	}
-	out := make(map[string]any, 5+len(d.Extra))
-	for k, v := range d.Extra {
-		out[k] = v
-	}
-	out["format_version"] = d.FormatVersion
-	out["language"] = d.Language
-	out["cells"] = d.Cells
-	if len(d.Metadata) > 0 {
-		out["metadata"] = d.Metadata
-	}
-	if d.NoTrailingNewline {
-		out["no_trailing_newline"] = true
-	}
-	return json.Marshal(out)
+// nbformat v4 structures used when generating nbformat 4.5 JSON from SOURCE.
+type nbv4Document struct {
+	NBFormat      int            `json:"nbformat"`
+	NBFormatMinor int            `json:"nbformat_minor"`
+	Metadata      map[string]any `json:"metadata"`
+	Cells         []nbv4Cell     `json:"cells"`
 }
 
-// UnmarshalJSON reads Document while preserving any unknown top-level keys in Extra.
-func (d *Document) UnmarshalJSON(data []byte) error {
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return fmt.Errorf("%w: %v", ErrInvalidNotebook, err)
-	}
-	if raw == nil {
-		return fmt.Errorf("%w: expected JSON object", ErrInvalidNotebook)
-	}
-	var doc Document
-	if v, ok := raw["format_version"]; ok {
-		if err := json.Unmarshal(v, &doc.FormatVersion); err != nil {
-			return fmt.Errorf("%w: format_version: %v", ErrInvalidNotebook, err)
-		}
-		delete(raw, "format_version")
-	}
-	if v, ok := raw["language"]; ok {
-		if err := json.Unmarshal(v, &doc.Language); err != nil {
-			return fmt.Errorf("%w: language: %v", ErrInvalidNotebook, err)
-		}
-		delete(raw, "language")
-	}
-	if v, ok := raw["cells"]; ok {
-		if err := json.Unmarshal(v, &doc.Cells); err != nil {
-			return fmt.Errorf("%w: cells: %v", ErrInvalidNotebook, err)
-		}
-		delete(raw, "cells")
-	}
-	if v, ok := raw["metadata"]; ok {
-		if err := json.Unmarshal(v, &doc.Metadata); err != nil {
-			return fmt.Errorf("%w: metadata: %v", ErrInvalidNotebook, err)
-		}
-		delete(raw, "metadata")
-	}
-	if v, ok := raw["no_trailing_newline"]; ok {
-		if err := json.Unmarshal(v, &doc.NoTrailingNewline); err != nil {
-			return fmt.Errorf("%w: no_trailing_newline: %v", ErrInvalidNotebook, err)
-		}
-		delete(raw, "no_trailing_newline")
-	}
-	if len(raw) > 0 {
-		doc.Extra = raw
-	}
-	if doc.Cells == nil {
-		doc.Cells = []Cell{}
-	}
-	*d = doc
-	return nil
+type nbv4Cell struct {
+	ID             string         `json:"id"`
+	CellType       string         `json:"cell_type"`
+	Metadata       map[string]any `json:"metadata"`
+	Source         []string       `json:"source"`
+	Outputs        []any          `json:"outputs,omitempty"`
+	ExecutionCount *int           `json:"execution_count,omitempty"`
+	includeCode    bool
 }
 
-// MarshalJSON writes Cell while preserving any unknown cell-level Extra keys.
-func (c Cell) MarshalJSON() ([]byte, error) {
-	if c.CellType == "" {
-		c.CellType = "code"
+// MarshalJSON ensures code cells always emit "outputs": [] and
+// "execution_count": null as required by the nbformat 4.5 schema.
+func (c nbv4Cell) MarshalJSON() ([]byte, error) {
+	if c.includeCode {
+		type codeCell struct {
+			ID             string         `json:"id"`
+			CellType       string         `json:"cell_type"`
+			Metadata       map[string]any `json:"metadata"`
+			Source         []string       `json:"source"`
+			Outputs        []any          `json:"outputs"`
+			ExecutionCount *int           `json:"execution_count"`
+		}
+		outputs := c.Outputs
+		if outputs == nil {
+			outputs = []any{}
+		}
+		return json.Marshal(codeCell{
+			ID:             c.ID,
+			CellType:       c.CellType,
+			Metadata:       c.Metadata,
+			Source:         c.Source,
+			Outputs:        outputs,
+			ExecutionCount: c.ExecutionCount,
+		})
 	}
-	out := make(map[string]any, 9+len(c.Extra))
-	for k, v := range c.Extra {
-		out[k] = v
+	type textCell struct {
+		ID       string         `json:"id"`
+		CellType string         `json:"cell_type"`
+		Metadata map[string]any `json:"metadata"`
+		Source   []string       `json:"source"`
 	}
-	if c.ID != "" {
-		out["id"] = c.ID
-	}
-	out["cell_type"] = c.CellType
-	if c.Magic {
-		out["magic"] = true
-	}
-	if c.LeadingBlanks > 0 {
-		out["leading_blanks"] = c.LeadingBlanks
-	}
-	if c.TrailingBlanks > 0 {
-		out["trailing_blanks"] = c.TrailingBlanks
-	}
-	out["source"] = c.Source
-	if len(c.Metadata) > 0 {
-		out["metadata"] = c.Metadata
-	}
-	if len(c.Outputs) > 0 {
-		out["outputs"] = c.Outputs
-	}
-	if len(c.Attachments) > 0 {
-		out["attachments"] = c.Attachments
-	}
-	return json.Marshal(out)
+	return json.Marshal(textCell{
+		ID:       c.ID,
+		CellType: c.CellType,
+		Metadata: c.Metadata,
+		Source:   c.Source,
+	})
 }
 
-// UnmarshalJSON reads Cell while preserving any unknown cell-level keys in Extra.
-func (c *Cell) UnmarshalJSON(data []byte) error {
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return fmt.Errorf("%w: cell: %v", ErrInvalidNotebook, err)
-	}
-	if raw == nil {
-		return fmt.Errorf("%w: cell must be an object", ErrInvalidNotebook)
-	}
-	var cell Cell
-	if v, ok := raw["id"]; ok {
-		if err := json.Unmarshal(v, &cell.ID); err != nil {
-			return fmt.Errorf("%w: cell id: %v", ErrInvalidNotebook, err)
-		}
-		delete(raw, "id")
-	}
-	if v, ok := raw["cell_type"]; ok {
-		if err := json.Unmarshal(v, &cell.CellType); err != nil {
-			return fmt.Errorf("%w: cell_type: %v", ErrInvalidNotebook, err)
-		}
-		delete(raw, "cell_type")
-	}
-	if v, ok := raw["magic"]; ok {
-		if err := json.Unmarshal(v, &cell.Magic); err != nil {
-			return fmt.Errorf("%w: magic: %v", ErrInvalidNotebook, err)
-		}
-		delete(raw, "magic")
-	}
-	if v, ok := raw["leading_blanks"]; ok {
-		if err := json.Unmarshal(v, &cell.LeadingBlanks); err != nil {
-			return fmt.Errorf("%w: leading_blanks: %v", ErrInvalidNotebook, err)
-		}
-		delete(raw, "leading_blanks")
-	}
-	if v, ok := raw["trailing_blanks"]; ok {
-		if err := json.Unmarshal(v, &cell.TrailingBlanks); err != nil {
-			return fmt.Errorf("%w: trailing_blanks: %v", ErrInvalidNotebook, err)
-		}
-		delete(raw, "trailing_blanks")
-	}
-	if v, ok := raw["source"]; ok {
-		if err := json.Unmarshal(v, &cell.Source); err != nil {
-			return fmt.Errorf("%w: source: %v", ErrInvalidNotebook, err)
-		}
-		delete(raw, "source")
-	}
-	if v, ok := raw["metadata"]; ok {
-		if err := json.Unmarshal(v, &cell.Metadata); err != nil {
-			return fmt.Errorf("%w: cell metadata: %v", ErrInvalidNotebook, err)
-		}
-		delete(raw, "metadata")
-	}
-	if v, ok := raw["outputs"]; ok {
-		if err := json.Unmarshal(v, &cell.Outputs); err != nil {
-			return fmt.Errorf("%w: outputs: %v", ErrInvalidNotebook, err)
-		}
-		delete(raw, "outputs")
-	}
-	if v, ok := raw["attachments"]; ok {
-		if err := json.Unmarshal(v, &cell.Attachments); err != nil {
-			return fmt.Errorf("%w: attachments: %v", ErrInvalidNotebook, err)
-		}
-		delete(raw, "attachments")
-	}
-	if len(raw) > 0 {
-		cell.Extra = raw
-	}
-	*c = cell
-	return nil
-}
-
-// IsNbformat4JSON reports whether raw is a JSON object with nbformat set to 4.
-// Used by AUTO detection so Jupyter notebooks receive a clear message while
-// JUPYTER format support awaits clean-room source approval.
+// IsNbformat4JSON reports whether raw is a JSON object with integer nbformat == 4.
 func IsNbformat4JSON(raw []byte) bool {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return false
 	}
-	var probe struct {
-		Nbformat *int `json:"nbformat"`
-	}
-	if err := json.Unmarshal(trimmed, &probe); err != nil {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &top); err != nil {
 		return false
 	}
-	return probe.Nbformat != nil && *probe.Nbformat == 4
+	nbRaw, ok := top["nbformat"]
+	if !ok {
+		return false
+	}
+	v, ok := parseExactInt(nbRaw)
+	return ok && v == 4
 }
 
 // DetectSourceHeader inspects raw bytes and reports whether they begin with a
@@ -328,7 +209,195 @@ func DetectSourceHeader(raw []byte) (Language, bool) {
 	}
 }
 
-// ParseSource parses a Databricks SOURCE text file into a Document.
+// ParseJupyter validates a Jupyter nbformat v4 JSON document and returns the
+// original bytes unchanged (preserving key order, unknown fields, cell IDs,
+// metadata, attachments, outputs, and U+0000) along with the resolved notebook
+// language.
+func ParseJupyter(raw []byte, explicitLang Language) ([]byte, Language, error) {
+	if !utf8.Valid(raw) {
+		return nil, "", fmt.Errorf("%w: Jupyter notebook must be valid UTF-8", ErrInvalidNotebook)
+	}
+	if explicitLang != "" && !explicitLang.Valid() {
+		return nil, "", fmt.Errorf("%w: unsupported language %q", ErrInvalidNotebook, explicitLang)
+	}
+	top, err := decodeJSONObject(raw)
+	if err != nil {
+		return nil, "", fmt.Errorf("%w: Jupyter notebook must be a JSON object", ErrInvalidNotebook)
+	}
+
+	nbRaw, ok := top["nbformat"]
+	if !ok {
+		return nil, "", fmt.Errorf("%w: missing nbformat", ErrInvalidNotebook)
+	}
+	nbMajor, ok := parseExactInt(nbRaw)
+	if !ok || nbMajor != 4 {
+		return nil, "", fmt.Errorf("%w: nbformat must be 4", ErrInvalidNotebook)
+	}
+
+	minorRaw, ok := top["nbformat_minor"]
+	if !ok {
+		return nil, "", fmt.Errorf("%w: missing nbformat_minor", ErrInvalidNotebook)
+	}
+	nbMinor, ok := parseExactInt(minorRaw)
+	if !ok || nbMinor < 0 {
+		return nil, "", fmt.Errorf("%w: nbformat_minor must be a non-negative integer", ErrInvalidNotebook)
+	}
+
+	metaRaw, ok := top["metadata"]
+	if !ok {
+		return nil, "", fmt.Errorf("%w: missing metadata object", ErrInvalidNotebook)
+	}
+	metaObj, err := decodeJSONObject(metaRaw)
+	if err != nil {
+		return nil, "", fmt.Errorf("%w: metadata must be a JSON object", ErrInvalidNotebook)
+	}
+
+	cellsRaw, ok := top["cells"]
+	if !ok {
+		return nil, "", fmt.Errorf("%w: missing cells array", ErrInvalidNotebook)
+	}
+	var rawCells []json.RawMessage
+	if err := json.Unmarshal(cellsRaw, &rawCells); err != nil || rawCells == nil {
+		return nil, "", fmt.Errorf("%w: cells must be a JSON array", ErrInvalidNotebook)
+	}
+
+	for i, rc := range rawCells {
+		if err := validateJupyterCell(rc, i+1); err != nil {
+			return nil, "", err
+		}
+	}
+
+	lang := explicitLang
+	if lang == "" {
+		lang = detectJupyterLanguage(metaObj)
+	}
+	// Preserve the original validated bytes untouched so key order, unknown
+	// fields, U+0000 escapes, IDs, metadata, attachments, and outputs survive
+	// Jupyter -> Jupyter round-trips identically.
+	out := make([]byte, len(raw))
+	copy(out, raw)
+	return out, lang, nil
+}
+
+func validateJupyterCell(raw json.RawMessage, num int) error {
+	obj, err := decodeJSONObject(raw)
+	if err != nil {
+		return fmt.Errorf("%w: cell %d must be a JSON object", ErrInvalidNotebook, num)
+	}
+	ctRaw, ok := obj["cell_type"]
+	if !ok {
+		return fmt.Errorf("%w: cell %d is missing cell_type", ErrInvalidNotebook, num)
+	}
+	var cellType string
+	if err := json.Unmarshal(ctRaw, &cellType); err != nil || cellType == "" {
+		return fmt.Errorf("%w: cell %d cell_type must be a non-empty string", ErrInvalidNotebook, num)
+	}
+	if idRaw, ok := obj["id"]; ok {
+		var id string
+		if err := json.Unmarshal(idRaw, &id); err != nil || id == "" {
+			return fmt.Errorf("%w: cell %d id must be a non-empty string", ErrInvalidNotebook, num)
+		}
+	}
+	if metaRaw, ok := obj["metadata"]; ok {
+		if _, err := decodeJSONObject(metaRaw); err != nil {
+			return fmt.Errorf("%w: cell %d metadata must be a JSON object", ErrInvalidNotebook, num)
+		}
+	} else if cellType == "code" || cellType == "markdown" || cellType == "raw" {
+		return fmt.Errorf("%w: cell %d is missing metadata", ErrInvalidNotebook, num)
+	}
+
+	if srcRaw, ok := obj["source"]; ok {
+		if _, err := decodeMultilineString(srcRaw); err != nil {
+			return fmt.Errorf("%w: cell %d source must be a string or array of strings", ErrInvalidNotebook, num)
+		}
+	} else if cellType == "code" || cellType == "markdown" || cellType == "raw" {
+		return fmt.Errorf("%w: cell %d is missing source", ErrInvalidNotebook, num)
+	}
+
+	if attRaw, ok := obj["attachments"]; ok {
+		if _, err := decodeJSONObject(attRaw); err != nil {
+			return fmt.Errorf("%w: cell %d attachments must be a JSON object", ErrInvalidNotebook, num)
+		}
+	}
+
+	if cellType == "code" {
+		if outRaw, ok := obj["outputs"]; ok {
+			var outs []json.RawMessage
+			if err := json.Unmarshal(outRaw, &outs); err != nil || outs == nil {
+				return fmt.Errorf("%w: cell %d outputs must be an array", ErrInvalidNotebook, num)
+			}
+			for j, o := range outs {
+				oObj, err := decodeJSONObject(o)
+				if err != nil {
+					return fmt.Errorf("%w: cell %d output %d must be a JSON object", ErrInvalidNotebook, num, j+1)
+				}
+				otRaw, ok := oObj["output_type"]
+				if !ok {
+					return fmt.Errorf("%w: cell %d output %d is missing output_type", ErrInvalidNotebook, num, j+1)
+				}
+				var ot string
+				if err := json.Unmarshal(otRaw, &ot); err != nil || ot == "" {
+					return fmt.Errorf("%w: cell %d output %d output_type must be a non-empty string", ErrInvalidNotebook, num, j+1)
+				}
+			}
+		}
+		if ecRaw, ok := obj["execution_count"]; ok && string(bytes.TrimSpace(ecRaw)) != "null" {
+			n, ok := parseExactInt(ecRaw)
+			if !ok || n < 0 {
+				return fmt.Errorf("%w: cell %d execution_count must be null or a non-negative integer", ErrInvalidNotebook, num)
+			}
+		}
+	}
+	return nil
+}
+
+func detectJupyterLanguage(meta map[string]json.RawMessage) Language {
+	if liRaw, ok := meta["language_info"]; ok {
+		if li, err := decodeJSONObject(liRaw); err == nil {
+			if nameRaw, ok := li["name"]; ok {
+				var name string
+				if json.Unmarshal(nameRaw, &name) == nil {
+					if l, matched := matchLanguageName(name); matched {
+						return l
+					}
+				}
+			}
+		}
+	}
+	if ksRaw, ok := meta["kernelspec"]; ok {
+		if ks, err := decodeJSONObject(ksRaw); err == nil {
+			for _, key := range []string{"language", "name"} {
+				if vRaw, ok := ks[key]; ok {
+					var val string
+					if json.Unmarshal(vRaw, &val) == nil {
+						if l, matched := matchLanguageName(val); matched {
+							return l
+						}
+					}
+				}
+			}
+		}
+	}
+	return LanguagePython
+}
+
+func matchLanguageName(raw string) (Language, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "python", "python3", "python2", "pyspark":
+		return LanguagePython, true
+	case "sql", "sparksql":
+		return LanguageSQL, true
+	case "scala", "almond", "spylon-kernel":
+		return LanguageScala, true
+	case "r", "ir", "sparkr":
+		return LanguageR, true
+	default:
+		return "", false
+	}
+}
+
+// ParseSource parses a Databricks SOURCE text file and encodes it as Jupyter
+// nbformat 4.5 JSON bytes.
 //
 // Rules derived from Databricks' public notebook source documentation:
 //   - Line endings are normalized from CRLF/CR to LF.
@@ -338,12 +407,12 @@ func DetectSourceHeader(raw []byte) (Language, bool) {
 //   - Inside a cell, lines prefixed with `<prefix> MAGIC ` (or `<prefix> MAGIC`
 //     for blank lines) represent magic cells (e.g. `%md`, `%sql`, `%scala`, `%r`,
 //     `%python`, `%sh`, `%fs`, `%run`).
-func ParseSource(raw []byte, lang Language) (Document, error) {
+func ParseSource(raw []byte, lang Language) ([]byte, error) {
 	if !lang.Valid() {
-		return Document{}, fmt.Errorf("%w: unsupported language %q", ErrInvalidNotebook, lang)
+		return nil, fmt.Errorf("%w: unsupported language %q", ErrInvalidNotebook, lang)
 	}
 	if !utf8.Valid(raw) {
-		return Document{}, fmt.Errorf("%w: source is not valid UTF-8", ErrInvalidNotebook)
+		return nil, fmt.Errorf("%w: source is not valid UTF-8", ErrInvalidNotebook)
 	}
 
 	prefix := lang.CommentPrefix()
@@ -351,8 +420,19 @@ func ParseSource(raw []byte, lang Language) (Document, error) {
 	sepLine := prefix + separatorSuffix
 
 	text := normalizeNewlines(string(raw))
+	docMeta := map[string]any{
+		"language_info": map[string]any{
+			"name": lang.NbformatLanguageName(),
+		},
+	}
+
 	if text == "" {
-		return Document{FormatVersion: 1, Language: lang, Cells: []Cell{}}, nil
+		return marshalNBV4(nbv4Document{
+			NBFormat:      4,
+			NBFormatMinor: 5,
+			Metadata:      docMeta,
+			Cells:         []nbv4Cell{},
+		})
 	}
 
 	lines := strings.Split(text, "\n")
@@ -368,95 +448,246 @@ func ParseSource(raw []byte, lang Language) (Document, error) {
 		hasHeader = true
 	}
 
+	if hasHeader && !hasTrailingNewline {
+		docMeta["datawell"] = datawellDocMeta{NoTrailingNewline: true}
+	}
+
 	bodyLines := lines[start:]
 	if len(bodyLines) == 0 {
-		return Document{
-			FormatVersion:     1,
-			Language:          lang,
-			Cells:             []Cell{},
-			NoTrailingNewline: hasHeader && !hasTrailingNewline,
-		}, nil
+		return marshalNBV4(nbv4Document{
+			NBFormat:      4,
+			NBFormatMinor: 5,
+			Metadata:      docMeta,
+			Cells:         []nbv4Cell{},
+		})
 	}
 
 	chunks := splitSourceCells(bodyLines, lang, sepLine)
-	cells := make([]Cell, 0, len(chunks))
-	for _, chunk := range chunks {
-		cells = append(cells, parseSourceCell(chunk, prefix))
+	cells := make([]nbv4Cell, 0, len(chunks))
+	for i, chunk := range chunks {
+		cells = append(cells, parseSourceCell(chunk, prefix, i+1))
 	}
 
-	return Document{
-		FormatVersion:     1,
-		Language:          lang,
-		Cells:             cells,
-		NoTrailingNewline: hasHeader && !hasTrailingNewline,
-	}, nil
+	return marshalNBV4(nbv4Document{
+		NBFormat:      4,
+		NBFormatMinor: 5,
+		Metadata:      docMeta,
+		Cells:         cells,
+	})
 }
 
-// FormatSource serializes a Document into Databricks SOURCE text.
-// Outputs are omitted because the SOURCE format has none.
-// Cells that cannot be represented in SOURCE without losing data (raw cells,
-// attachments, or an unescaped separator line) are refused with the 1-based
-// cell number.
-func FormatSource(doc Document) ([]byte, error) {
-	if !doc.Language.Valid() {
-		return nil, fmt.Errorf("%w: unsupported language %q", ErrInvalidNotebook, doc.Language)
+func marshalNBV4(doc nbv4Document) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(doc); err != nil {
+		return nil, err
 	}
-	prefix := doc.Language.CommentPrefix()
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
+}
+
+// FormatJupyter validates and returns the stored nbformat v4 JSON bytes as-is.
+func FormatJupyter(stored []byte) ([]byte, error) {
+	if _, _, err := ParseJupyter(stored, ""); err != nil {
+		return nil, err
+	}
+	out := make([]byte, len(stored))
+	copy(out, stored)
+	return out, nil
+}
+
+// FormatSource converts stored Jupyter nbformat v4 JSON bytes into Databricks
+// SOURCE text for lang.
+//
+// Conversion rules:
+//   - Source -> Source preserves the same text (apart from line endings).
+//   - Jupyter -> Source omits outputs, which the SOURCE format does not have.
+//   - Raw cells, unrecognized cell types, non-empty attachments, or a code cell
+//     containing an unescaped separator line are refused with the 1-based cell
+//     number because exporting to SOURCE would lose data.
+func FormatSource(stored []byte, lang Language) ([]byte, error) {
+	if !lang.Valid() {
+		return nil, fmt.Errorf("%w: unsupported language %q", ErrInvalidNotebook, lang)
+	}
+	top, err := decodeJSONObject(stored)
+	if err != nil {
+		return nil, fmt.Errorf("%w: stored notebook is not a JSON object", ErrInvalidNotebook)
+	}
+	var docMeta datawellDocMeta
+	if metaRaw, ok := top["metadata"]; ok {
+		if metaObj, err := decodeJSONObject(metaRaw); err == nil {
+			if dwRaw, ok := metaObj["datawell"]; ok {
+				_ = json.Unmarshal(dwRaw, &docMeta)
+			}
+		}
+	}
+	cellsRaw, ok := top["cells"]
+	if !ok {
+		return nil, fmt.Errorf("%w: missing cells array", ErrInvalidNotebook)
+	}
+	var rawCells []json.RawMessage
+	if err := json.Unmarshal(cellsRaw, &rawCells); err != nil {
+		return nil, fmt.Errorf("%w: invalid cells array", ErrInvalidNotebook)
+	}
+
+	prefix := lang.CommentPrefix()
 	sepLine := prefix + separatorSuffix
 
 	var buf bytes.Buffer
 	buf.WriteString(prefix)
 	buf.WriteString(headerSuffix)
-	if len(doc.Cells) > 0 || !doc.NoTrailingNewline {
+	if len(rawCells) > 0 || !docMeta.NoTrailingNewline {
 		buf.WriteByte('\n')
 	}
 
-	for i, cell := range doc.Cells {
-		if cell.CellType == "raw" {
-			return nil, fmt.Errorf("%w: cell %d is a raw cell", ErrUnsupportedConversion, i+1)
+	for i, rc := range rawCells {
+		cellNum := i + 1
+		obj, err := decodeJSONObject(rc)
+		if err != nil {
+			return nil, fmt.Errorf("%w: cell %d is not a JSON object", ErrInvalidNotebook, cellNum)
 		}
-		if len(cell.Attachments) > 0 {
-			return nil, fmt.Errorf("%w: cell %d has attachments", ErrUnsupportedConversion, i+1)
+		var cellType string
+		if ctRaw, ok := obj["cell_type"]; ok {
+			_ = json.Unmarshal(ctRaw, &cellType)
 		}
+		switch cellType {
+		case "raw":
+			return nil, fmt.Errorf("%w: cell %d is a raw cell and cannot be exported to SOURCE", ErrUnsupportedConversion, cellNum)
+		case "code", "markdown":
+		default:
+			return nil, fmt.Errorf("%w: cell %d has unsupported cell_type %q and cannot be exported to SOURCE", ErrUnsupportedConversion, cellNum, cellType)
+		}
+		if attRaw, ok := obj["attachments"]; ok {
+			if attObj, err := decodeJSONObject(attRaw); err == nil && len(attObj) > 0 {
+				return nil, fmt.Errorf("%w: cell %d has attachments and cannot be exported to SOURCE", ErrUnsupportedConversion, cellNum)
+			}
+		}
+
+		src := ""
+		if srcRaw, ok := obj["source"]; ok {
+			src, err = decodeMultilineString(srcRaw)
+			if err != nil {
+				return nil, fmt.Errorf("%w: cell %d source is invalid", ErrInvalidNotebook, cellNum)
+			}
+		}
+		src = normalizeNewlines(src)
+
+		var dwCell datawellCellMeta
+		if metaRaw, ok := obj["metadata"]; ok {
+			if metaObj, err := decodeJSONObject(metaRaw); err == nil {
+				if dwRaw, ok := metaObj["datawell"]; ok {
+					_ = json.Unmarshal(dwRaw, &dwCell)
+				}
+			}
+		}
+
 		if i > 0 {
 			buf.WriteByte('\n')
 			buf.WriteString(sepLine)
 			buf.WriteByte('\n')
 		}
-		src := normalizeNewlines(cell.Source)
-		if isMagicCell(cell) {
-			writeMagicCell(&buf, prefix, src, cell.LeadingBlanks, cell.TrailingBlanks)
-		} else {
-			if containsUnescapedSeparator(src, doc.Language, sepLine) {
-				return nil, fmt.Errorf("%w: cell %d contains a line that looks like a cell separator", ErrUnsupportedConversion, i+1)
-			}
-			buf.WriteString(src)
+
+		if cellType == "markdown" {
+			mdText := formatMarkdownCellText(src, dwCell)
+			writeMagicCell(&buf, prefix, mdText, dwCell.LeadingBlanks, dwCell.TrailingBlanks)
+			continue
 		}
+		if dwCell.Magic {
+			writeMagicCell(&buf, prefix, src, dwCell.LeadingBlanks, dwCell.TrailingBlanks)
+			continue
+		}
+		if containsUnescapedSeparator(src, lang, sepLine) {
+			return nil, fmt.Errorf("%w: cell %d contains a line that looks like a cell separator and cannot be exported to SOURCE", ErrUnsupportedConversion, cellNum)
+		}
+		buf.WriteString(src)
 	}
-	if len(doc.Cells) > 0 && !doc.NoTrailingNewline {
+
+	if len(rawCells) > 0 && !docMeta.NoTrailingNewline {
 		buf.WriteByte('\n')
 	}
 	return buf.Bytes(), nil
 }
 
-// ParseDocument decodes DataWell's stored JSON notebook bytes.
-func ParseDocument(raw []byte) (Document, error) {
-	var doc Document
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return Document{}, err
+func formatMarkdownCellText(src string, dw datawellCellMeta) string {
+	header := dw.MagicHeader
+	if header == "" {
+		header = "%md"
 	}
-	if !doc.Language.Valid() {
-		return Document{}, fmt.Errorf("%w: unsupported language %q", ErrInvalidNotebook, doc.Language)
+	if dw.InlineHeader {
+		return header + src
 	}
-	return doc, nil
+	if dw.EmptyBody || (dw.MagicHeader == "" && src == "") {
+		return header
+	}
+	return header + "\n" + src
 }
 
-// EncodeDocument encodes a Document into DataWell's stored JSON bytes.
-func EncodeDocument(doc Document) ([]byte, error) {
-	if !doc.Language.Valid() {
-		return nil, fmt.Errorf("%w: unsupported language %q", ErrInvalidNotebook, doc.Language)
+func decodeJSONObject(raw []byte) (map[string]json.RawMessage, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, errors.New("not a JSON object")
 	}
-	return json.Marshal(doc)
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &obj); err != nil || obj == nil {
+		return nil, errors.New("not a JSON object")
+	}
+	return obj, nil
+}
+
+func parseExactInt(raw json.RawMessage) (int, bool) {
+	s := strings.TrimSpace(string(raw))
+	if s == "" {
+		return 0, false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if i == 0 && c == '-' {
+			continue
+		}
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+	}
+	v, err := strconv.Atoi(s)
+	if err != nil {
+		return 0, false
+	}
+	return v, true
+}
+
+func decodeMultilineString(raw json.RawMessage) (string, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return "", errors.New("empty value")
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return "", err
+		}
+		return s, nil
+	}
+	if trimmed[0] == '[' {
+		var parts []string
+		if err := json.Unmarshal(trimmed, &parts); err != nil {
+			return "", err
+		}
+		return strings.Join(parts, ""), nil
+	}
+	return "", errors.New("expected string or string array")
+}
+
+// splitNbformatLines splits a string into nbformat's canonical line array where
+// each line keeps its trailing '\n' except the final line when it has none.
+func splitNbformatLines(s string) []string {
+	if s == "" {
+		return []string{}
+	}
+	raw := strings.SplitAfter(s, "\n")
+	if len(raw) > 0 && raw[len(raw)-1] == "" {
+		raw = raw[:len(raw)-1]
+	}
+	return raw
 }
 
 func normalizeNewlines(s string) string {
@@ -562,9 +793,16 @@ func advanceMultilineStringState(line, delim string, lang Language) string {
 	return delim
 }
 
-func parseSourceCell(lines []string, prefix string) Cell {
+func parseSourceCell(lines []string, prefix string, num int) nbv4Cell {
+	cellID := fmt.Sprintf("cell-%d", num)
 	if len(lines) == 0 {
-		return Cell{CellType: "code", Source: ""}
+		return nbv4Cell{
+			ID:          cellID,
+			CellType:    "code",
+			Metadata:    map[string]any{},
+			Source:      []string{},
+			includeCode: true,
+		}
 	}
 	magicLead := prefix + magicSuffix
 	magicSpace := magicLead + " "
@@ -590,9 +828,12 @@ func parseSourceCell(lines []string, prefix string) Cell {
 		}
 	}
 	if !allMagic {
-		return Cell{
-			CellType: "code",
-			Source:   strings.Join(lines, "\n"),
+		return nbv4Cell{
+			ID:          cellID,
+			CellType:    "code",
+			Metadata:    map[string]any{},
+			Source:      splitNbformatLines(strings.Join(lines, "\n")),
+			includeCode: true,
 		}
 	}
 
@@ -605,23 +846,47 @@ func parseSourceCell(lines []string, prefix string) Cell {
 			stripped[i] = ""
 		}
 	}
-	src := strings.Join(stripped, "\n")
-	cellType := "code"
-	first := strings.TrimSpace(stripped[0])
-	if first == "%md" || strings.HasPrefix(first, "%md ") || first == "%md-sandbox" {
-		cellType = "markdown"
-	}
-	return Cell{
-		CellType:       cellType,
+
+	dw := datawellCellMeta{
 		Magic:          true,
 		LeadingBlanks:  start,
 		TrailingBlanks: len(lines) - end,
-		Source:         src,
 	}
-}
 
-func isMagicCell(cell Cell) bool {
-	return cell.Magic || cell.CellType == "markdown"
+	first := stripped[0]
+	firstTrimmed := strings.TrimSpace(first)
+	if firstTrimmed == "%md" || firstTrimmed == "%md-sandbox" || strings.HasPrefix(firstTrimmed, "%md ") {
+		mdSrc := ""
+		if firstTrimmed == "%md" || firstTrimmed == "%md-sandbox" {
+			dw.MagicHeader = first
+			if len(stripped) == 1 {
+				dw.EmptyBody = true
+			} else {
+				mdSrc = strings.Join(stripped[1:], "\n")
+			}
+		} else {
+			// Inline markdown on the %md line itself, e.g. "%md # Title".
+			idx := strings.Index(first, "%md ")
+			dw.MagicHeader = first[:idx+4]
+			dw.InlineHeader = true
+			rest := append([]string{first[idx+4:]}, stripped[1:]...)
+			mdSrc = strings.Join(rest, "\n")
+		}
+		return nbv4Cell{
+			ID:       cellID,
+			CellType: "markdown",
+			Metadata: map[string]any{"datawell": dw},
+			Source:   splitNbformatLines(mdSrc),
+		}
+	}
+
+	return nbv4Cell{
+		ID:          cellID,
+		CellType:    "code",
+		Metadata:    map[string]any{"datawell": dw},
+		Source:      splitNbformatLines(strings.Join(stripped, "\n")),
+		includeCode: true,
+	}
 }
 
 func writeMagicCell(buf *bytes.Buffer, prefix, src string, leadingBlanks, trailingBlanks int) {

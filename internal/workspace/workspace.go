@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -40,10 +39,6 @@ const (
 	maxContentBytes  = 10 << 20 // 10 MiB after base64 decoding
 	maxImportBody    = 15 << 20 // 15 MiB request body limit for import / save
 	retentionKeepMax = 100
-
-	// workspaceMoveLockKey serializes workspace moves one at a time across the
-	// whole workspace so cycle checks and reparenting cannot race.
-	workspaceMoveLockKey int64 = 0x64775f77735f6d76
 )
 
 // Service answers compatible (/api/2.0/workspace/*) and native (/datawell/1/workspace/*)
@@ -237,6 +232,9 @@ func (s *Service) ensureHomeFolder(ctx context.Context, u auth.User) error {
 		return nil
 	}
 	return pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+		if err := access.LockWorkspace(ctx, tx, false); err != nil {
+			return err
+		}
 		var id int64
 		err := tx.QueryRow(ctx, `
 			INSERT INTO workspace_objects (kind, parent_id, name, creator_id)
@@ -378,65 +376,12 @@ func checkNotReservedRootName(roots systemRoots, parentID int64, name string) er
 	return nil
 }
 
-func lockObjects(ctx context.Context, tx pgx.Tx, keys [][2]string) error {
-	if len(keys) == 0 {
-		return nil
-	}
-	// Expand every target key to its full object_and_parents ancestor chain so
-	// mutations serialize against both ancestor permission revocations and
-	// concurrent multi-folder moves. Loop if a concurrent move reparented an
-	// ancestor before we acquired all locks.
-	locked := map[[2]string]bool{}
-	for range 4 {
-		all := make([][2]string, 0, len(keys)*3)
-		all = append(all, keys...)
-		for _, k := range keys {
-			rows, err := tx.Query(ctx, "SELECT kind, id FROM object_and_parents($1, $2)", k[0], k[1])
-			if err != nil {
-				return err
-			}
-			for rows.Next() {
-				var ak, aid string
-				if err := rows.Scan(&ak, &aid); err != nil {
-					rows.Close()
-					return err
-				}
-				all = append(all, [2]string{ak, aid})
-			}
-			if err := rows.Err(); err != nil {
-				rows.Close()
-				return err
-			}
-			rows.Close()
-		}
-		slices.SortFunc(all, func(a, b [2]string) int {
-			if a[0] != b[0] {
-				return strings.Compare(a[0], b[0])
-			}
-			return strings.Compare(a[1], b[1])
-		})
-		all = slices.Compact(all)
-
-		needMore := false
-		for _, k := range all {
-			if !locked[k] {
-				needMore = true
-				break
-			}
-		}
-		if !needMore {
-			return nil
-		}
-		// Acquire locks in deterministic sorted order across all keys.
-		for _, k := range all {
-			if _, err := tx.Exec(ctx, "SELECT FROM objects WHERE kind = $1 AND id = $2 FOR UPDATE", k[0], k[1]); err != nil {
-				return err
-			}
-			locked[k] = true
-		}
-		keys = all
-	}
-	return nil
+// lockObjectRow takes FOR UPDATE on a single row in objects after the
+// transaction already holds the workspace advisory lock, serializing concurrent
+// edits to the same object.
+func lockObjectRow(ctx context.Context, tx pgx.Tx, kind, id string) error {
+	_, err := tx.Exec(ctx, "SELECT FROM objects WHERE kind = $1 AND id = $2 FOR UPDATE", kind, id)
+	return err
 }
 
 // ensureContentBlobLockedTx inserts a content blob if absent and acquires a
@@ -489,6 +434,9 @@ func (s *Service) mkdirs(w http.ResponseWriter, r *http.Request, u auth.User) er
 		if err := audit.Record(ctx, tx, u.ID, "api"); err != nil {
 			return err
 		}
+		if err := access.LockWorkspace(ctx, tx, false); err != nil {
+			return err
+		}
 		roots, err := loadRoots(ctx, tx)
 		if err != nil {
 			return err
@@ -503,27 +451,21 @@ func (s *Service) mkdirs(w http.ResponseWriter, r *http.Request, u auth.User) er
 			err := tx.QueryRow(ctx, "SELECT object_id, kind FROM workspace_objects WHERE parent_id = $1 AND name = $2", parentID, seg).Scan(&childID, &childKind)
 			if err == nil {
 				if childKind != kindDirectory {
-					childIDStr := strconv.FormatInt(childID, 10)
-					if err := lockObjects(ctx, tx, [][2]string{{childKind, childIDStr}}); err != nil {
-						return err
+					// Hidden folders on the way: if the parent folder is hidden,
+					// return 404 before saying anything about what exists below it.
+					if !roots.isVirtualRoot(parentID) {
+						if err := access.Check(ctx, tx, u.ID, kindDirectory, strconv.FormatInt(parentID, 10), canRead); err != nil {
+							return notFound()
+						}
 					}
-					if err := access.Check(ctx, tx, u.ID, childKind, childIDStr, canRead); err != nil {
+					if err := access.Check(ctx, tx, u.ID, childKind, strconv.FormatInt(childID, 10), canRead); err != nil {
 						return err
 					}
 					return alreadyExists("An object that is not a folder already exists at this path.")
 				}
-				// For an existing directory segment:
-				// - If it is the final segment and readable by the caller, mkdirs is a no-op.
-				// - If it is hidden from the caller, answer identically to a missing segment
-				//   (403 for direct children of /Users where creation is forbidden, 404
-				//   when traversing through a hidden folder).
 				if i == len(segments)-1 {
 					if !roots.isVirtualRoot(childID) {
-						childIDStr := strconv.FormatInt(childID, 10)
-						if err := lockObjects(ctx, tx, [][2]string{{kindDirectory, childIDStr}}); err != nil {
-							return err
-						}
-						if err := access.Check(ctx, tx, u.ID, kindDirectory, childIDStr, canRead); err != nil {
+						if err := access.Check(ctx, tx, u.ID, kindDirectory, strconv.FormatInt(childID, 10), canRead); err != nil {
 							if parentID == roots.usersID {
 								return forbidden("New items cannot be created directly inside /Users.")
 							}
@@ -544,39 +486,29 @@ func (s *Service) mkdirs(w http.ResponseWriter, r *http.Request, u auth.User) er
 			if parentID == roots.usersID && i < len(segments)-1 {
 				return notFound()
 			}
-			if !roots.isVirtualRoot(parentID) {
-				parentIDStr := strconv.FormatInt(parentID, 10)
-				if err := lockObjects(ctx, tx, [][2]string{{kindDirectory, parentIDStr}}); err != nil {
-					return err
-				}
-			}
 			if err := checkCanCreateInFolder(ctx, tx, roots, u, parentID); err != nil {
-				return err
-			}
-			// Re-check existence after taking lock.
-			err = tx.QueryRow(ctx, "SELECT object_id, kind FROM workspace_objects WHERE parent_id = $1 AND name = $2", parentID, seg).Scan(&childID, &childKind)
-			if err == nil {
-				if childKind != kindDirectory {
-					childIDStr := strconv.FormatInt(childID, 10)
-					if err := lockObjects(ctx, tx, [][2]string{{childKind, childIDStr}}); err != nil {
-						return err
-					}
-					if err := access.Check(ctx, tx, u.ID, childKind, childIDStr, canRead); err != nil {
-						return err
-					}
-					return alreadyExists("An object that is not a folder already exists at this path.")
-				}
-				parentID = childID
-				continue
-			}
-			if !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
 			var newID int64
 			if err := tx.QueryRow(ctx, `
 				INSERT INTO workspace_objects (kind, parent_id, name, creator_id)
 				VALUES ('directories', $1, $2, $3)
+				ON CONFLICT (parent_id, name) DO NOTHING
 				RETURNING object_id`, parentID, seg, u.ID).Scan(&newID); err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					// Created concurrently by another shared-lock caller; re-read.
+					if err := tx.QueryRow(ctx, "SELECT object_id, kind FROM workspace_objects WHERE parent_id = $1 AND name = $2", parentID, seg).Scan(&childID, &childKind); err != nil {
+						return err
+					}
+					if childKind != kindDirectory {
+						if err := access.Check(ctx, tx, u.ID, childKind, strconv.FormatInt(childID, 10), canRead); err != nil {
+							return err
+						}
+						return alreadyExists("An object that is not a folder already exists at this path.")
+					}
+					parentID = childID
+					continue
+				}
 				return mapUniqueConflict(err)
 			}
 			newIDStr := strconv.FormatInt(newID, 10)
@@ -745,11 +677,9 @@ func readLargeJSON[T any](w http.ResponseWriter, r *http.Request, limit int64) (
 func refuseUnsupportedFormat(format string) error {
 	switch format {
 	case "RAW", "DBC", "HTML", "R_MARKDOWN":
-		return bad(fmt.Sprintf("Format %s is not supported. Use SOURCE or AUTO.", format))
-	case "JUPYTER":
-		return bad("Format JUPYTER is not supported yet while its specification awaits clean-room approval. Use SOURCE or AUTO.")
+		return bad(fmt.Sprintf("Format %s is not supported. Use SOURCE, JUPYTER, or AUTO.", format))
 	default:
-		return bad(fmt.Sprintf("Unknown format %q. Use SOURCE or AUTO.", format))
+		return bad(fmt.Sprintf("Unknown format %q. Use SOURCE, JUPYTER, or AUTO.", format))
 	}
 }
 
@@ -766,22 +696,36 @@ func decodeImportContent(format compatible.WorkspaceImportFormat, lang compatibl
 		if !nbLang.Valid() {
 			return "", nil, bad("A valid language (PYTHON, SQL, SCALA, or R) is required for SOURCE format.")
 		}
-		doc, err := notebook.ParseSource(raw, nbLang)
+		enc, err := notebook.ParseSource(raw, nbLang)
 		if err != nil {
 			return "", nil, bad(err.Error())
 		}
-		enc, err := notebook.EncodeDocument(doc)
-		if err != nil {
-			return "", nil, err
-		}
 		return string(nbLang), enc, nil
+	case compatible.WorkspaceImportFormatJUPYTER:
+		nbLang := notebook.Language(lang)
+		if nbLang != "" && !nbLang.Valid() {
+			return "", nil, bad("Language must be PYTHON, SQL, SCALA, or R.")
+		}
+		stored, resolvedLang, err := notebook.ParseJupyter(raw, nbLang)
+		if err != nil {
+			return "", nil, bad(err.Error())
+		}
+		return string(resolvedLang), stored, nil
 	case compatible.WorkspaceImportFormatAUTO:
 		if notebook.IsNbformat4JSON(raw) {
-			return "", nil, refuseUnsupportedFormat("JUPYTER")
+			nbLang := notebook.Language(lang)
+			if nbLang != "" && !nbLang.Valid() {
+				return "", nil, bad("Language must be PYTHON, SQL, SCALA, or R.")
+			}
+			stored, resolvedLang, err := notebook.ParseJupyter(raw, nbLang)
+			if err != nil {
+				return "", nil, bad(err.Error())
+			}
+			return string(resolvedLang), stored, nil
 		}
 		detectedLang, isNb := notebook.DetectSourceHeader(raw)
 		if !isNb {
-			return "", nil, bad("AUTO import requires a Databricks SOURCE header (ordinary files are not supported). Specify SOURCE with a language if the file has no header.")
+			return "", nil, bad("AUTO import requires a Jupyter nbformat 4 notebook or a Databricks SOURCE header (ordinary files are not supported).")
 		}
 		nbLang := detectedLang
 		if lang != "" {
@@ -794,13 +738,9 @@ func decodeImportContent(format compatible.WorkspaceImportFormat, lang compatibl
 			}
 			nbLang = explicit
 		}
-		doc, err := notebook.ParseSource(raw, nbLang)
+		enc, err := notebook.ParseSource(raw, nbLang)
 		if err != nil {
 			return "", nil, bad(err.Error())
-		}
-		enc, err := notebook.EncodeDocument(doc)
-		if err != nil {
-			return "", nil, err
 		}
 		return string(nbLang), enc, nil
 	default:
@@ -852,6 +792,9 @@ func (s *Service) importObject(w http.ResponseWriter, r *http.Request, u auth.Us
 		if err := audit.Record(ctx, tx, u.ID, "api"); err != nil {
 			return err
 		}
+		if err := access.LockWorkspace(ctx, tx, false); err != nil {
+			return err
+		}
 		roots, err := loadRoots(ctx, tx)
 		if err != nil {
 			return err
@@ -875,18 +818,6 @@ func (s *Service) importObject(w http.ResponseWriter, r *http.Request, u auth.Us
 		// be enumerated.
 		if parent.ID == roots.usersID {
 			return forbidden("New items cannot be created directly inside /Users.")
-		}
-		if !roots.isVirtualRoot(parent.ID) {
-			parentIDStr := strconv.FormatInt(parent.ID, 10)
-			if err := lockObjects(ctx, tx, [][2]string{{kindDirectory, parentIDStr}}); err != nil {
-				return err
-			}
-		}
-		// Re-verify parent still exists after acquiring the lock.
-		if _, parentStillExists, err := getObjectByID(ctx, tx, parent.ID); err != nil {
-			return err
-		} else if !parentStillExists {
-			return notFound()
 		}
 
 		var existingID int64
@@ -931,10 +862,11 @@ func (s *Service) importObject(w http.ResponseWriter, r *http.Request, u auth.Us
 			return err
 		}
 
-		// Target exists: lock its objects row (and ancestors) before checking permissions!
+		// Target exists: lock its objects row to serialize concurrent overwrites,
+		// then re-read and check permissions.
 		existingIDStr := strconv.FormatInt(existingID, 10)
 		if !roots.isVirtualRoot(existingID) {
-			if err := lockObjects(ctx, tx, [][2]string{{existingKind, existingIDStr}}); err != nil {
+			if err := lockObjectRow(ctx, tx, existingKind, existingIDStr); err != nil {
 				return err
 			}
 		}
@@ -1051,7 +983,7 @@ func (s *Service) exportObject(w http.ResponseWriter, r *http.Request, u auth.Us
 		format = compatible.WorkspaceExportFormatSOURCE
 	}
 	switch format {
-	case compatible.WorkspaceExportFormatSOURCE, compatible.WorkspaceExportFormatAUTO:
+	case compatible.WorkspaceExportFormatSOURCE, compatible.WorkspaceExportFormatJUPYTER, compatible.WorkspaceExportFormatAUTO:
 	default:
 		return refuseUnsupportedFormat(string(format))
 	}
@@ -1103,25 +1035,25 @@ func (s *Service) exportObject(w http.ResponseWriter, r *http.Request, u auth.Us
 
 func formatExportContent(lang string, format compatible.WorkspaceExportFormat, stored []byte) ([]byte, string, error) {
 	switch format {
+	case compatible.WorkspaceExportFormatJUPYTER:
+		out, err := notebook.FormatJupyter(stored)
+		if err != nil {
+			return nil, "", err
+		}
+		return out, "ipynb", nil
 	case compatible.WorkspaceExportFormatSOURCE, compatible.WorkspaceExportFormatAUTO:
+		nbLang := notebook.Language(lang)
+		src, err := notebook.FormatSource(stored, nbLang)
+		if err != nil {
+			if errors.Is(err, notebook.ErrUnsupportedConversion) {
+				return nil, "", bad(err.Error())
+			}
+			return nil, "", err
+		}
+		return src, nbLang.FileExtension(), nil
 	default:
 		return nil, "", refuseUnsupportedFormat(string(format))
 	}
-	doc, err := notebook.ParseDocument(stored)
-	if err != nil {
-		return nil, "", err
-	}
-	if lang != "" {
-		doc.Language = notebook.Language(lang)
-	}
-	src, err := notebook.FormatSource(doc)
-	if err != nil {
-		if errors.Is(err, notebook.ErrUnsupportedConversion) {
-			return nil, "", bad(err.Error())
-		}
-		return nil, "", err
-	}
-	return src, doc.Language.FileExtension(), nil
 }
 
 // ---------------------------------------------------------------------------
@@ -1147,6 +1079,10 @@ func (s *Service) deleteObject(w http.ResponseWriter, r *http.Request, u auth.Us
 		if err := audit.Record(ctx, tx, u.ID, "api"); err != nil {
 			return err
 		}
+		// Deleting takes the workspace lock exclusively before reading and checking rights.
+		if err := access.LockWorkspace(ctx, tx, true); err != nil {
+			return err
+		}
 		roots, err := loadRoots(ctx, tx)
 		if err != nil {
 			return err
@@ -1162,22 +1098,12 @@ func (s *Service) deleteObject(w http.ResponseWriter, r *http.Request, u auth.Us
 			return bad("System folders cannot be deleted.")
 		}
 		objIDStr := strconv.FormatInt(obj.ID, 10)
-		// Lock target (and its ancestor chain) in objects BEFORE checking CAN_MANAGE.
-		if err := lockObjects(ctx, tx, [][2]string{{obj.Kind, objIDStr}}); err != nil {
-			return err
-		}
-		// Re-verify target still exists after acquiring the lock.
-		if _, stillThere, err := getObjectByID(ctx, tx, obj.ID); err != nil {
-			return err
-		} else if !stillThere {
-			return notFound()
-		}
 		if err := access.Check(ctx, tx, u.ID, obj.Kind, objIDStr, canManage); err != nil {
 			return err
 		}
 
-		// Collect entire subtree (target + descendants) with depth so we can lock
-		// and delete from objects children-first.
+		// Collect entire subtree (target + descendants) with depth so we can
+		// delete from objects children-first.
 		type node struct {
 			id    int64
 			kind  string
@@ -1212,15 +1138,9 @@ func (s *Service) deleteObject(w http.ResponseWriter, r *http.Request, u auth.Us
 			return dirNotEmpty()
 		}
 
-		// Lock all descendant rows in objects in deterministic order.
-		lockKeys := make([][2]string, len(nodes))
 		objIDs := make([]int64, len(nodes))
 		for i, n := range nodes {
-			lockKeys[i] = [2]string{n.kind, strconv.FormatInt(n.id, 10)}
 			objIDs[i] = n.id
-		}
-		if err := lockObjects(ctx, tx, lockKeys); err != nil {
-			return err
 		}
 
 		// Capture candidate content hashes before cascade deletion removes versions.

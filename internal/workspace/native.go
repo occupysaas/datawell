@@ -95,9 +95,9 @@ func (s *Service) listShared(w http.ResponseWriter, r *http.Request, u auth.User
 
 // ---------------------------------------------------------------------------
 // POST /datawell/1/workspace/objects/{objectId}/move
-// Move and/or rename an object. Runs one move at a time using a whole-workspace
-// advisory lock, then checks CAN_MANAGE on source, CAN_EDIT on destination
-// folder, and cycle freedom. Updates workspace_objects and objects together.
+// Move and/or rename an object. Takes the workspace lock exclusively, then
+// checks CAN_MANAGE on source, CAN_EDIT on destination folder, and cycle
+// freedom. Updates workspace_objects and objects together.
 // ---------------------------------------------------------------------------
 
 func (s *Service) moveObject(w http.ResponseWriter, r *http.Request, u auth.User) error {
@@ -126,9 +126,8 @@ func (s *Service) moveObject(w http.ResponseWriter, r *http.Request, u auth.User
 		if err := audit.Record(ctx, tx, u.ID, "api"); err != nil {
 			return err
 		}
-		// One move at a time across the whole workspace; check rights and loops
-		// after acquiring this lock.
-		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", workspaceMoveLockKey); err != nil {
+		// Moving takes the workspace lock exclusively before checking rights and loops.
+		if err := access.LockWorkspace(ctx, tx, true); err != nil {
 			return err
 		}
 		roots, err := loadRoots(ctx, tx)
@@ -146,6 +145,11 @@ func (s *Service) moveObject(w http.ResponseWriter, r *http.Request, u auth.User
 			return bad("System folders cannot be moved or renamed.")
 		}
 
+		srcIDStr := strconv.FormatInt(src.ID, 10)
+		if err := access.Check(ctx, tx, u.ID, src.Kind, srcIDStr, canManage); err != nil {
+			return err
+		}
+
 		destParentSegs := destSegs[:len(destSegs)-1]
 		destName := destSegs[len(destSegs)-1]
 		if len(destParentSegs) == 0 {
@@ -154,37 +158,6 @@ func (s *Service) moveObject(w http.ResponseWriter, r *http.Request, u auth.User
 			}
 		}
 		destParent, destOK, err := resolvePath(ctx, tx, roots, destParentSegs)
-		if err != nil {
-			return err
-		}
-
-		// Lock involved object rows (and ancestors) in deterministic order so
-		// moves also serialize with concurrent saves and permission changes.
-		srcIDStr := strconv.FormatInt(src.ID, 10)
-		lockKeys := [][2]string{{src.Kind, srcIDStr}}
-		if !roots.isVirtualRoot(*src.ParentID) {
-			lockKeys = append(lockKeys, [2]string{kindDirectory, strconv.FormatInt(*src.ParentID, 10)})
-		}
-		if destOK && destParent.Kind == kindDirectory && !roots.isVirtualRoot(destParent.ID) {
-			lockKeys = append(lockKeys, [2]string{kindDirectory, strconv.FormatInt(destParent.ID, 10)})
-		}
-		if err := lockObjects(ctx, tx, lockKeys); err != nil {
-			return err
-		}
-
-		// Re-verify source and check rights after holding all locks.
-		src, ok, err = getObjectByID(ctx, tx, objID)
-		if err != nil {
-			return err
-		}
-		if !ok || roots.isSystem(src.ID) || src.ParentID == nil {
-			return notFound()
-		}
-		if err := access.Check(ctx, tx, u.ID, src.Kind, srcIDStr, canManage); err != nil {
-			return err
-		}
-
-		destParent, destOK, err = resolvePath(ctx, tx, roots, destParentSegs)
 		if err != nil {
 			return err
 		}
@@ -262,7 +235,8 @@ func (s *Service) moveObject(w http.ResponseWriter, r *http.Request, u auth.User
 // ---------------------------------------------------------------------------
 // PUT /datawell/1/workspace/objects/{objectId}/content
 // Optimistic-concurrency save: requires baseVersion == current_version (409 on
-// conflict), CAN_EDIT checked inside the transaction after locking objects.
+// conflict), CAN_EDIT checked inside the transaction after taking the shared
+// workspace lock and locking the notebook row in objects.
 // ---------------------------------------------------------------------------
 
 func (s *Service) saveContent(w http.ResponseWriter, r *http.Request, u auth.User) error {
@@ -288,6 +262,9 @@ func (s *Service) saveContent(w http.ResponseWriter, r *http.Request, u auth.Use
 		if err := audit.Record(ctx, tx, u.ID, "api"); err != nil {
 			return err
 		}
+		if err := access.LockWorkspace(ctx, tx, false); err != nil {
+			return err
+		}
 		roots, err := loadRoots(ctx, tx)
 		if err != nil {
 			return err
@@ -303,8 +280,8 @@ func (s *Service) saveContent(w http.ResponseWriter, r *http.Request, u auth.Use
 			return bad("Folders do not have content.")
 		}
 		objIDStr := strconv.FormatInt(obj.ID, 10)
-		// Lock objects row (and ancestors) BEFORE checking permissions and baseVersion.
-		if err := lockObjects(ctx, tx, [][2]string{{obj.Kind, objIDStr}}); err != nil {
+		// Serialize concurrent saves on the same object.
+		if err := lockObjectRow(ctx, tx, obj.Kind, objIDStr); err != nil {
 			return err
 		}
 		if err := access.Check(ctx, tx, u.ID, obj.Kind, objIDStr, canEdit); err != nil {
@@ -313,7 +290,7 @@ func (s *Service) saveContent(w http.ResponseWriter, r *http.Request, u auth.Use
 		if obj.Kind == kindDirectory {
 			return bad("Folders do not have content.")
 		}
-		// Re-read current version & language after acquiring the lock!
+		// Re-read current version & language after acquiring the row lock.
 		obj, ok, err = getObjectByID(ctx, tx, objID)
 		if err != nil {
 			return err
@@ -332,6 +309,9 @@ func (s *Service) saveContent(w http.ResponseWriter, r *http.Request, u auth.Use
 		lang := compatible.WorkspaceLanguage(obj.Language)
 		if in.Language != nil && *in.Language != "" {
 			lang = compatible.WorkspaceLanguage(*in.Language)
+		} else if format == compatible.WorkspaceImportFormatJUPYTER {
+			// Allow Jupyter metadata to supply language if caller didn't override it.
+			lang = ""
 		}
 		outLang, storedBytes, err := decodeImportContent(format, lang, raw)
 		if err != nil {
@@ -496,7 +476,7 @@ func (s *Service) getVersion(w http.ResponseWriter, r *http.Request, u auth.User
 	if qf := r.URL.Query().Get("format"); qf != "" {
 		format = compatible.WorkspaceExportFormat(qf)
 		switch format {
-		case compatible.WorkspaceExportFormatSOURCE, compatible.WorkspaceExportFormatAUTO:
+		case compatible.WorkspaceExportFormatSOURCE, compatible.WorkspaceExportFormatJUPYTER, compatible.WorkspaceExportFormatAUTO:
 		default:
 			return refuseUnsupportedFormat(string(format))
 		}
@@ -548,6 +528,9 @@ func (s *Service) restoreVersion(w http.ResponseWriter, r *http.Request, u auth.
 		if err := audit.Record(ctx, tx, u.ID, "api"); err != nil {
 			return err
 		}
+		if err := access.LockWorkspace(ctx, tx, false); err != nil {
+			return err
+		}
 		roots, err := loadRoots(ctx, tx)
 		if err != nil {
 			return err
@@ -563,7 +546,7 @@ func (s *Service) restoreVersion(w http.ResponseWriter, r *http.Request, u auth.
 			return bad("Folders do not have versions.")
 		}
 		objIDStr := strconv.FormatInt(obj.ID, 10)
-		if err := lockObjects(ctx, tx, [][2]string{{obj.Kind, objIDStr}}); err != nil {
+		if err := lockObjectRow(ctx, tx, obj.Kind, objIDStr); err != nil {
 			return err
 		}
 		if err := access.Check(ctx, tx, u.ID, obj.Kind, objIDStr, canEdit); err != nil {

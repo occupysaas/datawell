@@ -26,7 +26,26 @@ type Level = compatible.IamPermissionLevel
 const (
 	manage = compatible.IamPermissionLevelCANMANAGE
 	owner  = compatible.IamPermissionLevelISOWNER
+
+	// workspaceLockKey is the single PostgreSQL advisory transaction lock shared
+	// between internal/access and internal/workspace for folders and notebooks.
+	// Moving, deleting, and changing permissions take it exclusively; creating
+	// and saving share it.
+	workspaceLockKey int64 = 0x64775f77735f6c6b
 )
+
+// LockWorkspace acquires DataWell's single workspace advisory lock for the
+// duration of tx. Exclusive locks serialize moves, deletes, and permission
+// changes against all workspace mutations; shared locks allow concurrent
+// creates and saves while blocking behind exclusive operations.
+func LockWorkspace(ctx context.Context, tx pgx.Tx, exclusive bool) error {
+	if exclusive {
+		_, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", workspaceLockKey)
+		return err
+	}
+	_, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock_shared($1)", workspaceLockKey)
+	return err
+}
 
 // Service answers the operations for permissions.
 type Service struct {
@@ -177,6 +196,13 @@ func (s *Service) change(w http.ResponseWriter, r *http.Request, u auth.User, li
 	err := pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
 		if err := audit.Record(ctx, tx, u.ID, "api"); err != nil {
 			return err
+		}
+		// Workspace permissions inherit from every folder above; take the
+		// workspace lock exclusively before locking the row and checking rights.
+		if kind == "directories" || kind == "notebooks" {
+			if err := LockWorkspace(ctx, tx, true); err != nil {
+				return err
+			}
 		}
 		// One change to an object at a time. Check again what the person may do after waiting.
 		if _, err := tx.Exec(ctx, "SELECT FROM objects WHERE kind = $1 AND id = $2 FOR UPDATE", kind, id); err != nil {

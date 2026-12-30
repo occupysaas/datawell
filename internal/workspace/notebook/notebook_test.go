@@ -86,6 +86,25 @@ func TestParseAndFormatSourceRoundTrip(t *testing.T) {
 			}, "\n"),
 		},
 		{
+			name: "inline %md and empty %md cells round-trip identically",
+			lang: LanguagePython,
+			input: strings.Join([]string{
+				"# Databricks notebook source",
+				"# MAGIC %md # Inline Heading",
+				"# COMMAND ----------",
+				"# MAGIC %md",
+				"",
+			}, "\n"),
+			wantCells: 2,
+			wantOut: strings.Join([]string{
+				"# Databricks notebook source",
+				"# MAGIC %md # Inline Heading",
+				"# COMMAND ----------",
+				"# MAGIC %md",
+				"",
+			}, "\n"),
+		},
+		{
 			name: "separator inside python triple-quoted string stays one cell",
 			lang: LanguagePython,
 			input: strings.Join([]string{
@@ -172,87 +191,147 @@ func TestParseAndFormatSourceRoundTrip(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			doc, err := ParseSource([]byte(tc.input), tc.lang)
+			stored, err := ParseSource([]byte(tc.input), tc.lang)
 			if err != nil {
 				t.Fatalf("ParseSource: %v", err)
 			}
-			if len(doc.Cells) != tc.wantCells {
-				t.Fatalf("cells = %d, want %d (%+v)", len(doc.Cells), tc.wantCells, doc.Cells)
-			}
-			// Round-trip through JSON storage bytes (proving U+0000 survives).
-			encoded, err := EncodeDocument(doc)
+			// Stored representation must itself be valid Jupyter nbformat v4!
+			jup, detectedLang, err := ParseJupyter(stored, "")
 			if err != nil {
-				t.Fatalf("EncodeDocument: %v", err)
+				t.Fatalf("stored bytes are not valid nbformat v4: %v\n%s", err, stored)
 			}
-			decoded, err := ParseDocument(encoded)
-			if err != nil {
-				t.Fatalf("ParseDocument: %v", err)
+			if detectedLang != tc.lang {
+				t.Errorf("detected lang from stored nbformat = %q, want %q", detectedLang, tc.lang)
 			}
-			got, err := FormatSource(decoded)
+			var parsed struct {
+				NBFormat int `json:"nbformat"`
+				Cells    []struct {
+					ID       string   `json:"id"`
+					CellType string   `json:"cell_type"`
+					Source   []string `json:"source"`
+				} `json:"cells"`
+			}
+			if err := json.Unmarshal(jup, &parsed); err != nil {
+				t.Fatalf("unmarshal nbformat: %v", err)
+			}
+			if parsed.NBFormat != 4 {
+				t.Fatalf("nbformat = %d, want 4", parsed.NBFormat)
+			}
+			if len(parsed.Cells) != tc.wantCells {
+				t.Fatalf("cells = %d, want %d (%+v)", len(parsed.Cells), tc.wantCells, parsed.Cells)
+			}
+			if tc.name == "magic cells adjacent to blank separator lines preserve exact text and parse as magic" {
+				if parsed.Cells[0].CellType != "markdown" || strings.Join(parsed.Cells[0].Source, "") != "# Title" {
+					t.Errorf("cell 0 misparsed in nbformat: %+v", parsed.Cells[0])
+				}
+				if parsed.Cells[1].CellType != "code" || strings.Join(parsed.Cells[1].Source, "") != "%sql\nSELECT 1" {
+					t.Errorf("cell 1 misparsed in nbformat: %+v", parsed.Cells[1])
+				}
+			}
+
+			got, err := FormatSource(stored, tc.lang)
 			if err != nil {
 				t.Fatalf("FormatSource: %v", err)
 			}
 			if string(got) != tc.wantOut {
 				t.Errorf("round-trip mismatch:\ngot:\n%q\nwant:\n%q", string(got), tc.wantOut)
 			}
-			if tc.name == "magic cells adjacent to blank separator lines preserve exact text and parse as magic" {
-				if doc.Cells[0].CellType != "markdown" || !doc.Cells[0].Magic || strings.Contains(doc.Cells[0].Source, "# MAGIC") {
-					t.Errorf("cell 0 misparsed: %+v", doc.Cells[0])
-				}
-				if !doc.Cells[1].Magic || doc.Cells[1].Source != "%sql\nSELECT 1" {
-					t.Errorf("cell 1 misparsed: %+v", doc.Cells[1])
-				}
-			}
 		})
 	}
 }
 
-func TestDocumentPreservesUnknownFieldsOutputsAndNul(t *testing.T) {
+func TestJupyterRoundTripPreservesExactBytesFieldsOutputsAttachmentsAndNul(t *testing.T) {
 	t.Parallel()
 	raw := []byte(`{
-		"format_version": 1,
-		"language": "PYTHON",
-		"custom_top": {"nested": [1, 2, 3]},
-		"cells": [
-			{
-				"id": "cell-1",
-				"cell_type": "code",
-				"source": "x = \"nul:\u0000\"",
-				"outputs": [{"output_type": "stream", "text": "<script>alert(1)</script>"}],
-				"future_cell_field": "keep-me"
-			}
-		]
-	}`)
-	doc, err := ParseDocument(raw)
+  "nbformat": 4,
+  "nbformat_minor": 5,
+  "metadata": {
+    "language_info": {"name": "python"},
+    "custom_top": {"z": 1, "a": 2}
+  },
+  "cells": [
+    {
+      "id": "md-intro",
+      "cell_type": "markdown",
+      "metadata": {"tags": ["intro"], "unknown_cell_meta": true},
+      "attachments": {"logo.png": {"image/png": "AAAA"}},
+      "source": ["# Hello\n", "World"]
+    },
+    {
+      "id": "code-1",
+      "cell_type": "code",
+      "execution_count": 7,
+      "metadata": {"collapsed": false},
+      "outputs": [
+        {"output_type": "stream", "name": "stdout", "text": ["<script>alert(1)</script>\n"]}
+      ],
+      "source": "x = \"nul:\u0000\"\nprint(x)"
+    }
+  ]
+}`)
+	stored, lang, err := ParseJupyter(raw, "")
 	if err != nil {
-		t.Fatalf("ParseDocument: %v", err)
+		t.Fatalf("ParseJupyter: %v", err)
 	}
-	if !strings.Contains(doc.Cells[0].Source, "\x00") {
-		t.Fatalf("U+0000 lost in cell source: %q", doc.Cells[0].Source)
+	if lang != LanguagePython {
+		t.Fatalf("lang = %q, want PYTHON", lang)
 	}
-	encoded, err := EncodeDocument(doc)
+	// Jupyter -> Jupyter preserves exact bytes (key order, IDs, metadata, attachments, outputs, U+0000).
+	out, err := FormatJupyter(stored)
 	if err != nil {
-		t.Fatalf("EncodeDocument: %v", err)
+		t.Fatalf("FormatJupyter: %v", err)
 	}
-	var check map[string]any
-	if err := json.Unmarshal(encoded, &check); err != nil {
-		t.Fatalf("unmarshal encoded: %v", err)
+	if !bytes.Equal(out, raw) {
+		t.Fatalf("Jupyter round-trip changed bytes:\ngot:\n%s\nwant:\n%s", out, raw)
 	}
-	if check["custom_top"] == nil {
-		t.Errorf("unknown top-level field dropped: %s", encoded)
+}
+
+func TestJupyterToSourceOmitsOutputsAndConvertsMarkdown(t *testing.T) {
+	t.Parallel()
+	raw := []byte(`{
+  "nbformat": 4,
+  "nbformat_minor": 5,
+  "metadata": {"language_info": {"name": "sql"}},
+  "cells": [
+    {
+      "id": "c1",
+      "cell_type": "markdown",
+      "metadata": {},
+      "source": ["# Query\n", "Runs a check."]
+    },
+    {
+      "id": "c2",
+      "cell_type": "code",
+      "execution_count": 1,
+      "metadata": {},
+      "outputs": [{"output_type": "stream", "name": "stdout", "text": "<script>alert(1)</script>"}],
+      "source": ["SELECT 1\n", "FROM dual"]
+    }
+  ]
+}`)
+	stored, lang, err := ParseJupyter(raw, "")
+	if err != nil {
+		t.Fatalf("ParseJupyter: %v", err)
 	}
-	cells := check["cells"].([]any)
-	cell0 := cells[0].(map[string]any)
-	if cell0["future_cell_field"] != "keep-me" {
-		t.Errorf("unknown cell field dropped: %s", encoded)
+	if lang != LanguageSQL {
+		t.Fatalf("lang = %q, want SQL", lang)
 	}
-	if len(cell0["outputs"].([]any)) != 1 {
-		t.Errorf("outputs dropped: %s", encoded)
-	}
-	// Formatting to SOURCE omits outputs cleanly.
-	src, err := FormatSource(doc)
+	src, err := FormatSource(stored, lang)
 	if err != nil {
 		t.Fatalf("FormatSource: %v", err)
+	}
+	want := strings.Join([]string{
+		"-- Databricks notebook source",
+		"-- MAGIC %md",
+		"-- MAGIC # Query",
+		"-- MAGIC Runs a check.",
+		"-- COMMAND ----------",
+		"SELECT 1",
+		"FROM dual",
+		"",
+	}, "\n")
+	if string(src) != want {
+		t.Errorf("Jupyter -> Source mismatch:\ngot:\n%q\nwant:\n%q", string(src), want)
 	}
 	if bytes.Contains(src, []byte("<script>")) {
 		t.Errorf("SOURCE export leaked output: %s", src)
@@ -263,52 +342,57 @@ func TestFormatSourceRefusesLossyConversionsWithCellNumber(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name     string
-		doc      Document
+		raw      string
 		wantCell string
 	}{
 		{
 			name: "raw cell refused",
-			doc: Document{
-				Language: LanguagePython,
-				Cells: []Cell{
-					{CellType: "code", Source: "x = 1"},
-					{CellType: "raw", Source: "raw text"},
-				},
-			},
+			raw: `{
+				"nbformat": 4, "nbformat_minor": 5, "metadata": {},
+				"cells": [
+					{"id": "c1", "cell_type": "code", "metadata": {}, "source": "x = 1", "outputs": [], "execution_count": null},
+					{"id": "c2", "cell_type": "raw", "metadata": {}, "source": "raw text"}
+				]
+			}`,
 			wantCell: "cell 2",
 		},
 		{
 			name: "cell with attachments refused",
-			doc: Document{
-				Language: LanguagePython,
-				Cells: []Cell{
+			raw: `{
+				"nbformat": 4, "nbformat_minor": 5, "metadata": {},
+				"cells": [
 					{
-						CellType:    "markdown",
-						Magic:       true,
-						Source:      "%md\n![img](attachment:img.png)",
-						Attachments: map[string]json.RawMessage{"img.png": json.RawMessage(`{"image/png":"AAAA"}`)},
-					},
-				},
-			},
+						"id": "c1",
+						"cell_type": "markdown",
+						"metadata": {},
+						"source": "![img](attachment:img.png)",
+						"attachments": {"img.png": {"image/png": "AAAA"}}
+					}
+				]
+			}`,
 			wantCell: "cell 1",
 		},
 		{
 			name: "cell with unescaped separator line refused",
-			doc: Document{
-				Language: LanguagePython,
-				Cells: []Cell{
-					{CellType: "code", Source: "x = 1"},
-					{CellType: "code", Source: "y = 2"},
-					{CellType: "code", Source: "a = 1\n# COMMAND ----------\nb = 2"},
-				},
-			},
+			raw: `{
+				"nbformat": 4, "nbformat_minor": 5, "metadata": {},
+				"cells": [
+					{"id": "c1", "cell_type": "code", "metadata": {}, "source": "x = 1", "outputs": [], "execution_count": null},
+					{"id": "c2", "cell_type": "code", "metadata": {}, "source": "y = 2", "outputs": [], "execution_count": null},
+					{"id": "c3", "cell_type": "code", "metadata": {}, "source": "a = 1\n# COMMAND ----------\nb = 2", "outputs": [], "execution_count": null}
+				]
+			}`,
 			wantCell: "cell 3",
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			_, err := FormatSource(tc.doc)
+			stored, _, err := ParseJupyter([]byte(tc.raw), LanguagePython)
+			if err != nil {
+				t.Fatalf("ParseJupyter: %v", err)
+			}
+			_, err = FormatSource(stored, LanguagePython)
 			if !errors.Is(err, ErrUnsupportedConversion) {
 				t.Fatalf("FormatSource err = %v, want ErrUnsupportedConversion", err)
 			}
@@ -336,7 +420,7 @@ func TestDetectSourceHeaderAndNbformat4(t *testing.T) {
 	if _, ok := DetectSourceHeader([]byte{0xff, 0xfe, 0x00}); ok {
 		t.Errorf("binary bytes falsely detected as notebook")
 	}
-	if !IsNbformat4JSON([]byte(`{"nbformat": 4, "cells": []}`)) {
+	if !IsNbformat4JSON([]byte(`{"nbformat": 4, "nbformat_minor": 5, "metadata": {}, "cells": []}`)) {
 		t.Errorf("nbformat 4 JSON not detected")
 	}
 	if IsNbformat4JSON([]byte(`{"nbformat": 3, "cells": []}`)) {
@@ -358,13 +442,16 @@ func FuzzParseSource(f *testing.F) {
 			idx = -idx
 		}
 		lang := langs[idx%len(langs)]
-		doc, err := ParseSource(data, lang)
+		stored, err := ParseSource(data, lang)
 		if err != nil {
 			return
 		}
-		out, err := FormatSource(doc)
+		if _, _, err := ParseJupyter(stored, ""); err != nil {
+			t.Fatalf("ParseSource produced invalid nbformat v4: %v", err)
+		}
+		out, err := FormatSource(stored, lang)
 		if err != nil {
-			t.Fatalf("FormatSource failed on parsed doc: %v", err)
+			t.Fatalf("FormatSource failed on parsed source: %v", err)
 		}
 		if _, err := ParseSource(out, lang); err != nil {
 			t.Fatalf("re-parsing formatted source failed: %v", err)
@@ -372,21 +459,25 @@ func FuzzParseSource(f *testing.F) {
 	})
 }
 
-func FuzzParseDocument(f *testing.F) {
-	f.Add([]byte(`{"format_version":1,"language":"PYTHON","cells":[{"cell_type":"code","source":"x=1"}]}`))
+func FuzzParseJupyter(f *testing.F) {
+	f.Add([]byte(`{"nbformat":4,"nbformat_minor":5,"metadata":{"language_info":{"name":"python"}},"cells":[{"id":"c1","cell_type":"code","metadata":{},"source":["x = 1"],"outputs":[],"execution_count":null}]}`))
+	f.Add([]byte(`{"nbformat":4,"nbformat_minor":0,"metadata":{},"cells":[{"cell_type":"markdown","metadata":{},"source":"# hi"}]}`))
 	f.Add([]byte(`{}`))
 	f.Add([]byte(`not json`))
 	f.Fuzz(func(t *testing.T, data []byte) {
-		doc, err := ParseDocument(data)
+		stored, lang, err := ParseJupyter(data, "")
 		if err != nil {
 			return
 		}
-		enc, err := EncodeDocument(doc)
+		out, err := FormatJupyter(stored)
 		if err != nil {
-			t.Fatalf("EncodeDocument failed: %v", err)
+			t.Fatalf("FormatJupyter failed on parsed jupyter: %v", err)
 		}
-		if _, err := ParseDocument(enc); err != nil {
-			t.Fatalf("re-parsing encoded document failed: %v", err)
+		if !bytes.Equal(out, stored) {
+			t.Fatalf("FormatJupyter mutated bytes")
+		}
+		if _, err := FormatSource(stored, lang); err != nil && !errors.Is(err, ErrUnsupportedConversion) {
+			t.Fatalf("FormatSource unexpected error on valid jupyter: %v", err)
 		}
 	})
 }
