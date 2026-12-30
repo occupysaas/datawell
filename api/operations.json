@@ -8,6 +8,7 @@
       "usersV2": ["Create", "Delete", "Get", "List", "Patch", "Update"]
     },
     "settings": {
+      "tokenManagement": ["CreateOboToken", "Delete", "Get", "List"],
       "tokens": ["Create", "Delete", "List"]
     }
   },

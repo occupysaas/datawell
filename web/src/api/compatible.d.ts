@@ -660,6 +660,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/2.0/token-management/on-behalf-of/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["tokenManagementCreateOboToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/2.0/token-management/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["tokenManagementList"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/2.0/token-management/tokens/{token_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["tokenManagementGet"];
+        put?: never;
+        post?: never;
+        delete: operations["tokenManagementDelete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/2.0/token/create": {
         parameters: {
             query?: never;
@@ -3969,12 +4017,22 @@ export interface components {
         JobsWidgetErrorDetail: {
             message?: string;
         };
+        SettingsCreateOboTokenResponse: {
+            token_info?: components["schemas"]["SettingsTokenInfo"];
+            token_value?: string;
+        };
         SettingsCreateTokenResponse: {
             token_info?: components["schemas"]["SettingsPublicTokenInfo"];
             token_value?: string;
         };
+        SettingsGetTokenResponse: {
+            token_info?: components["schemas"]["SettingsTokenInfo"];
+        };
         SettingsListPublicTokensResponse: {
             token_infos?: components["schemas"]["SettingsPublicTokenInfo"][];
+        };
+        SettingsListTokensResponse: {
+            token_infos?: components["schemas"]["SettingsTokenInfo"][];
         };
         SettingsPublicTokenInfo: {
             autoscope_state?: components["schemas"]["IamAutoscopeState"];
@@ -3989,6 +4047,29 @@ export interface components {
             inferred_scopes?: string[];
             scopes?: string[];
             token_id?: string;
+        };
+        SettingsTokenInfo: {
+            autoscope_state?: components["schemas"]["IamAutoscopeState"];
+            backfill_scopes?: string[];
+            comment?: string;
+            /** Format: int64 */
+            created_by_id?: number;
+            created_by_username?: string;
+            /** Format: int64 */
+            creation_time?: number;
+            disable_autoscoping?: boolean;
+            effective_scopes?: string[];
+            /** Format: int64 */
+            expiry_time?: number;
+            inferred_scopes?: string[];
+            /** Format: int64 */
+            last_used_day?: number;
+            /** Format: int64 */
+            owner_id?: number;
+            scopes?: string[];
+            token_id?: string;
+            /** Format: int64 */
+            workspace_id?: number;
         };
         SqlBaseChunkInfo: {
             /** Format: int64 */
@@ -6543,6 +6624,141 @@ export interface operations {
                 "application/json": Record<string, never>;
             };
         };
+        responses: {
+            /** @description Done */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            /** @description Refused or failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    tokenManagementCreateOboToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    application_id: string;
+                    autoscope_enabled?: boolean;
+                    comment?: string;
+                    disable_autoscoping?: boolean;
+                    /** Format: int64 */
+                    lifetime_seconds?: number;
+                    scopes?: string[];
+                };
+            };
+        };
+        responses: {
+            /** @description Done */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsCreateOboTokenResponse"];
+                };
+            };
+            /** @description Refused or failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    tokenManagementList: {
+        parameters: {
+            query?: {
+                created_by_id?: number;
+                created_by_username?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Done */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsListTokensResponse"];
+                };
+            };
+            /** @description Refused or failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    tokenManagementGet: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                token_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Done */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsGetTokenResponse"];
+                };
+            };
+            /** @description Refused or failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    tokenManagementDelete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                token_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Done */
             200: {

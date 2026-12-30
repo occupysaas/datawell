@@ -8032,15 +8032,31 @@ type JobsWidgetErrorDetail struct {
 	Message *string `json:"message,omitempty"`
 }
 
+// SettingsCreateOboTokenResponse defines model for SettingsCreateOboTokenResponse.
+type SettingsCreateOboTokenResponse struct {
+	TokenInfo  *SettingsTokenInfo `json:"token_info,omitempty"`
+	TokenValue *string            `json:"token_value,omitempty"`
+}
+
 // SettingsCreateTokenResponse defines model for SettingsCreateTokenResponse.
 type SettingsCreateTokenResponse struct {
 	TokenInfo  *SettingsPublicTokenInfo `json:"token_info,omitempty"`
 	TokenValue *string                  `json:"token_value,omitempty"`
 }
 
+// SettingsGetTokenResponse defines model for SettingsGetTokenResponse.
+type SettingsGetTokenResponse struct {
+	TokenInfo *SettingsTokenInfo `json:"token_info,omitempty"`
+}
+
 // SettingsListPublicTokensResponse defines model for SettingsListPublicTokensResponse.
 type SettingsListPublicTokensResponse struct {
 	TokenInfos *[]SettingsPublicTokenInfo `json:"token_infos,omitempty"`
+}
+
+// SettingsListTokensResponse defines model for SettingsListTokensResponse.
+type SettingsListTokensResponse struct {
+	TokenInfos *[]SettingsTokenInfo `json:"token_infos,omitempty"`
 }
 
 // SettingsPublicTokenInfo defines model for SettingsPublicTokenInfo.
@@ -8055,6 +8071,25 @@ type SettingsPublicTokenInfo struct {
 	InferredScopes     *[]string          `json:"inferred_scopes,omitempty"`
 	Scopes             *[]string          `json:"scopes,omitempty"`
 	TokenId            *string            `json:"token_id,omitempty"`
+}
+
+// SettingsTokenInfo defines model for SettingsTokenInfo.
+type SettingsTokenInfo struct {
+	AutoscopeState     *IamAutoscopeState `json:"autoscope_state,omitempty"`
+	BackfillScopes     *[]string          `json:"backfill_scopes,omitempty"`
+	Comment            *string            `json:"comment,omitempty"`
+	CreatedById        *int64             `json:"created_by_id,omitempty"`
+	CreatedByUsername  *string            `json:"created_by_username,omitempty"`
+	CreationTime       *int64             `json:"creation_time,omitempty"`
+	DisableAutoscoping *bool              `json:"disable_autoscoping,omitempty"`
+	EffectiveScopes    *[]string          `json:"effective_scopes,omitempty"`
+	ExpiryTime         *int64             `json:"expiry_time,omitempty"`
+	InferredScopes     *[]string          `json:"inferred_scopes,omitempty"`
+	LastUsedDay        *int64             `json:"last_used_day,omitempty"`
+	OwnerId            *int64             `json:"owner_id,omitempty"`
+	Scopes             *[]string          `json:"scopes,omitempty"`
+	TokenId            *string            `json:"token_id,omitempty"`
+	WorkspaceId        *int64             `json:"workspace_id,omitempty"`
 }
 
 // SqlBaseChunkInfo defines model for SqlBaseChunkInfo.
@@ -8926,6 +8961,22 @@ type WarehousesStartJSONBody = map[string]any
 // WarehousesStopJSONBody defines body for WarehousesStop for application/json ContentType.
 type WarehousesStopJSONBody = map[string]any
 
+// TokenManagementCreateOboTokenJSONBody defines body for TokenManagementCreateOboToken for application/json ContentType.
+type TokenManagementCreateOboTokenJSONBody struct {
+	ApplicationId      string    `json:"application_id"`
+	AutoscopeEnabled   *bool     `json:"autoscope_enabled,omitempty"`
+	Comment            *string   `json:"comment,omitempty"`
+	DisableAutoscoping *bool     `json:"disable_autoscoping,omitempty"`
+	LifetimeSeconds    *int64    `json:"lifetime_seconds,omitempty"`
+	Scopes             *[]string `json:"scopes,omitempty"`
+}
+
+// TokenManagementListParams defines parameters for TokenManagementList.
+type TokenManagementListParams struct {
+	CreatedById       *int64  `form:"created_by_id,omitempty" json:"created_by_id,omitempty"`
+	CreatedByUsername *string `form:"created_by_username,omitempty" json:"created_by_username,omitempty"`
+}
+
 // TokensCreateJSONBody defines body for TokensCreate for application/json ContentType.
 type TokensCreateJSONBody struct {
 	AutoscopeEnabled   *bool     `json:"autoscope_enabled,omitempty"`
@@ -9543,6 +9594,9 @@ type WarehousesStartJSONRequestBody = WarehousesStartJSONBody
 
 // WarehousesStopJSONRequestBody defines body for WarehousesStop for application/json ContentType.
 type WarehousesStopJSONRequestBody = WarehousesStopJSONBody
+
+// TokenManagementCreateOboTokenJSONRequestBody defines body for TokenManagementCreateOboToken for application/json ContentType.
+type TokenManagementCreateOboTokenJSONRequestBody TokenManagementCreateOboTokenJSONBody
 
 // TokensCreateJSONRequestBody defines body for TokensCreate for application/json ContentType.
 type TokensCreateJSONRequestBody TokensCreateJSONBody

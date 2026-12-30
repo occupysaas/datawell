@@ -13,5 +13,5 @@ DataWell runs code that people write. These rules hold for every item. Changing 
 |---|---|
 | 1 | Review. There is no runner yet. |
 | 2 | `internal/server/server_test.go` checks the header on every kind of answer. |
-| 3 | Review. API tokens act with everything their owner may do, so never hand one to a run. |
+| 3 | Review. API tokens act with everything their owner may do, also changing accounts if that is an administrator, so never hand one to a run. |
 | 4 | `scripts/smoke-compose.sh` tries to reach the database from another network. `deploy/engines/check.sh` tries the same for the catalog's database, from inside Spark. |

@@ -8437,6 +8437,17 @@
         },
         "type": "object"
       },
+      "SettingsCreateOboTokenResponse": {
+        "properties": {
+          "token_info": {
+            "$ref": "#/components/schemas/SettingsTokenInfo"
+          },
+          "token_value": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "SettingsCreateTokenResponse": {
         "properties": {
           "token_info": {
@@ -8448,11 +8459,30 @@
         },
         "type": "object"
       },
+      "SettingsGetTokenResponse": {
+        "properties": {
+          "token_info": {
+            "$ref": "#/components/schemas/SettingsTokenInfo"
+          }
+        },
+        "type": "object"
+      },
       "SettingsListPublicTokensResponse": {
         "properties": {
           "token_infos": {
             "items": {
               "$ref": "#/components/schemas/SettingsPublicTokenInfo"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "SettingsListTokensResponse": {
+        "properties": {
+          "token_infos": {
+            "items": {
+              "$ref": "#/components/schemas/SettingsTokenInfo"
             },
             "type": "array"
           }
@@ -8504,6 +8534,74 @@
           },
           "token_id": {
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SettingsTokenInfo": {
+        "properties": {
+          "autoscope_state": {
+            "$ref": "#/components/schemas/IamAutoscopeState"
+          },
+          "backfill_scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "comment": {
+            "type": "string"
+          },
+          "created_by_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "created_by_username": {
+            "type": "string"
+          },
+          "creation_time": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "disable_autoscoping": {
+            "type": "boolean"
+          },
+          "effective_scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "expiry_time": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "inferred_scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "last_used_day": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "owner_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "token_id": {
+            "type": "string"
+          },
+          "workspace_id": {
+            "format": "int64",
+            "type": "integer"
           }
         },
         "type": "object"
@@ -13554,6 +13652,205 @@
           "Q1"
         ],
         "x-source": "sql.warehouses.Stop"
+      }
+    },
+    "/api/2.0/token-management/on-behalf-of/tokens": {
+      "post": {
+        "operationId": "tokenManagementCreateOboToken",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "application_id": {
+                    "type": "string"
+                  },
+                  "autoscope_enabled": {
+                    "type": "boolean"
+                  },
+                  "comment": {
+                    "type": "string"
+                  },
+                  "disable_autoscoping": {
+                    "type": "boolean"
+                  },
+                  "lifetime_seconds": {
+                    "format": "int64",
+                    "type": "integer"
+                  },
+                  "scopes": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "application_id"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsCreateOboTokenResponse"
+                }
+              }
+            },
+            "description": "Done"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Refused or failed"
+          }
+        },
+        "tags": [
+          "A1"
+        ],
+        "x-source": "settings.tokenManagement.CreateOboToken"
+      }
+    },
+    "/api/2.0/token-management/tokens": {
+      "get": {
+        "operationId": "tokenManagementList",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "created_by_id",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "created_by_username",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsListTokensResponse"
+                }
+              }
+            },
+            "description": "Done"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Refused or failed"
+          }
+        },
+        "tags": [
+          "A1"
+        ],
+        "x-source": "settings.tokenManagement.List"
+      }
+    },
+    "/api/2.0/token-management/tokens/{token_id}": {
+      "delete": {
+        "operationId": "tokenManagementDelete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "token_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Done"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Refused or failed"
+          }
+        },
+        "tags": [
+          "A1"
+        ],
+        "x-source": "settings.tokenManagement.Delete"
+      },
+      "get": {
+        "operationId": "tokenManagementGet",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "token_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsGetTokenResponse"
+                }
+              }
+            },
+            "description": "Done"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Refused or failed"
+          }
+        },
+        "tags": [
+          "A1"
+        ],
+        "x-source": "settings.tokenManagement.Get"
       }
     },
     "/api/2.0/token/create": {

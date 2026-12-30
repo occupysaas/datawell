@@ -35,7 +35,7 @@ func (s *Service) listPeople(w http.ResponseWriter, r *http.Request, u User) err
 	if !u.Administrator {
 		return adminOnly
 	}
-	return s.PeoplePage(w, r, u, "true")
+	return s.PeoplePage(w, r, u, "u.application_id IS NULL AND NOT u.removed")
 }
 
 // PeoplePage answers with a page of the people for whom where is true. It is SQL
@@ -140,7 +140,7 @@ func (s *Service) createPerson(w http.ResponseWriter, r *http.Request, u User) e
 
 func issueLink(ctx context.Context, tx pgx.Tx, id int64, token string) error {
 	done, err := tx.Exec(ctx, `UPDATE users SET reset_hash = $2, reset_until = clock_timestamp() + interval '168 hours'
-		WHERE user_id = $1 AND active`, id, hashSecret(token))
+		WHERE user_id = $1 AND active AND application_id IS NULL`, id, hashSecret(token))
 	if err == nil && done.RowsAffected() == 0 {
 		return missingPerson
 	}
@@ -175,31 +175,38 @@ func (s *Service) changeAccount(w http.ResponseWriter, r *http.Request, u User) 
 	}
 	ctx, id := r.Context(), httpapi.ID(r, "userId")
 	err = s.Administer(ctx, u, func(tx pgx.Tx) error {
-		var active bool
-		err := tx.QueryRow(ctx, `UPDATE users SET active = coalesce($2, active), administrator = coalesce($3, administrator)
-		WHERE user_id = $1 RETURNING active`, id, body.Active, body.Administrator).Scan(&active)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return missingPerson
-		}
-		if err != nil {
-			return err
-		}
-		var anyAdmin bool
-		if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM users WHERE active AND administrator)").Scan(&anyAdmin); err != nil {
-			return err
-		}
-		if !anyAdmin {
-			return httpapi.Fail(400, "Keep at least one active administrator.")
-		}
-		if !active {
-			return endAccess(ctx, tx, id)
-		}
-		return nil
+		return ChangeAccount(ctx, tx, id, body.Active, body.Administrator)
 	})
 	if err != nil {
 		return err
 	}
 	w.WriteHeader(204)
+	return nil
+}
+
+// ChangeAccount turns an account on or off, or makes it an administrator or not. Nil
+// keeps what is there. It runs inside Administer.
+func ChangeAccount(ctx context.Context, tx pgx.Tx, id int64, on, administrator *bool) error {
+	var active bool
+	err := tx.QueryRow(ctx, `UPDATE users SET active = coalesce($2, active), administrator = coalesce($3, administrator)
+		WHERE user_id = $1 AND NOT removed RETURNING active`, id, on, administrator).Scan(&active)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return missingPerson
+	}
+	if err != nil {
+		return err
+	}
+	// A program can't help anyone who is locked out, so it has to be a person.
+	var anyAdmin bool
+	if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM users WHERE active AND administrator AND application_id IS NULL)").Scan(&anyAdmin); err != nil {
+		return err
+	}
+	if !anyAdmin {
+		return httpapi.Fail(400, "Keep at least one active administrator.")
+	}
+	if !active {
+		return endAccess(ctx, tx, id)
+	}
 	return nil
 }
 

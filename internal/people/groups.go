@@ -64,7 +64,7 @@ func groupName(w http.ResponseWriter, r *http.Request) (string, error) {
 // nameTaken explains a failure to save a name that another group has.
 func nameTaken(err error) error {
 	var pg *pgconn.PgError
-	if errors.As(err, &pg) && pg.ConstraintName == "groups_name" {
+	if errors.As(err, &pg) && (pg.ConstraintName == "groups_name" || pg.ConstraintName == "groups_reserved") {
 		return httpapi.Invalid(map[string]string{"name": "Another group has this name."})
 	}
 	return err

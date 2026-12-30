@@ -3,6 +3,7 @@ package auth
 import (
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -200,16 +201,11 @@ func (s *Service) createToken(w http.ResponseWriter, r *http.Request, u User) er
 	if name == "" || utf8.RuneCountInString(name) > 100 {
 		return httpapi.Invalid(map[string]string{"name": "Enter a name of up to 100 characters."})
 	}
-	created := api.CreatedApiToken{Name: name, Token: tokenPrefix + newSecret()}
-	err = s.DB.QueryRow(r.Context(), `INSERT INTO api_tokens (user_id, name, token_hash)
-		SELECT user_id, $2, $3 FROM users WHERE user_id = $1 AND active FOR SHARE RETURNING id::text`,
-		u.ID, name, hashSecret(created.Token)).Scan(&created.Id)
-	if err == pgx.ErrNoRows {
-		return errSignIn
-	}
+	made, secret, err := s.makeToken(r.Context(), s.DB, u, u.ID, name, 0)
 	if err != nil {
 		return err
 	}
+	created := api.CreatedApiToken{Id: strconv.FormatInt(made.id, 10), Name: name, Token: secret}
 	httpapi.JSON(w, http.StatusCreated, created)
 	return nil
 }

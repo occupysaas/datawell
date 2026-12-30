@@ -7,9 +7,12 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/occupysaas/datawell/internal/api"
@@ -22,6 +25,8 @@ type Error struct {
 	Status  int
 	Message string
 	Fields  map[string]string
+	// Code is for the compatible API. Empty means the usual one for the status.
+	Code string
 }
 
 func (e *Error) Error() string { return e.Message }
@@ -62,6 +67,10 @@ func WriteError(w http.ResponseWriter, r *http.Request, err error) {
 		}
 		known = Fail(http.StatusInternalServerError, "Something went wrong on the server.")
 	}
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		compatibleError(w, r, known)
+		return
+	}
 	messages, fields := []string{}, known.Fields
 	if known.Message != "" {
 		messages = append(messages, known.Message)
@@ -70,6 +79,40 @@ func WriteError(w http.ResponseWriter, r *http.Request, err error) {
 		fields = map[string]string{}
 	}
 	JSON(w, known.Status, api.Error{ErrorMessages: messages, Errors: fields})
+}
+
+var codes = map[int]string{
+	http.StatusBadRequest:            "INVALID_PARAMETER_VALUE",
+	http.StatusUnauthorized:          "UNAUTHENTICATED",
+	http.StatusForbidden:             "PERMISSION_DENIED",
+	http.StatusNotFound:              "RESOURCE_DOES_NOT_EXIST",
+	http.StatusConflict:              "RESOURCE_CONFLICT",
+	http.StatusRequestEntityTooLarge: "MAX_REQUEST_SIZE_EXCEEDED",
+	http.StatusTooManyRequests:       "REQUEST_LIMIT_EXCEEDED",
+}
+
+// compatibleError answers as programs written for Databricks expect. The operations
+// for people and groups follow a standard, RFC 7644, which has a format of its own.
+func compatibleError(w http.ResponseWriter, r *http.Request, e *Error) {
+	message := e.Message
+	for _, field := range slices.Sorted(maps.Keys(e.Fields)) {
+		message = strings.TrimSpace(message + " " + field + ": " + e.Fields[field])
+	}
+	if strings.Contains(r.URL.Path, "/scim/v2/") {
+		JSON(w, e.Status, map[string]any{
+			"schemas": []string{"urn:ietf:params:scim:api:messages:2.0:Error"},
+			"status":  strconv.Itoa(e.Status), "detail": message,
+		})
+		return
+	}
+	code := e.Code
+	if code == "" {
+		code = codes[e.Status]
+	}
+	if code == "" {
+		code = "INTERNAL_ERROR"
+	}
+	JSON(w, e.Status, map[string]string{"error_code": code, "message": message})
 }
 
 // JSON answers with body.
