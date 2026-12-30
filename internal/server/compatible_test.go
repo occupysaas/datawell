@@ -60,6 +60,9 @@ var built = map[string]string{ // who may use it: everyone, admins, whoever may 
 	"POST /api/2.1/clusters/events": "someone", "POST /api/2.1/clusters/start": "someone", "POST /api/2.1/clusters/restart": "someone",
 	"POST /api/2.1/clusters/delete": "someone", "POST /api/2.1/clusters/permanent-delete": "someone",
 	"GET /api/2.0/permissions/{request_object_type}/{request_object_id}/permissionLevels": "managers",
+	"POST /api/2.0/workspace/mkdirs": "everyone", "GET /api/2.0/workspace/list": "everyone",
+	"GET /api/2.0/workspace/get-status": "everyone", "POST /api/2.0/workspace/import": "everyone",
+	"GET /api/2.0/workspace/export": "everyone", "POST /api/2.0/workspace/delete": "everyone",
 }
 
 func init() {

@@ -41,3 +41,20 @@ Where the [permitted sources](../../CLEAN_ROOM.md#permitted-sources) leave somet
 | Someone's account is turned off | Their clusters stop, usually within 15 seconds. |
 | Who may do what with one | `CAN_ATTACH_TO` to see it, `CAN_RESTART` to start and terminate it, `CAN_MANAGE` to change or delete it and take it over. Only administrators can give it to someone else. |
 | A cluster that ended by itself | `TERMINATED`, with `DRIVER_UNREACHABLE` as the reason. |
+
+## Folders and notebooks (B1)
+
+| What | DataWell |
+|---|---|
+| `/` and `/Users` | Always exist; nobody deletes, moves, or modifies them. Listing shows only what the caller may see. |
+| `/Users/<email>` or `/Users/<application_id>` | Created lazily on first workspace use; the owner has `CAN_MANAGE` and others do not see it. |
+| `/Shared` | Everyone (`users`) has `CAN_READ`; administrators decide who may edit or manage it. |
+| New items in `/` | Administrators only. |
+| `/Workspace/...` prefix | Normalized identically to `/...`. |
+| Segment names | Up to 255 characters; case-sensitive; no `/`, control characters, bidirectional overrides, `.`, or `..`. |
+| Formats | `SOURCE`, `AUTO` (notebook when the Databricks source header is present, otherwise file), and `RAW` (always file). `DBC`, `HTML`, and `R_MARKDOWN` are refused by name. `JUPYTER` is refused by name until the Jupyter specification is added to `CLEAN_ROOM.md`. |
+| Largest content | 10 MB after base64 decoding (`413 MAX_REQUEST_SIZE_EXCEEDED` above that). |
+| Overwriting | Preserves `object_id`, creation time, and permissions; creates a new version when content or language changes. Never replaces a folder or switches kind (`NOTEBOOK` vs `FILE`). |
+| Deleting non-empty folders | Requires `recursive: true` and `CAN_MANAGE` on the folder; deletes the whole subtree atomically or nothing. |
+| Versions | Full copy per save stored as raw bytes in PostgreSQL (preserving U+0000 and unknown fields; deduplicated by SHA-256). Retains the last 100 versions and all versions from the last 30 days. Restoring creates a new version; saving via DataWell's own endpoint checks `baseVersion` and answers 409 on conflict. |
+| Moving, renaming, versions, shared list | Under `/datawell/1/workspace/...` in `api/openapi.json`. Notebook content and outputs are returned only as JSON, never served as an HTML page. |

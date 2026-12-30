@@ -1,0 +1,494 @@
+package server
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/occupysaas/datawell/internal/api"
+	"github.com/occupysaas/datawell/internal/api/compatible"
+)
+
+const (
+	wsCompat = "/api/2.0/workspace/"
+	wsNative = "/datawell/1/workspace/"
+)
+
+func b64(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+
+func mustUnb64(t *testing.T, v any) string {
+	t.Helper()
+	raw, err := base64.StdEncoding.DecodeString(v.(string))
+	if err != nil {
+		t.Fatalf("base64 decode %v: %v", v, err)
+	}
+	return string(raw)
+}
+
+func importJSON(path, format, lang, raw string, overwrite bool) string {
+	m := map[string]any{
+		"path":      path,
+		"content":   b64(raw),
+		"overwrite": overwrite,
+	}
+	if format != "" {
+		m["format"] = format
+	}
+	if lang != "" {
+		m["language"] = lang
+	}
+	b, _ := json.Marshal(m)
+	return string(b)
+}
+
+func TestWorkspaceFoldersPathsAndSystemRoots(t *testing.T) {
+	t.Parallel()
+	s, ada, mei, noam, _ := newPeopleSite(t)
+	robot, _, appID := s.robot(ada)
+
+	// Root and /Users are always visible; /Shared is readable by everyone.
+	root := mei.want(200, "GET", wsCompat+"get-status?path=/", "")
+	strict[compatible.WorkspaceObjectInfo](root)
+	equal(t, "root type", root.at("object_type"), "DIRECTORY")
+	equal(t, "root path", root.at("path"), "/")
+
+	// /Workspace/... normalizes identically to /...
+	wsRoot := mei.want(200, "GET", wsCompat+"get-status?path=/Workspace", "")
+	equal(t, "/Workspace path", wsRoot.at("path"), "/")
+
+	// Listing / shows Shared and Users.
+	top := mei.want(200, "GET", wsCompat+"list?path=/", "")
+	strict[compatible.WorkspaceListResponse](top)
+	equal(t, "top folders", top.texts(top.at("objects"), "path"), "/Shared, /Users")
+
+	// Listing /Users lazily creates Mei's home folder and hides others.
+	meiUsers := mei.want(200, "GET", wsCompat+"list?path=/Users", "")
+	equal(t, "mei sees only own home", meiUsers.texts(meiUsers.at("objects"), "path"), "/Users/mei@example.com")
+
+	// Service account gets /Users/<application_id>.
+	robotUsers := robot.want(200, "GET", wsCompat+"list?path=/Users", "")
+	equal(t, "robot sees own home", robotUsers.texts(robotUsers.at("objects"), "path"), "/Users/"+appID)
+
+	// Noam doesn't see Mei's or robot's home folders; direct probe returns 404 identical to missing.
+	hiddenMsg := noam.want(404, "GET", wsCompat+"get-status?path=/Users/mei@example.com", "").at("message")
+	missingMsg := noam.want(404, "GET", wsCompat+"get-status?path=/Users/nobody@example.com", "").at("message")
+	equal(t, "hidden matches missing", hiddenMsg, missingMsg)
+
+	// New top-level items in / are administrators only.
+	mei.want(403, "POST", wsCompat+"mkdirs", `{"path":"/TeamA"}`)
+	ada.want(200, "POST", wsCompat+"mkdirs", `{"path":"/TeamA/sub/leaf"}`)
+	equal(t, "leaf exists for admin", ada.want(200, "GET", wsCompat+"get-status?path=/Workspace/TeamA/sub/leaf", "").at("path"), "/TeamA/sub/leaf")
+	mei.want(404, "GET", wsCompat+"get-status?path=/TeamA", "")
+
+	// Nobody can create arbitrary entries directly in /Users or delete system roots.
+	ada.want(403, "POST", wsCompat+"mkdirs", `{"path":"/Users/arbitrary"}`)
+	for _, sysPath := range []string{"/", "/Users", "/Shared"} {
+		ada.want(400, "POST", wsCompat+"delete", fmt.Sprintf(`{"path":%q,"recursive":true}`, sysPath))
+	}
+
+	// Names are case-sensitive; invalid segments are rejected.
+	mei.want(200, "POST", wsCompat+"mkdirs", `{"path":"/Users/mei@example.com/Alpha"}`)
+	mei.want(200, "POST", wsCompat+"mkdirs", `{"path":"/Users/mei@example.com/alpha"}`)
+	homeList := mei.want(200, "GET", wsCompat+"list?path=/Users/mei@example.com", "")
+	equal(t, "case-sensitive folders", homeList.texts(homeList.at("objects"), "path"), "/Users/mei@example.com/Alpha, /Users/mei@example.com/alpha")
+
+	// Existing folder mkdirs is idempotent.
+	mei.want(200, "POST", wsCompat+"mkdirs", `{"path":"/Users/mei@example.com/Alpha"}`)
+
+	for _, badPath := range []string{
+		"",
+		"relative/path",
+		"/Users/mei@example.com/..",
+		"/Users/mei@example.com/.",
+		"/Users/mei@example.com//double",
+		"/Users/mei@example.com/bad\x01name",
+		"/Users/mei@example.com/bidi\u202ename",
+		"/Users/mei@example.com/" + strings.Repeat("a", 256),
+	} {
+		mei.want(400, "POST", wsCompat+"mkdirs", fmt.Sprintf(`{"path":%q}`, badPath))
+	}
+}
+
+func TestWorkspaceImportExportFormatsAndLimits(t *testing.T) {
+	t.Parallel()
+	_, ada, mei, _, _ := newPeopleSite(t)
+
+	// SOURCE round-trip including multi-language magic cells, CRLF, and U+0000.
+	nbPath := "/Users/mei@example.com/etl"
+	pySrc := "# Databricks notebook source\r\nx = \"nul:\x00\"\r\n# COMMAND ----------\r\n# MAGIC %sql\r\n# MAGIC SELECT 1\r\n"
+	mei.want(200, "POST", wsCompat+"import", importJSON(nbPath, "SOURCE", "PYTHON", pySrc, false))
+
+	st := mei.want(200, "GET", wsCompat+"get-status?path="+url.QueryEscape(nbPath), "")
+	strict[compatible.WorkspaceObjectInfo](st)
+	equal(t, "kind", st.at("object_type"), "NOTEBOOK")
+	equal(t, "language", st.at("language"), "PYTHON")
+	origID := number(st.at("object_id"))
+	origCreated := st.at("created_at")
+
+	exp := mei.want(200, "GET", wsCompat+"export?format=SOURCE&path="+url.QueryEscape(nbPath), "")
+	strict[compatible.WorkspaceExportResponse](exp)
+	equal(t, "file_type", exp.at("file_type"), "py")
+	wantNormalized := "# Databricks notebook source\nx = \"nul:\x00\"\n# COMMAND ----------\n# MAGIC %sql\n# MAGIC SELECT 1\n"
+	equal(t, "source round-trip", mustUnb64(t, exp.at("content")), wantNormalized)
+
+	// Existing path without overwrite -> RESOURCE_ALREADY_EXISTS.
+	errExists := mei.want(400, "POST", wsCompat+"import", importJSON(nbPath, "SOURCE", "PYTHON", "y = 2", false))
+	equal(t, "error_code", errExists.at("error_code"), "RESOURCE_ALREADY_EXISTS")
+
+	// Overwrite preserves object_id, created_at, and permissions, while advancing version.
+	mei.want(200, "POST", wsCompat+"import", importJSON(nbPath, "SOURCE", "PYTHON", "# Databricks notebook source\ny = 2\n", true))
+	st2 := mei.want(200, "GET", wsCompat+"get-status?path="+url.QueryEscape(nbPath), "")
+	equal(t, "id preserved", number(st2.at("object_id")), origID)
+	equal(t, "created_at preserved", st2.at("created_at"), origCreated)
+
+	// Cannot replace notebook with FILE or overwrite a folder.
+	mei.want(400, "POST", wsCompat+"import", importJSON(nbPath, "RAW", "", "raw bytes", true))
+	mei.want(200, "POST", wsCompat+"mkdirs", `{"path":"/Users/mei@example.com/dir1"}`)
+	mei.want(400, "POST", wsCompat+"import", importJSON("/Users/mei@example.com/dir1", "RAW", "", "raw", true))
+	mei.want(400, "POST", wsCompat+"mkdirs", fmt.Sprintf(`{"path":%q}`, nbPath))
+
+	// AUTO: notebook header -> NOTEBOOK, plain bytes -> FILE.
+	autoNb := "/Users/mei@example.com/auto_sql"
+	mei.want(200, "POST", wsCompat+"import", importJSON(autoNb, "AUTO", "", "-- Databricks notebook source\nSELECT 42\n", false))
+	equal(t, "auto notebook type", mei.want(200, "GET", wsCompat+"get-status?path="+url.QueryEscape(autoNb), "").at("object_type"), "NOTEBOOK")
+	equal(t, "auto notebook lang", mei.want(200, "GET", wsCompat+"get-status?path="+url.QueryEscape(autoNb), "").at("language"), "SQL")
+
+	autoFile := "/Users/mei@example.com/notes.csv"
+	mei.want(200, "POST", wsCompat+"import", importJSON(autoFile, "AUTO", "", "a,b\n1,2\n", false))
+	equal(t, "auto file type", mei.want(200, "GET", wsCompat+"get-status?path="+url.QueryEscape(autoFile), "").at("object_type"), "FILE")
+	expFile := mei.want(200, "GET", wsCompat+"export?format=AUTO&path="+url.QueryEscape(autoFile), "")
+	equal(t, "file content", mustUnb64(t, expFile.at("content")), "a,b\n1,2\n")
+	equal(t, "file ext", expFile.at("file_type"), "csv")
+
+	// RAW is always FILE even if it looks like a notebook header.
+	rawPath := "/Users/mei@example.com/raw.py"
+	mei.want(200, "POST", wsCompat+"import", importJSON(rawPath, "RAW", "", "# Databricks notebook source\nraw\n", false))
+	equal(t, "raw file type", mei.want(200, "GET", wsCompat+"get-status?path="+url.QueryEscape(rawPath), "").at("object_type"), "FILE")
+
+	// Unsupported formats (DBC, HTML, R_MARKDOWN, and JUPYTER pending clean-room) refused by name.
+	for _, fmtName := range []string{"DBC", "HTML", "R_MARKDOWN", "JUPYTER"} {
+		resp := mei.want(400, "POST", wsCompat+"import", importJSON("/Users/mei@example.com/u_"+fmtName, fmtName, "PYTHON", "x=1", false))
+		if !strings.Contains(resp.at("message").(string), fmtName) {
+			t.Errorf("import format %s message = %v, want format name", fmtName, resp.at("message"))
+		}
+		expErr := mei.want(400, "GET", wsCompat+"export?format="+fmtName+"&path="+url.QueryEscape(nbPath), "")
+		if !strings.Contains(expErr.at("message").(string), fmtName) {
+			t.Errorf("export format %s message = %v, want format name", fmtName, expErr.at("message"))
+		}
+	}
+
+	// Omitted format defaults to SOURCE and requires language.
+	mei.want(400, "POST", wsCompat+"import", importJSON("/Users/mei@example.com/nolang", "", "", "x=1", false))
+
+	// Content exceeding 10 MB after decoding is refused with 413.
+	tooBig := strings.Repeat("A", (10<<20)+1)
+	mei.want(413, "POST", wsCompat+"import", importJSON("/Users/mei@example.com/big.bin", "RAW", "", tooBig, false))
+
+	// notebooks_modified_after filters notebooks only.
+	futureMs := time.Now().Add(time.Hour).UnixMilli()
+	filtered := mei.want(200, "GET", fmt.Sprintf("%slist?path=%s&notebooks_modified_after=%d", wsCompat, url.QueryEscape("/Users/mei@example.com"), futureMs), "")
+	if strings.Contains(filtered.texts(filtered.at("objects"), "path"), nbPath) {
+		t.Errorf("future notebooks_modified_after still included %s", nbPath)
+	}
+
+	// Output/content endpoints always answer application/json (Rule 2).
+	req, _ := http.NewRequestWithContext(t.Context(), "GET", ada.site.url+wsCompat+"export?format=SOURCE&path="+url.QueryEscape(nbPath), nil)
+	res, err := mei.http.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if ct := res.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		t.Errorf("export Content-Type = %q, want application/json", ct)
+	}
+}
+
+func TestWorkspacePermissionsEveryLevelSharedAndDeactivated(t *testing.T) {
+	t.Parallel()
+	s, ada, mei, noam, _ := newPeopleSite(t)
+	robot, _, appID := s.robot(ada)
+	stranger := s.anonymous()
+
+	// Mei creates a private folder and notebook.
+	folderPath := "/Users/mei@example.com/secret_proj"
+	nbPath := folderPath + "/analysis"
+	mei.want(200, "POST", wsCompat+"mkdirs", fmt.Sprintf(`{"path":%q}`, folderPath))
+	mei.want(200, "POST", wsCompat+"import", importJSON(nbPath, "SOURCE", "PYTHON", "# Databricks notebook source\nv = 1\n", false))
+
+	nbInfo := mei.want(200, "GET", wsCompat+"get-status?path="+url.QueryEscape(nbPath), "")
+	nbID := number(nbInfo.at("object_id"))
+	folderInfo := mei.want(200, "GET", wsCompat+"get-status?path="+url.QueryEscape(folderPath), "")
+	folderID := number(folderInfo.at("object_id"))
+
+	// Stranger gets 401 on every endpoint.
+	stranger.want(401, "GET", wsCompat+"get-status?path="+url.QueryEscape(nbPath), "")
+	stranger.want(401, "GET", wsCompat+"list?path="+url.QueryEscape(folderPath), "")
+	stranger.want(401, "GET", wsCompat+"export?path="+url.QueryEscape(nbPath), "")
+	stranger.want(401, "POST", wsCompat+"mkdirs", `{"path":"/x"}`)
+	stranger.want(401, "POST", wsCompat+"import", importJSON(nbPath, "SOURCE", "PYTHON", "x=1", true))
+	stranger.want(401, "POST", wsCompat+"delete", fmt.Sprintf(`{"path":%q}`, nbPath))
+	stranger.want(401, "GET", wsNative+"shared", "")
+	stranger.want(401, "GET", wsNative+"objects/"+nbID+"/versions", "")
+	stranger.want(401, "GET", wsNative+"objects/"+nbID+"/versions/1", "")
+	stranger.want(401, "PUT", wsNative+"objects/"+nbID+"/content", `{"baseVersion":1,"content":"eD0x"}`)
+	stranger.want(401, "POST", wsNative+"objects/"+nbID+"/versions/1/restore", `{}`)
+	stranger.want(401, "POST", wsNative+"objects/"+nbID+"/move", `{"destinationPath":"/Shared/x"}`)
+
+	// Noam has no right yet -> 404 everywhere.
+	noam.want(404, "GET", wsCompat+"get-status?path="+url.QueryEscape(nbPath), "")
+	noam.want(404, "GET", wsCompat+"export?path="+url.QueryEscape(nbPath), "")
+	noam.want(404, "GET", wsNative+"objects/"+nbID+"/versions", "")
+	noam.want(404, "PUT", wsNative+"objects/"+nbID+"/content", fmt.Sprintf(`{"baseVersion":1,"content":%q}`, b64("x=2")))
+	noam.want(404, "POST", wsCompat+"delete", fmt.Sprintf(`{"path":%q}`, nbPath))
+
+	// Share ONLY the notebook (not its parent folder!) with Noam at CAN_READ.
+	permPath := "/api/2.0/permissions/notebooks/" + nbID
+	strict[compatible.IamObjectPermissions](mei.want(200, "GET", permPath, ""))
+	strict[compatible.IamGetPermissionLevelsResponse](mei.want(200, "GET", permPath+"/permissionLevels", ""))
+	mei.want(200, "PATCH", permPath, `{"access_control_list":[{"user_name":"noam@example.com","permission_level":"CAN_READ"}]}`)
+
+	// Noam can open the notebook directly by path, while its parent folder stays hidden (404),
+	// AND it appears in GET /datawell/1/workspace/shared!
+	noam.want(200, "GET", wsCompat+"get-status?path="+url.QueryEscape(nbPath), "")
+	noam.want(200, "GET", wsCompat+"export?path="+url.QueryEscape(nbPath), "")
+	noam.want(200, "GET", wsNative+"objects/"+nbID+"/versions", "")
+	noam.want(200, "GET", wsNative+"objects/"+nbID+"/versions/1", "")
+	noam.want(404, "GET", wsCompat+"get-status?path="+url.QueryEscape(folderPath), "")
+	shared := noam.want(200, "GET", wsNative+"shared", "")
+	strict[api.WorkspaceSharedList](shared)
+	equal(t, "shared list contains notebook", shared.texts(shared.at("objects"), "path"), nbPath)
+
+	// At CAN_READ: save, overwrite, restore, move, delete, and permissions management are 403.
+	noam.want(403, "PUT", wsNative+"objects/"+nbID+"/content", fmt.Sprintf(`{"baseVersion":1,"content":%q}`, b64("v = 2")))
+	noam.want(403, "POST", wsCompat+"import", importJSON(nbPath, "SOURCE", "PYTHON", "v = 2", true))
+	noam.want(403, "POST", wsNative+"objects/"+nbID+"/versions/1/restore", `{}`)
+	noam.want(403, "POST", wsNative+"objects/"+nbID+"/move", `{"destinationPath":"/Users/noam@example.com/stolen"}`)
+	noam.want(403, "POST", wsCompat+"delete", fmt.Sprintf(`{"path":%q}`, nbPath))
+	noam.want(403, "GET", permPath, "")
+
+	// At CAN_RUN: still cannot save, move, or delete (403).
+	mei.want(200, "PATCH", permPath, `{"access_control_list":[{"user_name":"noam@example.com","permission_level":"CAN_RUN"}]}`)
+	noam.want(403, "PUT", wsNative+"objects/"+nbID+"/content", fmt.Sprintf(`{"baseVersion":1,"content":%q}`, b64("v = 2")))
+	noam.want(403, "POST", wsCompat+"delete", fmt.Sprintf(`{"path":%q}`, nbPath))
+
+	// At CAN_EDIT: can save & restore, still cannot delete/move/manage permissions (403).
+	mei.want(200, "PATCH", permPath, `{"access_control_list":[{"user_name":"noam@example.com","permission_level":"CAN_EDIT"}]}`)
+	saved := noam.want(200, "PUT", wsNative+"objects/"+nbID+"/content", fmt.Sprintf(`{"baseVersion":1,"content":%q}`, b64("# Databricks notebook source\nv = 2\n")))
+	strict[api.WorkspaceSaveResponse](saved)
+	equal(t, "version after edit", number(saved.at("version")), "2")
+	noam.want(403, "POST", wsCompat+"delete", fmt.Sprintf(`{"path":%q}`, nbPath))
+	noam.want(403, "POST", wsNative+"objects/"+nbID+"/move", `{"destinationPath":"/Users/noam@example.com/moved"}`)
+	noam.want(403, "GET", permPath, "")
+
+	// Granting CAN_MANAGE on the folder inherits down to the notebook for the service account!
+	mei.want(200, "PATCH", "/api/2.0/permissions/directories/"+folderID, fmt.Sprintf(`{"access_control_list":[{"service_principal_name":%q,"permission_level":"CAN_MANAGE"}]}`, appID))
+	robot.want(200, "GET", permPath, "")
+	robot.want(200, "POST", wsCompat+"mkdirs", fmt.Sprintf(`{"path":%q}`, folderPath+"/from_robot"))
+
+	// Administrator can see and manage everything (including /Shared).
+	ada.want(200, "GET", permPath, "")
+	ada.want(200, "POST", wsCompat+"import", importJSON("/Shared/handbook", "SOURCE", "PYTHON", "# Databricks notebook source\n# MAGIC %md\n# MAGIC Welcome\n", false))
+	mei.want(200, "GET", wsCompat+"export?path=/Shared/handbook", "")
+	mei.want(403, "POST", wsCompat+"import", importJSON("/Shared/handbook", "SOURCE", "PYTHON", "hacked", true))
+
+	// Turning Noam's account off immediately blocks all workspace access (401).
+	noamID := s.one("SELECT user_id::text FROM users WHERE email = 'noam@example.com'")
+	s.deactivate(noamID)
+	noam.want(401, "GET", wsCompat+"get-status?path="+url.QueryEscape(nbPath), "")
+	noam.want(401, "GET", wsNative+"shared", "")
+}
+
+func TestWorkspaceVersionsRestoreRetentionAndDelete(t *testing.T) {
+	t.Parallel()
+	s, _, mei, _, _ := newPeopleSite(t)
+
+	nbPath := "/Users/mei@example.com/versioned"
+	mei.want(200, "POST", wsCompat+"import", importJSON(nbPath, "SOURCE", "PYTHON", "# Databricks notebook source\nv = 1\n", false))
+	nbID := number(mei.want(200, "GET", wsCompat+"get-status?path="+url.QueryEscape(nbPath), "").at("object_id"))
+
+	// Saving identical content does NOT create a new version.
+	same := mei.want(200, "PUT", wsNative+"objects/"+nbID+"/content", fmt.Sprintf(`{"baseVersion":1,"content":%q}`, b64("# Databricks notebook source\nv = 1\n")))
+	equal(t, "same version", number(same.at("version")), "1")
+	equal(t, "changed=false", same.at("changed"), false)
+
+	// Saving different content creates v2; stale baseVersion returns 409 and overwrites nothing.
+	v2 := mei.want(200, "PUT", wsNative+"objects/"+nbID+"/content", fmt.Sprintf(`{"baseVersion":1,"content":%q}`, b64("# Databricks notebook source\nv = 2\n")))
+	equal(t, "v2", number(v2.at("version")), "2")
+	equal(t, "changed=true", v2.at("changed"), true)
+	mei.want(409, "PUT", wsNative+"objects/"+nbID+"/content", fmt.Sprintf(`{"baseVersion":1,"content":%q}`, b64("# Databricks notebook source\nv = stale\n")))
+
+	// Restoring v1 creates v3 so v2 is NOT lost.
+	v3 := mei.want(200, "POST", wsNative+"objects/"+nbID+"/versions/1/restore", `{"baseVersion":2}`)
+	equal(t, "restored creates v3", number(v3.at("version")), "3")
+	equal(t, "v3 content equals v1", mustUnb64(t, mei.want(200, "GET", wsCompat+"export?path="+url.QueryEscape(nbPath), "").at("content")), "# Databricks notebook source\nv = 1\n")
+
+	vers := mei.want(200, "GET", wsNative+"objects/"+nbID+"/versions", "")
+	strict[api.WorkspaceVersionList](vers)
+	equal(t, "3 versions listed", len(vers.at("versions").([]any)), 3)
+	v2Content := mei.want(200, "GET", wsNative+"objects/"+nbID+"/versions/2", "")
+	strict[api.WorkspaceVersionContent](v2Content)
+	equal(t, "v2 preserved", mustUnb64(t, v2Content.at("content")), "# Databricks notebook source\nv = 2\n")
+
+	// Retention: versions older than 30 days beyond the last 100 are pruned and their orphaned blobs GC'd.
+	// Insert 102 synthetic old versions via SQL, then trigger a save to prune.
+	for i := 4; i <= 105; i++ {
+		body := fmt.Sprintf(`{"format_version":1,"language":"PYTHON","cells":[{"cell_type":"code","source":"old=%d"}]}`, i)
+		s.exec(`INSERT INTO workspace_contents (content_hash, content, size_bytes) VALUES (sha256($1::bytea), $1::bytea, octet_length($1::bytea)) ON CONFLICT DO NOTHING`, body)
+		s.exec(`INSERT INTO workspace_versions (object_id, version, content_hash, saved_by, saved_at) VALUES ($1, $2, sha256($3::bytea), $4, now() - interval '45 days')`, nbID, i, body, s.mei)
+	}
+	s.exec(`UPDATE workspace_objects SET current_version = 105 WHERE object_id = $1`, nbID)
+	// Also backdate v1..v3 beyond 30 days so only the newest 100 survive (versions 7..106).
+	s.exec(`UPDATE workspace_versions SET saved_at = now() - interval '45 days' WHERE object_id = $1`, nbID)
+
+	mei.want(200, "PUT", wsNative+"objects/"+nbID+"/content", fmt.Sprintf(`{"baseVersion":105,"content":%q}`, b64("# Databricks notebook source\nv = 106\n")))
+	if n := s.count("SELECT count(*) FROM workspace_versions WHERE object_id = " + nbID); n != 100 {
+		t.Errorf("versions after retention pruning = %d, want 100", n)
+	}
+
+	// Non-empty folder delete requires recursive=true and cleans up all versions & orphaned contents.
+	mei.want(200, "POST", wsCompat+"mkdirs", `{"path":"/Users/mei@example.com/deltree/child"}`)
+	mei.want(200, "POST", wsCompat+"import", importJSON("/Users/mei@example.com/deltree/child/f.txt", "RAW", "", "unique-blob-to-gc-12345", false))
+	delErr := mei.want(400, "POST", wsCompat+"delete", `{"path":"/Users/mei@example.com/deltree","recursive":false}`)
+	equal(t, "non-empty error_code", delErr.at("error_code"), "DIRECTORY_NOT_EMPTY")
+	mei.want(200, "POST", wsCompat+"delete", `{"path":"/Users/mei@example.com/deltree","recursive":true}`)
+	mei.want(404, "GET", wsCompat+"get-status?path=/Users/mei@example.com/deltree/child/f.txt", "")
+	if n := s.count("SELECT count(*) FROM workspace_contents WHERE content = 'unique-blob-to-gc-12345'::bytea"); n != 0 {
+		t.Errorf("orphaned content blob still in workspace_contents (%d rows)", n)
+	}
+}
+
+func TestWorkspaceConcurrentSavesMoveAndSelfMove(t *testing.T) {
+	t.Parallel()
+	_, _, mei, _, _ := newPeopleSite(t)
+
+	mei.want(200, "POST", wsCompat+"mkdirs", `{"path":"/Users/mei@example.com/parent/child"}`)
+	mei.want(200, "POST", wsCompat+"mkdirs", `{"path":"/Users/mei@example.com/dest"}`)
+	parentID := number(mei.want(200, "GET", wsCompat+"get-status?path=/Users/mei@example.com/parent", "").at("object_id"))
+
+	// Folder moved into itself or its descendant -> 400.
+	mei.want(400, "POST", wsNative+"objects/"+parentID+"/move", `{"destinationPath":"/Users/mei@example.com/parent/self"}`)
+	mei.want(400, "POST", wsNative+"objects/"+parentID+"/move", `{"destinationPath":"/Users/mei@example.com/parent/child/self"}`)
+
+	nbPath := "/Users/mei@example.com/parent/race_nb"
+	mei.want(200, "POST", wsCompat+"import", importJSON(nbPath, "SOURCE", "PYTHON", "# Databricks notebook source\nstart = 0\n", false))
+	nbID := number(mei.want(200, "GET", wsCompat+"get-status?path="+url.QueryEscape(nbPath), "").at("object_id"))
+
+	// Two saves at the same time from baseVersion=1: exactly one gets 200, the other gets 409!
+	var wg sync.WaitGroup
+	codes := make([]int, 2)
+	for i := range 2 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			body := fmt.Sprintf(`{"baseVersion":1,"content":%q}`, b64(fmt.Sprintf("# Databricks notebook source\nwinner = %d\n", idx)))
+			st, err := mei.send("PUT", wsNative+"objects/"+nbID+"/content", body)
+			if err != nil {
+				t.Errorf("save %d: %v", idx, err)
+				return
+			}
+			codes[idx] = st
+		}(i)
+	}
+	wg.Wait()
+	okCount, conflictCount := 0, 0
+	for _, c := range codes {
+		if c == 200 {
+			okCount++
+		} else if c == 409 {
+			conflictCount++
+		}
+	}
+	if okCount != 1 || conflictCount != 1 {
+		t.Errorf("concurrent saves statuses = %v, want one 200 and one 409", codes)
+	}
+
+	// Move while someone saves concurrently: both succeed (zero deadlocks, valid final state).
+	var wg2 sync.WaitGroup
+	var saveCode, moveCode int
+	wg2.Add(2)
+	go func() {
+		defer wg2.Done()
+		st, err := mei.send("PUT", wsNative+"objects/"+nbID+"/content", fmt.Sprintf(`{"baseVersion":2,"content":%q}`, b64("# Databricks notebook source\nafter_move = 1\n")))
+		if err != nil {
+			t.Errorf("concurrent save: %v", err)
+			return
+		}
+		saveCode = st
+	}()
+	go func() {
+		defer wg2.Done()
+		st, err := mei.send("POST", wsNative+"objects/"+nbID+"/move", `{"destinationPath":"/Users/mei@example.com/dest/renamed_nb"}`)
+		if err != nil {
+			t.Errorf("concurrent move: %v", err)
+			return
+		}
+		moveCode = st
+	}()
+	wg2.Wait()
+	if saveCode != 200 || moveCode != 200 {
+		t.Errorf("concurrent move+save: save=%d move=%d, want 200 & 200", saveCode, moveCode)
+	}
+	moved := mei.want(200, "GET", wsCompat+"get-status?path=/Users/mei@example.com/dest/renamed_nb", "")
+	equal(t, "moved id unchanged", number(moved.at("object_id")), nbID)
+	mei.want(404, "GET", wsCompat+"get-status?path="+url.QueryEscape(nbPath), "")
+}
+
+// TestWorkspaceLosingARightWhileAChangeWaits proves that permission checks happen
+// AFTER locking the row in objects inside the transaction (mirroring
+// TestLosingARightWhileAChangeWaits in clusters_test.go).
+func TestWorkspaceLosingARightWhileAChangeWaits(t *testing.T) {
+	t.Parallel()
+	s, _, mei, noam, _ := newPeopleSite(t)
+
+	nbPath := "/Users/mei@example.com/locked_nb"
+	mei.want(200, "POST", wsCompat+"import", importJSON(nbPath, "SOURCE", "PYTHON", "# Databricks notebook source\noriginal = 1\n", false))
+	nbID := number(mei.want(200, "GET", wsCompat+"get-status?path="+url.QueryEscape(nbPath), "").at("object_id"))
+	mei.want(200, "PATCH", "/api/2.0/permissions/notebooks/"+nbID, `{"access_control_list":[{"user_name":"noam@example.com","permission_level":"CAN_EDIT"}]}`)
+
+	tx, err := s.db.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+
+	// Simulate permissions service revoking Noam's grant while holding FOR UPDATE lock on objects.
+	if _, err := tx.Exec(t.Context(), "SELECT FROM objects WHERE kind = 'notebooks' AND id = $1 FOR UPDATE", nbID); err != nil {
+		t.Fatal(err)
+	}
+	noamID := s.one("SELECT user_id::text FROM users WHERE email = 'noam@example.com'")
+	if _, err := tx.Exec(t.Context(), "DELETE FROM object_grants WHERE kind = 'notebooks' AND id = $1 AND user_id = $2", nbID, noamID); err != nil {
+		t.Fatal(err)
+	}
+
+	answered := make(chan int, 1)
+	go func() {
+		status, _ := noam.send("PUT", wsNative+"objects/"+nbID+"/content", fmt.Sprintf(`{"baseVersion":1,"content":%q}`, b64("# Databricks notebook source\nstolen = 1\n")))
+		answered <- status
+	}()
+
+	for waits := false; !waits && len(answered) == 0; time.Sleep(time.Millisecond) {
+		if err := s.db.QueryRow(t.Context(), "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock')").Scan(&waits); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if status := <-answered; status != 404 {
+		t.Errorf("save after losing right gave %d, want 404", status)
+	}
+	// Original version 1 must remain untouched.
+	got := mustUnb64(t, mei.want(200, "GET", wsCompat+"export?path="+url.QueryEscape(nbPath), "").at("content"))
+	equal(t, "content untouched", got, "# Databricks notebook source\noriginal = 1\n")
+}
+
+// Keep strconv referenced even if refactored.
+var _ = strconv.Itoa

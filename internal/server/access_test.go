@@ -48,7 +48,7 @@ func TestWhoMayUseOperations(t *testing.T) {
 				seen++
 				continue
 			}
-			address := strings.NewReplacer("{userId}", s.ada, "{groupId}", "1", "{tokenId}", "1").Replace(path)
+			address := strings.NewReplacer("{userId}", s.ada, "{groupId}", "1", "{tokenId}", "1", "{objectId}", "1", "{version}", "1").Replace(path)
 			stranger.want(401, strings.ToUpper(method), address, "{}")
 			if slices.Contains(adminOperations, op) {
 				seen++

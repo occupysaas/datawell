@@ -1,6 +1,6 @@
 # The compatible API
 
-`api/compatible.json` describes the operations that programs written for Databricks call and that DataWell will have. Each roadmap item builds its own. **So far, those for people, groups, service accounts, tokens, permissions (A1) and clusters (K1) work.** The others answer 404 with `ENDPOINT_NOT_FOUND`. [Decisions](decisions.md) says what DataWell does where the sources leave something open.
+`api/compatible.json` describes the operations that programs written for Databricks call and that DataWell will have. Each roadmap item builds its own. **So far, those for people, groups, service accounts, tokens, permissions (A1), clusters (K1), and workspace folders and notebooks (B1) work.** The others answer 404 with `ENDPOINT_NOT_FOUND`. [Decisions](decisions.md) says what DataWell does where the sources leave something open.
 
 ## Which operations
 
@@ -26,6 +26,15 @@ curl -H 'Authorization: Bearer x' 'http://127.0.0.1:8099/api/2.0/workspace/list?
 ```
 
 It remembers nothing, and lists hold one thing.
+
+## Notebook source format (B1)
+
+Rules for Databricks' `SOURCE` text format come from Databricks' public documentation on exporting and importing notebooks:
+
+- A source file begins with `<prefix> Databricks notebook source`, where `<prefix>` is `#` (Python, R), `--` (SQL), or `//` (Scala).
+- Cells are separated by `<prefix> COMMAND ----------` lines outside multiline string literals.
+- Cells in another language (such as `%md`, `%sql`, `%python`, `%scala`, `%r`, `%sh`, `%fs`, `%run`) prefix each line with `<prefix> MAGIC ` (or `<prefix> MAGIC` for blank lines).
+- Outputs are omitted when exporting to `SOURCE`, because the text format has no output section.
 
 ## Differences to know
 

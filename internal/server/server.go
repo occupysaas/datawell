@@ -20,6 +20,7 @@ import (
 	"github.com/occupysaas/datawell/internal/people"
 	"github.com/occupysaas/datawell/internal/s3"
 	"github.com/occupysaas/datawell/internal/scim"
+	"github.com/occupysaas/datawell/internal/workspace"
 )
 
 // Config is what the server needs.
@@ -88,6 +89,7 @@ func New(c Config) (http.Handler, error) {
 	(&scim.Service{DB: c.DB, Auth: accounts}).Routes(mux)
 	(&access.Service{DB: c.DB, Auth: accounts}).Routes(mux)
 	(&compute.Service{DB: c.DB, Auth: accounts, Runner: c.Runner}).Routes(mux)
+	(&workspace.Service{DB: c.DB, Auth: accounts}).Routes(mux)
 	// API paths never fall back to the web app: a client that asks for a
 	// missing endpoint must not get a page with status 200.
 	// Programs also look for their settings under /.well-known/.

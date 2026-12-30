@@ -1,0 +1,277 @@
+package notebook
+
+import (
+	"bytes"
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func TestParseAndFormatSourceRoundTrip(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name      string
+		lang      Language
+		input     string
+		wantCells int
+		wantOut   string
+	}{
+		{
+			name:      "empty notebook",
+			lang:      LanguagePython,
+			input:     "# Databricks notebook source\n",
+			wantCells: 0,
+			wantOut:   "# Databricks notebook source\n",
+		},
+		{
+			name:      "completely empty input",
+			lang:      LanguagePython,
+			input:     "",
+			wantCells: 0,
+			wantOut:   "# Databricks notebook source\n",
+		},
+		{
+			name:      "one python cell without header or final newline",
+			lang:      LanguagePython,
+			input:     "x = 1 + 2",
+			wantCells: 1,
+			wantOut:   "# Databricks notebook source\nx = 1 + 2\n",
+		},
+		{
+			name: "multi-cell python with sql and markdown magic",
+			lang: LanguagePython,
+			input: strings.Join([]string{
+				"# Databricks notebook source",
+				"a = 1",
+				"b = 2",
+				"# COMMAND ----------",
+				"# MAGIC %md",
+				"# MAGIC # Report",
+				"# MAGIC",
+				"# MAGIC Summary line.",
+				"# COMMAND ----------",
+				"# MAGIC %sql",
+				"# MAGIC SELECT 1 AS ok",
+				"",
+			}, "\n"),
+			wantCells: 3,
+			wantOut: strings.Join([]string{
+				"# Databricks notebook source",
+				"a = 1",
+				"b = 2",
+				"# COMMAND ----------",
+				"# MAGIC %md",
+				"# MAGIC # Report",
+				"# MAGIC",
+				"# MAGIC Summary line.",
+				"# COMMAND ----------",
+				"# MAGIC %sql",
+				"# MAGIC SELECT 1 AS ok",
+				"",
+			}, "\n"),
+		},
+		{
+			name: "separator inside python triple-quoted string stays one cell",
+			lang: LanguagePython,
+			input: strings.Join([]string{
+				"# Databricks notebook source",
+				`doc = """`,
+				"# COMMAND ----------",
+				`"""`,
+				"print(doc)",
+				"# COMMAND ----------",
+				"second = True",
+				"",
+			}, "\n"),
+			wantCells: 2,
+			wantOut: strings.Join([]string{
+				"# Databricks notebook source",
+				`doc = """`,
+				"# COMMAND ----------",
+				`"""`,
+				"print(doc)",
+				"# COMMAND ----------",
+				"second = True",
+				"",
+			}, "\n"),
+		},
+		{
+			name: "windows line endings normalized cleanly",
+			lang: LanguageSQL,
+			input: "-- Databricks notebook source\r\nSELECT 1\r\n-- COMMAND ----------\r\n" +
+				"-- MAGIC %python\r\n-- MAGIC print('hi')\r\n",
+			wantCells: 2,
+			wantOut: "-- Databricks notebook source\nSELECT 1\n-- COMMAND ----------\n" +
+				"-- MAGIC %python\n-- MAGIC print('hi')\n",
+		},
+		{
+			name:      "scala notebook with separator inside raw string",
+			lang:      LanguageScala,
+			input:     "// Databricks notebook source\nval s = \"\"\"\n// COMMAND ----------\n\"\"\"\n// COMMAND ----------\nprintln(s)",
+			wantCells: 2,
+			wantOut:   "// Databricks notebook source\nval s = \"\"\"\n// COMMAND ----------\n\"\"\"\n// COMMAND ----------\nprintln(s)\n",
+		},
+		{
+			name:      "R notebook with magic",
+			lang:      LanguageR,
+			input:     "# Databricks notebook source\nx <- c(1, 2, 3)\n# COMMAND ----------\n# MAGIC %md\n# MAGIC Notes\n",
+			wantCells: 2,
+			wantOut:   "# Databricks notebook source\nx <- c(1, 2, 3)\n# COMMAND ----------\n# MAGIC %md\n# MAGIC Notes\n",
+		},
+		{
+			name:      "U+0000 preserved in source",
+			lang:      LanguagePython,
+			input:     "# Databricks notebook source\ns = \"a\x00b\"\n",
+			wantCells: 1,
+			wantOut:   "# Databricks notebook source\ns = \"a\x00b\"\n",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			doc, err := ParseSource([]byte(tc.input), tc.lang)
+			if err != nil {
+				t.Fatalf("ParseSource: %v", err)
+			}
+			if len(doc.Cells) != tc.wantCells {
+				t.Fatalf("cells = %d, want %d (%+v)", len(doc.Cells), tc.wantCells, doc.Cells)
+			}
+			// Round-trip through JSON storage bytes (proving U+0000 survives).
+			encoded, err := EncodeDocument(doc)
+			if err != nil {
+				t.Fatalf("EncodeDocument: %v", err)
+			}
+			decoded, err := ParseDocument(encoded)
+			if err != nil {
+				t.Fatalf("ParseDocument: %v", err)
+			}
+			got, err := FormatSource(decoded)
+			if err != nil {
+				t.Fatalf("FormatSource: %v", err)
+			}
+			if string(got) != tc.wantOut {
+				t.Errorf("round-trip mismatch:\ngot:\n%q\nwant:\n%q", string(got), tc.wantOut)
+			}
+		})
+	}
+}
+
+func TestDocumentPreservesUnknownFieldsOutputsAndNul(t *testing.T) {
+	t.Parallel()
+	raw := []byte(`{
+		"format_version": 1,
+		"language": "PYTHON",
+		"custom_top": {"nested": [1, 2, 3]},
+		"cells": [
+			{
+				"id": "cell-1",
+				"cell_type": "code",
+				"source": "x = \"nul:\u0000\"",
+				"outputs": [{"output_type": "stream", "text": "<script>alert(1)</script>"}],
+				"attachments": {"img.png": {"image/png": "AAAA"}},
+				"future_cell_field": "keep-me"
+			}
+		]
+	}`)
+	doc, err := ParseDocument(raw)
+	if err != nil {
+		t.Fatalf("ParseDocument: %v", err)
+	}
+	if !strings.Contains(doc.Cells[0].Source, "\x00") {
+		t.Fatalf("U+0000 lost in cell source: %q", doc.Cells[0].Source)
+	}
+	encoded, err := EncodeDocument(doc)
+	if err != nil {
+		t.Fatalf("EncodeDocument: %v", err)
+	}
+	var check map[string]any
+	if err := json.Unmarshal(encoded, &check); err != nil {
+		t.Fatalf("unmarshal encoded: %v", err)
+	}
+	if check["custom_top"] == nil {
+		t.Errorf("unknown top-level field dropped: %s", encoded)
+	}
+	cells := check["cells"].([]any)
+	cell0 := cells[0].(map[string]any)
+	if cell0["future_cell_field"] != "keep-me" {
+		t.Errorf("unknown cell field dropped: %s", encoded)
+	}
+	if len(cell0["outputs"].([]any)) != 1 {
+		t.Errorf("outputs dropped: %s", encoded)
+	}
+	if cell0["attachments"] == nil {
+		t.Errorf("attachments dropped: %s", encoded)
+	}
+	// Formatting to SOURCE omits outputs cleanly.
+	src, err := FormatSource(doc)
+	if err != nil {
+		t.Fatalf("FormatSource: %v", err)
+	}
+	if bytes.Contains(src, []byte("<script>")) {
+		t.Errorf("SOURCE export leaked output: %s", src)
+	}
+}
+
+func TestDetectSourceHeader(t *testing.T) {
+	t.Parallel()
+	if lang, ok := DetectSourceHeader([]byte("# Databricks notebook source\nx=1")); !ok || lang != LanguagePython {
+		t.Errorf("python header = %q %v", lang, ok)
+	}
+	if lang, ok := DetectSourceHeader([]byte("-- Databricks notebook source\r\nSELECT 1")); !ok || lang != LanguageSQL {
+		t.Errorf("sql header = %q %v", lang, ok)
+	}
+	if lang, ok := DetectSourceHeader([]byte("// Databricks notebook source\nval x = 1")); !ok || lang != LanguageScala {
+		t.Errorf("scala header = %q %v", lang, ok)
+	}
+	if _, ok := DetectSourceHeader([]byte("plain text file")); ok {
+		t.Errorf("plain text falsely detected as notebook")
+	}
+	if _, ok := DetectSourceHeader([]byte{0xff, 0xfe, 0x00}); ok {
+		t.Errorf("binary bytes falsely detected as notebook")
+	}
+}
+
+func FuzzParseSource(f *testing.F) {
+	f.Add([]byte("# Databricks notebook source\nprint(1)\n# COMMAND ----------\n# MAGIC %sql\n# MAGIC SELECT 1\n"), 0)
+	f.Add([]byte("-- Databricks notebook source\r\nSELECT 1\r\n-- COMMAND ----------\r\n"), 1)
+	f.Add([]byte("// Databricks notebook source\nval s = \"\"\"\n// COMMAND ----------\n"), 2)
+	f.Add([]byte("a\x00b\n# COMMAND ----------\n"), 3)
+	langs := []Language{LanguagePython, LanguageSQL, LanguageScala, LanguageR}
+	f.Fuzz(func(t *testing.T, data []byte, idx int) {
+		if idx < 0 {
+			idx = -idx
+		}
+		lang := langs[idx%len(langs)]
+		doc, err := ParseSource(data, lang)
+		if err != nil {
+			return
+		}
+		out, err := FormatSource(doc)
+		if err != nil {
+			t.Fatalf("FormatSource failed on parsed doc: %v", err)
+		}
+		if _, err := ParseSource(out, lang); err != nil {
+			t.Fatalf("re-parsing formatted source failed: %v", err)
+		}
+	})
+}
+
+func FuzzParseDocument(f *testing.F) {
+	f.Add([]byte(`{"format_version":1,"language":"PYTHON","cells":[{"cell_type":"code","source":"x=1"}]}`))
+	f.Add([]byte(`{}`))
+	f.Add([]byte(`not json`))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		doc, err := ParseDocument(data)
+		if err != nil {
+			return
+		}
+		enc, err := EncodeDocument(doc)
+		if err != nil {
+			t.Fatalf("EncodeDocument failed: %v", err)
+		}
+		if _, err := ParseDocument(enc); err != nil {
+			t.Fatalf("re-parsing encoded document failed: %v", err)
+		}
+	})
+}
