@@ -22,6 +22,7 @@ Work out each item's status with the rules in [the roadmap](docs/paths/README.md
 ## Rules that are easy to miss
 
 - **Run full test suites in GitHub Actions.** A few tests, formatting, type checks and builds are fine locally.
+- **Read [the rules for user code](docs/user-code.md)** before touching runs, notebooks, output, tokens or `compose.yaml`.
 - **Never add a required test that measures time.**
 - Wait for a CI run with a blocking command such as `gh run watch`, not by polling it repeatedly.
 - **Never open the code of `databricks/cli`,** and never run that tool against DataWell. Its licence allows use only with Databricks' own services.

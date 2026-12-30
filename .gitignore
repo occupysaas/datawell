@@ -1,0 +1,9 @@
+/datawell
+node_modules/
+/web/dist/*
+!/web/dist/.gitkeep
+/web/test-results/
+/web/playwright-report/
+.env
+__pycache__/
+/web/e2e/.session.json

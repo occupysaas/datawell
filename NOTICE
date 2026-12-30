@@ -4,3 +4,14 @@ Copyright 2026 The DataWell Authors
 This product is an independent implementation. It is not affiliated with,
 endorsed by, or derived from Databricks. "Databricks" is a trademark of
 Databricks, Inc. and is used here only to describe compatibility.
+
+Parts of the server and the web app come from the sibling projects
+occupysaas/whisperwell and occupysaas/gidora, under the Apache License, Version
+2.0. docs/siblings.md records the commits.
+
+The web app includes the font Glacial Indifference (Regular and Bold, in WOFF2
+format) in web/src/assets/fonts/, taken from the sibling project
+occupysaas/zeroauthy. Copyright 2019 Alfredo Marco Pradil
+(https://hanken.co/), with Reserved Font Name "Glacial Indifference", licensed
+under the SIL Open Font License, Version 1.1. The license is in
+web/src/assets/fonts/OFL.txt and is included in every build.
