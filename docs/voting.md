@@ -30,6 +30,6 @@ The numbers are only names, not an order.
 
 ## How votes count
 
-Votes help the maintainer choose, along with how much work an item is, what it needs first, and what [small data teams](paths/f2-interviews.md) say. The item with the most votes doesn't always come next.
+Votes help the maintainer choose, along with how much work an item is and what it needs first. The item with the most votes doesn't always come next.
 
 Once an item is scheduled, it gets a brief on the [roadmap](paths/README.md) and an issue labelled `path` that people can claim. Its vote issue closes with a link there, and its votes stay readable.

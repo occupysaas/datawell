@@ -4,7 +4,7 @@ Issue: [#40](https://github.com/occupysaas/datawell/issues/40)
 
 - **Area:** Release
 - **Size:** Medium
-- **Needs:** [L1](l1-release-pipeline.md), [L2](l2-security-review.md)
+- **Needs:** [L1](l1-release-pipeline.md), [L2](l2-security-review.md), [S2](s2-suite-sign-in-alerts.md)
 - **For 0.1.0:** yes
 - **Notes:** maintainer-only
 

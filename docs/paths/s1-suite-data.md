@@ -1,4 +1,4 @@
-# S1: Data from the rest of the suite
+# S1: Data from the other nine products
 
 Issue: [#32](https://github.com/occupysaas/datawell/issues/32)
 
@@ -11,12 +11,28 @@ Issue: [#32](https://github.com/occupysaas/datawell/issues/32)
 
 If this seems to need more, raise it on the issue rather than widening the item.
 
-- Copy Gidora, SalesCompel, Servidora and Greetwell data into tables on a schedule, through their APIs.
-- SereneHR only with an administrator's choice of fields, never pay or medical data by default.
+- Copy data into tables on a schedule, through each product's own API:
+
+| Product | For example |
+|---|---|
+| Zeroauthy | people, organizations and sign-in logs |
+| Whisperwell | public channels, topics and message counts |
+| SereneHR | people and time off, only the fields that an administrator picks |
+| Greetwell | contacts and conversations |
+| SalesCompel | accounts, contacts, opportunities and own objects |
+| Signxline | envelopes and their status, not the documents |
+| Gidora | projects, issues and their history |
+| Sophidora | spaces, pages and labels |
+| Servidora | incidents, requests and other tables |
+
+- **One table of people** that joins what the products know about the same employee or user: employees from SereneHR, accounts from Zeroauthy, and who does what in the others. Reports about people start from there.
+- **Data from a product of your own,** from its PostgreSQL database or its API, with a copy per day so that people can ask how things changed. A site with a few million rows is the example to test with.
+- One shared part for sign-in, pages, limits and picking up where the last run stopped, so that a product takes little code. One pull request per product.
+- Never pay, medical data, private messages, passwords or keys by default.
 
 ## Out of scope
 
-- Reading their databases directly.
+- Reading the nine products' databases directly.
 
 ## Code areas
 
@@ -25,6 +41,9 @@ If this seems to need more, raise it on the issue rather than widening the item.
 ## Decisions needed
 
 - How access in the source is kept in the tables.
+- How to recognize the same person in two products, without mixing up two people who share an email address or a name.
+- Whether the other products also read people from DataWell, and how. Until that is decided, data only comes in.
+- Which product comes first. A product whose API lacks something gets an issue in its own repository.
 
 ## How to start
 

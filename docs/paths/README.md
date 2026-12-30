@@ -9,7 +9,6 @@ Ideas that aren't planned yet are on [the voting page](../voting.md).
 ## Free on day one
 
 - [F1](f1-source-policy.md) Source policy and project rules (maintainer-only)
-- [F2](f2-interviews.md) Talk to small data teams (maintainer-only)
 
 Merging F1 frees [F3](f3-skeleton-from-gidora.md) (Server and app skeleton from Gidora), [F4](f4-local-stack.md) (Spark, Unity Catalog and storage together) and [P3](p3-compare-tool.md) (Compare with a free Databricks account).
 
@@ -26,10 +25,9 @@ gh issue list -R occupysaas/datawell --label path --state open --limit 100
 | Item | Size | Needs | 0.1.0 | Issue |
 |---|---|---|---|---|
 | [F1 Source policy and project rules](f1-source-policy.md) (maintainer-only) | Small | nothing | yes | [#1](https://github.com/occupysaas/datawell/issues/1) |
-| [F2 Talk to small data teams](f2-interviews.md) (maintainer-only) | Small | nothing | yes | [#2](https://github.com/occupysaas/datawell/issues/2) |
 | [F3 Server and app skeleton from Gidora](f3-skeleton-from-gidora.md) | Large | F1 | yes | [#3](https://github.com/occupysaas/datawell/issues/3) |
 | [F4 Spark, Unity Catalog and storage together](f4-local-stack.md) | Large | F1 | yes | [#4](https://github.com/occupysaas/datawell/issues/4) |
-| [F5 API contract and mock server](f5-api-contract.md) | Large | F2, F3, F4 | yes | [#5](https://github.com/occupysaas/datawell/issues/5) |
+| [F5 API contract and mock server](f5-api-contract.md) | Large | F3, F4 | yes | [#5](https://github.com/occupysaas/datawell/issues/5) |
 
 ### Access
 
@@ -96,7 +94,8 @@ gh issue list -R occupysaas/datawell --label path --state open --limit 100
 
 | Item | Size | Needs | 0.1.0 | Issue |
 |---|---|---|---|---|
-| [S1 Data from the rest of the suite](s1-suite-data.md) | Large | J2, C4 | later | [#32](https://github.com/occupysaas/datawell/issues/32) |
+| [S1 Data from the other nine products](s1-suite-data.md) | Large | J2, C4 | later | [#32](https://github.com/occupysaas/datawell/issues/32) |
+| [S2 Sign in with Zeroauthy, alerts in Whisperwell](s2-suite-sign-in-alerts.md) | Medium | J2 | yes | [#64](https://github.com/occupysaas/datawell/issues/64) |
 
 ### Moving from Databricks
 
@@ -120,7 +119,7 @@ gh issue list -R occupysaas/datawell --label path --state open --limit 100
 |---|---|---|---|---|
 | [L1 Release pipeline](l1-release-pipeline.md) | Medium | F3 | yes | [#38](https://github.com/occupysaas/datawell/issues/38) |
 | [L2 Security review](l2-security-review.md) (maintainer-only) | Large | I3, P1, J3, B3, B4, A3 | yes | [#39](https://github.com/occupysaas/datawell/issues/39) |
-| [L3 Release 0.1.0](l3-release-0-1-0.md) (maintainer-only) | Medium | L1, L2 | yes | [#40](https://github.com/occupysaas/datawell/issues/40) |
+| [L3 Release 0.1.0](l3-release-0-1-0.md) (maintainer-only) | Medium | L1, L2, S2 | yes | [#40](https://github.com/occupysaas/datawell/issues/40) |
 
 ## Claiming
 
