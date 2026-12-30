@@ -30,9 +30,11 @@ Images are pinned by digest. Change versions together, and only when `check.sh` 
 
 ### Why not RustFS 1.1.0
 
-Before Delta creates a table, it asks for files that don't exist yet. For a key that may list one folder only, RustFS 1.1.0 answers 403 (refused) instead of 404 (not there), and Delta gives up. [Their change](https://github.com/rustfs/rustfs/pull/9569) checks the right to list without saying which folder it is about. With a key that may list everything, 1.1.0 answers 404.
+Delta can't create tables on it. Before Delta creates a table, it asks for files that don't exist yet. Unity Catalog's keys may list one table's folder only, and for such a key RustFS 1.1.0 answers 403 (refused) instead of 404 (not there). Delta then gives up. With a key that may list everything, 1.1.0 answers 404.
 
-1.0.7 has published security problems that 1.1.0 fixes. The two that concern permissions need something that we don't use: [bucket policies](https://github.com/rustfs/rustfs/security/advisories/GHSA-5w3q-7xwp-p66h) and [policies with variables](https://github.com/rustfs/rustfs/security/advisories/GHSA-8j3r-vh3g-cf53). Don't add either. The rest concern the Swift interface, the console, storage tiers, quotas, legal holds, RustFS's own table catalog and recovery after interrupted deletes. **Move to a fixed version before the first release (L1).**
+RustFS does this [on purpose](https://github.com/rustfs/rustfs/pull/9569), and its tests expect it, so don't wait for a RustFS version that changes it. Everpure FlashBlade answers the same way, and Unity Catalog has [an open report](https://github.com/unitycatalog/unitycatalog/issues/2576) about creating Iceberg tables there. The [proposed fix](https://github.com/unitycatalog/unitycatalog/pull/2888) covers Iceberg files that the catalog writes itself, not Delta tables that Spark writes. We haven't tested what Amazon S3 answers.
+
+1.0.7 has published security problems that 1.1.0 fixes. The two that concern permissions need something that we don't use: [bucket policies](https://github.com/rustfs/rustfs/security/advisories/GHSA-5w3q-7xwp-p66h) and [policies with variables](https://github.com/rustfs/rustfs/security/advisories/GHSA-8j3r-vh3g-cf53). Don't add either. The rest concern the Swift interface, the console, storage tiers, quotas, legal holds, RustFS's own table catalog and recovery after interrupted deletes. **Before the first release (L1), move to a version without these problems.** That needs a change in Unity Catalog or Delta, or another storage server.
 
 ## How access works
 
