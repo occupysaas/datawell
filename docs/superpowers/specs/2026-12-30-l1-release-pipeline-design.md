@@ -1,6 +1,6 @@
 # L1: Release pipeline
 
-Status: **waits for the maintainer's approval.** Built overnight on 2026-12-30, after the maintainer asked for work to go on. This page is both spec and plan.
+Status: **approved by the maintainer on 2026-12-30,** after it was built. This page is both spec and plan.
 
 ## Intent
 
