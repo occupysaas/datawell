@@ -5,3 +5,4 @@ Nothing has been released yet.
 ## Unreleased
 
 - Sign in with a password or an OpenID Connect provider, and manage people and groups.
+- Give groups rights, and add service accounts for programs, with tokens that end. The compatible API can do the same.
