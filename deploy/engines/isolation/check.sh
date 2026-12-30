@@ -91,12 +91,10 @@ for what in programs memory; do
 	if [[ "$said" == *"got it all"* ]] || { [ "$code" = 0 ] && [[ "$said" != *"was refused"* ]]; }; then fail "$what: $said"; fi
 	echo "ok    $what are limited, exit status $code: ${said:0:120}"
 	ask spark ben
-	for _ in $(seq 10); do
-		state=$(ask GET /environments/ada)
-		[[ "$state" != *stopped* ]] || break
-		sleep 0.5
-	done
-	echo "ada is now: $state"
+	# Docker can need a moment to notice that an environment ended, so start afresh
+	# either way.
+	echo "ada is now: $(ask GET /environments/ada)"
+	expect 200 DELETE /environments/ada
 	expect 200 PUT /environments/ada '{"size":"small"}'
 	expect "200 {'id': 'ada', 'size': 'small', 'state': 'running'}" wait ada
 	ask spark ada
