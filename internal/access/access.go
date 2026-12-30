@@ -266,12 +266,14 @@ func grant(ctx context.Context, tx pgx.Tx, kind, id string, entry compatible.Iam
 }
 
 var descriptions = map[Level]string{
-	compatible.IamPermissionLevelCANUSE:    "Use it",
-	compatible.IamPermissionLevelCANREAD:   "Look at it",
-	compatible.IamPermissionLevelCANRUN:    "Look at it and run it",
-	compatible.IamPermissionLevelCANEDIT:   "Run and change it",
-	compatible.IamPermissionLevelCANMANAGE: "Everything, and decide who else may use it",
-	compatible.IamPermissionLevelISOWNER:   "It belongs to them",
+	compatible.IamPermissionLevelCANUSE:      "Use it",
+	compatible.IamPermissionLevelCANREAD:     "Look at it",
+	compatible.IamPermissionLevelCANATTACHTO: "See it and how it is doing",
+	compatible.IamPermissionLevelCANRESTART:  "Also start and terminate it",
+	compatible.IamPermissionLevelCANRUN:      "Look at it and run it",
+	compatible.IamPermissionLevelCANEDIT:     "Run and change it",
+	compatible.IamPermissionLevelCANMANAGE:   "Everything, and decide who else may use it",
+	compatible.IamPermissionLevelISOWNER:     "It belongs to them",
 }
 
 func (s *Service) levels(w http.ResponseWriter, r *http.Request, u auth.User) error {

@@ -1,6 +1,6 @@
 # The compatible API
 
-`api/compatible.json` describes the operations that programs written for Databricks call and that DataWell will have. Each roadmap item builds its own. **So far, those for people, groups, service accounts, tokens and permissions work** (A1). The others answer 404 with `ENDPOINT_NOT_FOUND`. [Decisions](decisions.md) says what DataWell does where the sources leave something open.
+`api/compatible.json` describes the operations that programs written for Databricks call and that DataWell will have. Each roadmap item builds its own. **So far, those for people, groups, service accounts, tokens, permissions (A1) and clusters (K1) work.** The others answer 404 with `ENDPOINT_NOT_FOUND`. [Decisions](decisions.md) says what DataWell does where the sources leave something open.
 
 ## Which operations
 

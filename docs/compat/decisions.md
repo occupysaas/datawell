@@ -26,3 +26,17 @@ Where the [permitted sources](../../CLEAN_ROOM.md#permitted-sources) leave somet
 | `PUT` without an owner | The owner stays. |
 | What people may do by default | Read. When something is shared with everyone, they get the lowest level that shows it: `CAN_READ`, or `SELECT` for tables. Changing and deleting has to be given to a person or group. Things that aren't shared stay hidden, and people manage what they make themselves. The maintainer chose this on 2026-12-30; B1, J1 and C2 follow it. |
 | Changing what `admins` may do | Refused. They can manage everything. |
+
+## Clusters (K1)
+
+| What | DataWell |
+|---|---|
+| What a cluster is | One environment on one machine, for one person or service account. Several workers are refused. |
+| Node types | `small` (3 GB, 2 cores), `medium` (6 GB, 4 cores) and `large` (12 GB, 8 cores). |
+| Versions | One. It is also given to programs that ask for one with long support. |
+| Who may create one | Administrators, and whoever has `allow-cluster-create`. Only administrators can make one for someone else. |
+| Permission to attach | It shows the cluster and how it is doing. Code of a second person never runs in it. |
+| Settings that DataWell can't honor | Refused, with the name of the setting. This includes `autotermination_minutes` until K2. |
+| Editing a running cluster | It starts again if its size or person changes. A new name alone doesn't interrupt it. |
+| Someone's account is turned off | Their clusters stop within about 15 seconds. |
+| A cluster that ended by itself | `TERMINATED`, with `DRIVER_UNREACHABLE` as the reason. |

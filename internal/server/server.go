@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/occupysaas/datawell/internal/access"
 	"github.com/occupysaas/datawell/internal/auth"
+	"github.com/occupysaas/datawell/internal/compute"
 	"github.com/occupysaas/datawell/internal/httpapi"
 	"github.com/occupysaas/datawell/internal/mail"
 	"github.com/occupysaas/datawell/internal/people"
@@ -37,6 +38,8 @@ type Config struct {
 	Proxies []netip.Prefix
 	// S3 is the bucket that files move to. Nil keeps every file in the database.
 	S3 *s3.Client
+	// Runner starts environments. Nil means that running code isn't set up.
+	Runner compute.Runner
 }
 
 // New returns the handler for the whole site.
@@ -84,9 +87,11 @@ func New(c Config) (http.Handler, error) {
 	(&people.Service{DB: c.DB, Auth: accounts}).Routes(mux)
 	(&scim.Service{DB: c.DB, Auth: accounts}).Routes(mux)
 	(&access.Service{DB: c.DB, Auth: accounts}).Routes(mux)
+	(&compute.Service{DB: c.DB, Auth: accounts, Runner: c.Runner}).Routes(mux)
 	// API paths never fall back to the web app: a client that asks for a
 	// missing endpoint must not get a page with status 200.
-	for _, prefix := range []string{"/datawell/", "/api/"} {
+	// Programs also look for their settings under /.well-known/.
+	for _, prefix := range []string{"/datawell/", "/api/", "/.well-known/"} {
 		mux.HandleFunc(prefix, httpapi.Handle(func(http.ResponseWriter, *http.Request) error {
 			return &httpapi.Error{Status: http.StatusNotFound, Code: "ENDPOINT_NOT_FOUND", Message: "There is nothing at this address."}
 		}))

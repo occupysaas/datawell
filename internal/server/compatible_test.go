@@ -46,14 +46,19 @@ func (s *site) robot(admin *client) (c *client, id, application string) {
 }
 
 // Whoever builds an operation of the compatible API adds it here. The rest answers 404.
-var built = map[string]string{ // who may use it: everyone, admins, or whoever may manage the object
+var built = map[string]string{ // who may use it: everyone, admins, whoever may manage the object, or someone who may see it
 	"GET /api/2.0/preview/scim/v2/Me": "everyone",
 	"POST /api/2.0/token/create":      "everyone", "GET /api/2.0/token/list": "everyone", "POST /api/2.0/token/delete": "everyone",
 	"POST /api/2.0/token-management/on-behalf-of/tokens": "admins", "GET /api/2.0/token-management/tokens": "admins",
 	"GET /api/2.0/token-management/tokens/{token_id}": "admins", "DELETE /api/2.0/token-management/tokens/{token_id}": "admins",
-	"GET /api/2.0/permissions/{request_object_type}/{request_object_id}":                  "managers",
-	"PUT /api/2.0/permissions/{request_object_type}/{request_object_id}":                  "managers",
-	"PATCH /api/2.0/permissions/{request_object_type}/{request_object_id}":                "managers",
+	"GET /api/2.0/permissions/{request_object_type}/{request_object_id}":   "managers",
+	"PUT /api/2.0/permissions/{request_object_type}/{request_object_id}":   "managers",
+	"PATCH /api/2.0/permissions/{request_object_type}/{request_object_id}": "managers",
+	"POST /api/2.1/clusters/create":                                        "admins",
+	"GET /api/2.1/clusters/list":                                           "everyone", "GET /api/2.1/clusters/list-node-types": "everyone", "GET /api/2.1/clusters/spark-versions": "everyone",
+	"POST /api/2.1/clusters/edit": "someone", "POST /api/2.1/clusters/update": "someone", "GET /api/2.1/clusters/get": "someone",
+	"POST /api/2.1/clusters/events": "someone", "POST /api/2.1/clusters/start": "someone", "POST /api/2.1/clusters/restart": "someone",
+	"POST /api/2.1/clusters/delete": "someone", "POST /api/2.1/clusters/permanent-delete": "someone",
 	"GET /api/2.0/permissions/{request_object_type}/{request_object_id}/permissionLevels": "managers",
 }
 
@@ -96,7 +101,10 @@ func TestWhoMayUseCompatibleOperations(t *testing.T) {
 			seen++
 			stranger.want(401, method, address, "{}")
 			wrong.want(401, method, address, "{}")
-			if who != "everyone" {
+			if who == "someone" {
+				mei.want(404, method, address, "{}")
+				robot.want(404, method, address, "{}")
+			} else if who != "everyone" {
 				mei.want(403, method, address, "{}")
 				robot.want(403, method, address, "{}")
 			}
