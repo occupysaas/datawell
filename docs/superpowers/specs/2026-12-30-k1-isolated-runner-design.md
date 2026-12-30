@@ -1,6 +1,6 @@
 # K1: Run code in isolation
 
-Status: waiting for the maintainer's approval. Nothing is built yet. This page is both spec and plan.
+Status: approved by the maintainer in conversation (2026-12-30), with leave to use Docker's and gVisor's public documentation for this item. Nothing is built yet. This page is both spec and plan.
 
 ## Intent
 
