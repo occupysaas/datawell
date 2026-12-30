@@ -43,4 +43,34 @@ docker compose down
 docker compose up -d --wait --wait-timeout 240 spark
 ADMIN_TOKEN=$(docker compose exec -T catalog /run.sh bin/uc-admin-token)
 docker compose run --rm -T --use-aliases check python -u /check.py again
+
+echo "The storage restarts alone and gets another address"
+address() { docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(docker compose ps -q storage)"; }
+before=$(address)
+docker compose stop storage
+# Takes the address that the storage had.
+docker compose run -d --rm --no-deps --entrypoint sleep bucket 120
+docker compose up -d --no-deps --wait storage
+[ "$(address)" != "$before" ] || { echo "The storage kept its address, so this proves nothing." >&2; exit 1; }
+# Without a key, the storage refuses with 403. The gateway alone answers 502 or 504.
+docker compose exec -T spark python3 - <<'PYTHON'
+import time
+import urllib.error
+import urllib.request
+
+for _ in range(20):
+    try:
+        status = urllib.request.urlopen("http://files:9000/datawell", timeout=10).status
+    except urllib.error.HTTPError as error:
+        status = error.code
+    except OSError as error:
+        status = error
+    if status == 403:
+        break
+    time.sleep(1)
+else:
+    raise SystemExit(f"FAILED the gateway doesn't find the storage again: {status}")
+print("ok    the gateway finds the storage again")
+PYTHON
+docker compose run --rm -T --use-aliases check python -u /check.py again
 echo "All good"
