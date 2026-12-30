@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -43,6 +44,9 @@ func (p *pretendRunner) Start(_ context.Context, id, size string) (runner.Enviro
 	if p.err != nil {
 		return runner.Environment{}, p.err
 	}
+	if e, ok := p.env[id]; ok {
+		return e, nil // as the real one does
+	}
 	p.asked = append(p.asked, "start "+size)
 	p.env[id] = runner.Environment{ID: id, Size: size, State: "running"}
 	return p.env[id], nil
@@ -64,11 +68,20 @@ func (p *pretendRunner) Stop(_ context.Context, id string) error {
 
 func (p *pretendRunner) set(err error) { p.mu.Lock(); p.err = err; p.mu.Unlock() }
 
-func (p *pretendRunner) runs(id string) bool {
+func (p *pretendRunner) runs(id string) bool { return p.of(id) != "" }
+
+// of lists the environments of a cluster.
+func (p *pretendRunner) of(id string) string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	_, ok := p.env[id]
-	return ok
+	var found []string
+	for name := range p.env {
+		if strings.HasPrefix(name, id) {
+			found = append(found, strings.TrimPrefix(name, id+"-"))
+		}
+	}
+	slices.Sort(found)
+	return strings.Join(found, ", ")
 }
 
 const (
@@ -109,6 +122,12 @@ func (c *client) state(id string) any {
 	return got.at("state")
 }
 
+func (c *client) stopped(id string) string {
+	c.site.t.Helper()
+	c.want(200, "POST", clusterPath+"delete", body(id))
+	return id
+}
+
 func body(id string) string { return fmt.Sprintf(`{"cluster_id":%q}`, id) }
 
 func TestAClusterFromStartToEnd(t *testing.T) {
@@ -130,12 +149,15 @@ func TestAClusterFromStartToEnd(t *testing.T) {
 	mei.want(400, "POST", clusterPath+"restart", body(id))
 	mei.want(200, "POST", clusterPath+"start", body(id))
 	mei.want(200, "POST", clusterPath+"update", `{"cluster_id":"`+id+`","update_mask":"cluster_name","cluster":{"cluster_name":"Sales 2","node_type_id":"large"}}`)
-	if want := "start medium, stop, start medium, stop, stop, stop, start medium"; strings.Join(p.asked, ", ") != want {
+	if want := "start medium, stop, start medium, stop, start medium"; strings.Join(p.asked, ", ") != want {
 		t.Errorf("a new name asked the runner for %v", p.asked)
 	}
 	mei.want(200, "POST", clusterPath+"edit", `{"cluster_id":"`+id+`",`+version+`,"node_type_id":"large"}`)
 	if got := mei.want(200, "GET", clusterPath+"get?cluster_id="+id, ""); got.at("node_type_id") != "large" || got.at("cluster_name") != "Sales 2" || got.at("state") != "RUNNING" {
 		t.Errorf("after the edit = %v", got.body)
+	}
+	if last := p.asked[len(p.asked)-1]; last != "start large" {
+		t.Errorf("a new size asked for %s", last)
 	}
 	events := mei.want(200, "POST", clusterPath+"events", `{"cluster_id":"`+id+`","order":"ASC","limit":4}`)
 	strict[compatible.ComputeGetEventsResponse](events)
@@ -187,10 +209,16 @@ func TestWhoMayUseACluster(t *testing.T) {
 	noam.want(403, "POST", clusterPath+"permanent-delete", body(id))
 	share("CAN_MANAGE")
 	try(map[string]int{"get": 200, "restart": 200, "edit": 200})
-	// Managing it doesn't let anyone take it over.
+	noam.want(200, "POST", clusterPath+"start", body(mei.stopped(id)))
+	// Whoever manages it can't give it to someone else, but can take it over.
 	noam.want(403, "POST", clusterPath+"edit", `{"cluster_id":"`+id+`",`+version+`,"single_user_name":"ada@example.com"}`)
 	if got := noam.want(200, "GET", clusterPath+"get?cluster_id="+id, "").at("single_user_name"); got != "mei@example.com" {
 		t.Errorf("it now belongs to %v", got)
+	}
+	before := p.of(id)
+	noam.want(200, "POST", clusterPath+"edit", `{"cluster_id":"`+id+`",`+version+`,"single_user_name":"noam@example.com"}`)
+	if p.of(id) == before {
+		t.Error("Noam got the environment that Mei's code ran in")
 	}
 }
 
@@ -213,6 +241,66 @@ func TestAnotherPersonGetsANewEnvironment(t *testing.T) {
 	mei.want(200, "POST", clusterPath+"start", body(id))
 	if got := strings.Join(p.asked, ", "); got != "stop, start small" {
 		t.Errorf("after a failed stop, asked for %s", got)
+	}
+}
+
+// The server ended after it had noted the new person, and before it asked the runner.
+func TestACrashWhileAnotherPersonTakesOver(t *testing.T) {
+	t.Parallel()
+	s, p, _, mei, noam := newComputeSite(t)
+	id := mei.cluster("")
+	if _, err := s.db.Exec(t.Context(), `WITH new AS (SELECT user_id FROM users WHERE email = 'noam@example.com'),
+		granted AS (INSERT INTO object_grants (kind, id, level, user_id) SELECT 'clusters', $1, 'CAN_MANAGE', user_id FROM new)
+		UPDATE clusters SET run = run + 1, person = (SELECT user_id FROM new), started_at = now() WHERE cluster_id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if state := noam.state(id); state != "PENDING" {
+		t.Errorf("with Mei's environment, Noam's cluster is %v", state)
+	}
+	if err := (&compute.Service{DB: s.db, Runner: p}).Tidy(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if left := p.of(id); left != "" {
+		t.Errorf("Mei's environment is left: %s", left)
+	}
+}
+
+func TestLosingARightWhileAChangeWaits(t *testing.T) {
+	t.Parallel()
+	s, p, _, mei, _ := newComputeSite(t)
+	id := mei.cluster("")
+	tx, err := s.db.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	// What the permissions API does.
+	for _, sql := range []string{"SELECT FROM objects WHERE id = $1 FOR UPDATE", "DELETE FROM object_grants WHERE id = $1"} {
+		if _, err := tx.Exec(t.Context(), sql, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	answered := make(chan int, 1)
+	go func() {
+		status := 0
+		if r, err := http.NewRequest("POST", s.url+clusterPath+"delete", strings.NewReader(body(id))); err == nil {
+			if reply, err := mei.http.Do(r); err == nil {
+				status = reply.StatusCode
+				_ = reply.Body.Close()
+			}
+		}
+		answered <- status
+	}()
+	for waits := false; !waits && len(answered) == 0; time.Sleep(time.Millisecond) {
+		if err := s.db.QueryRow(t.Context(), "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock')").Scan(&waits); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if status := <-answered; status != 404 || !p.runs(id) {
+		t.Errorf("it gave %d, still runs: %v", status, p.runs(id))
 	}
 }
 
@@ -371,9 +459,9 @@ func TestClustersThatEndedByThemselves(t *testing.T) {
 	s, p, _, mei, _ := newComputeSite(t)
 	service := &compute.Service{DB: s.db, Runner: p}
 	stopped, never, fresh := mei.cluster(""), mei.cluster(""), mei.cluster("")
-	p.env[stopped] = runner.Environment{ID: stopped, Size: "small", State: "stopped"}
-	delete(p.env, never)
-	delete(p.env, fresh) // still being made
+	p.env[stopped+"-1"] = runner.Environment{ID: stopped + "-1", Size: "small", State: "stopped"}
+	delete(p.env, never+"-1")
+	delete(p.env, fresh+"-1") // still being made
 	if _, err := s.db.Exec(t.Context(), "UPDATE clusters SET started_at = now() - interval '1 hour' WHERE cluster_id = $1", never); err != nil {
 		t.Fatal(err)
 	}
@@ -390,7 +478,7 @@ func TestClustersThatEndedByThemselves(t *testing.T) {
 	if state := mei.state(fresh); state != "PENDING" {
 		t.Errorf("one that is being made is %v", state)
 	}
-	if _, left := p.env[stopped]; left {
+	if p.runs(stopped) {
 		t.Error("an ended environment still takes a place")
 	}
 	mei.want(200, "POST", clusterPath+"start", body(never))

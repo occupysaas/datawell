@@ -53,6 +53,40 @@ type Service struct {
 
 	once  sync.Once
 	slots chan struct{}
+	mu    sync.Mutex
+	turns map[string]*turn // by cluster
+}
+
+type turn struct {
+	free    chan struct{}
+	waiting int
+}
+
+// take waits for this server's turn to change a cluster, before that costs a slot
+// and a connection to the database.
+func (s *Service) take(ctx context.Context, id string) (give func(), err error) {
+	s.mu.Lock()
+	t := s.turns[id]
+	if t == nil {
+		t = &turn{free: make(chan struct{}, 1)}
+		s.turns[id] = t
+	}
+	t.waiting++
+	s.mu.Unlock()
+	leave := func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if t.waiting--; t.waiting == 0 {
+			delete(s.turns, id)
+		}
+	}
+	select {
+	case t.free <- struct{}{}:
+		return func() { <-t.free; leave() }, nil
+	case <-ctx.Done():
+		leave()
+		return nil, ctx.Err()
+	}
 }
 
 // Routes adds the operations.
@@ -123,9 +157,14 @@ func afterwards(ctx context.Context) (context.Context, context.CancelFunc) {
 // database. The database and the runner can't change together, so without this one
 // request could undo half of another. do must use db and no other connection.
 func (s *Service) alone(ctx context.Context, id string, do func(ctx context.Context, db *pgxpool.Conn) error) error {
-	s.once.Do(func() { s.slots = make(chan struct{}, atOnce) })
+	s.once.Do(func() { s.slots, s.turns = make(chan struct{}, atOnce), map[string]*turn{} })
 	ctx, done := detached(ctx)
 	defer done()
+	give, err := s.take(ctx, id)
+	if err != nil {
+		return failed(err)
+	}
+	defer give()
 	select {
 	case s.slots <- struct{}{}:
 		defer func() { <-s.slots }()
@@ -159,7 +198,11 @@ func person(ctx context.Context, db access.Querier, u auth.User, name string) (i
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return 0, err
 	}
-	if id != u.ID && !u.Administrator {
+	var administrator bool // as it is now, not when the request came in
+	if err := db.QueryRow(ctx, "SELECT administrator FROM users WHERE user_id = $1", u.ID).Scan(&administrator); err != nil {
+		return 0, err
+	}
+	if id != u.ID && !administrator {
 		return 0, httpapi.Fail(http.StatusForbidden, "Only an administrator can make a cluster for someone else.")
 	}
 	if id == 0 {
@@ -173,12 +216,18 @@ func event(ctx context.Context, tx pgx.Tx, id, kind string, user int64) error {
 	return err
 }
 
+func mayCreate(ctx context.Context, db access.Querier, user int64) error {
+	ok, err := access.Entitled(ctx, db, user, "allow-cluster-create")
+	if err == nil && !ok {
+		err = httpapi.Fail(http.StatusForbidden, "You may not create clusters. An administrator can allow it for you or your group.")
+	}
+	return err
+}
+
 func (s *Service) create(w http.ResponseWriter, r *http.Request, u auth.User) error {
 	ctx := r.Context()
-	if ok, err := access.Entitled(ctx, s.DB, u.ID, "allow-cluster-create"); err != nil {
+	if err := mayCreate(ctx, s.DB, u.ID); err != nil {
 		return err
-	} else if !ok {
-		return httpapi.Fail(http.StatusForbidden, "You may not create clusters. An administrator can allow it for you or your group.")
 	}
 	in, err := httpapi.Read[spec](w, r)
 	if err != nil {
@@ -209,6 +258,9 @@ func (s *Service) make(ctx context.Context, db *pgxpool.Conn, u auth.User, id st
 		if err := audit.Record(ctx, tx, u.ID, "api"); err != nil {
 			return err
 		}
+		if err := mayCreate(ctx, tx, u.ID); err != nil { // it can have changed while this waited
+			return err
+		}
 		owner, err := person(ctx, tx, u, wanted.person)
 		if err != nil {
 			return err
@@ -229,7 +281,7 @@ func (s *Service) make(ctx context.Context, db *pgxpool.Conn, u auth.User, id st
 	if err != nil {
 		return err
 	}
-	if _, err := s.Runner.Start(ctx, id, wanted.size); err != nil {
+	if _, err := s.Runner.Start(ctx, environment(id, 1), wanted.size); err != nil {
 		// Nobody has heard of it yet. Tidy stops it if it started after all.
 		ctx, done := afterwards(ctx)
 		defer done()
@@ -264,10 +316,23 @@ type cluster struct {
 	Created             time.Time
 	Started, Stopped    *time.Time
 	Ended               string
+	Run                 int
+}
+
+// environment is what the runner calls one. Each start has a name of its own, so
+// one that is left over, after a crash for example, is never taken for the new one.
+func environment(id string, run int) string { return id + "-" + strconv.Itoa(run) }
+
+// clusterOf is the way back. Something unknown gives a cluster that doesn't exist.
+func clusterOf(environment string) string {
+	if at := strings.LastIndexByte(environment, '-'); at > 0 {
+		return environment[:at]
+	}
+	return environment
 }
 
 const selectClusters = `SELECT c.cluster_id, c.name, c.size, c.spec, c.person, coalesce(p.email::text, p.application_id::text, ''),
-		coalesce(m.email::text, m.application_id::text, ''), p.active, c.wanted, c.created_at, c.started_at, c.stopped_at, c.ended
+		coalesce(m.email::text, m.application_id::text, ''), p.active, c.wanted, c.created_at, c.started_at, c.stopped_at, c.ended, c.run
 	FROM clusters c JOIN users p ON p.user_id = c.person JOIN users m ON m.user_id = c.creator WHERE `
 
 func read(ctx context.Context, db access.Querier, where string, args ...any) ([]cluster, error) {
@@ -313,7 +378,7 @@ func (s *Service) states(ctx context.Context) map[string]string {
 }
 
 func (c cluster) state(states map[string]string) compatible.ComputeState {
-	switch now := states[c.ID]; {
+	switch now := states[environment(c.ID, c.Run)]; {
 	case !c.Wanted:
 		return compatible.ComputeStateTERMINATED
 	case states == nil:
@@ -452,6 +517,10 @@ func change(ctx context.Context, db *pgxpool.Conn, u auth.User, id string, level
 		if err := audit.Record(ctx, tx, u.ID, "api"); err != nil {
 			return err
 		}
+		// Permissions change under this lock, so nobody loses theirs before this is done.
+		if _, err := tx.Exec(ctx, "SELECT FROM objects WHERE kind = $1 AND id = $2 FOR UPDATE", clusters, id); err != nil {
+			return err
+		}
 		c, err := one(ctx, tx, u.ID, id, level)
 		if err != nil {
 			return err
@@ -465,6 +534,7 @@ func (s *Service) run(ctx context.Context, u auth.User, id string, again bool) e
 	return s.alone(ctx, id, func(ctx context.Context, db *pgxpool.Conn) error {
 		states := s.states(ctx)
 		var size string
+		var next int
 		if err := change(ctx, db, u, id, restart, func(tx pgx.Tx, c cluster) error {
 			if err := s.ready(); err != nil {
 				return err
@@ -480,33 +550,34 @@ func (s *Service) run(ctx context.Context, u auth.User, id string, again bool) e
 			if again {
 				kind = "RESTARTING"
 			}
-			size = c.Size
-			if _, err := tx.Exec(ctx, "UPDATE clusters SET wanted = true, started_at = now(), stopped_at = NULL, ended = '' WHERE cluster_id = $1", id); err != nil {
+			size, next = c.Size, c.Run+1
+			if _, err := tx.Exec(ctx, "UPDATE clusters SET wanted = true, run = $2, started_at = now(), stopped_at = NULL, ended = '' WHERE cluster_id = $1", id, next); err != nil {
 				return err
 			}
 			return event(ctx, tx, id, kind, u.ID)
 		}); err != nil {
 			return err
 		}
-		return s.launch(ctx, db, id, size)
+		return s.launch(ctx, db, id, next, size)
 	})
 }
 
-// launch starts a new environment. It never goes on with an old one, which may be
-// left from a stop that didn't get through, and may have run someone else's code.
-func (s *Service) launch(ctx context.Context, db *pgxpool.Conn, id, size string) error {
-	err := s.Runner.Stop(ctx, id)
-	if err == nil || errors.Is(err, runner.ErrMissing) {
-		if _, err = s.Runner.Start(ctx, id, size); err == nil {
+// launch starts a new environment. It never goes on with an old one, in which
+// someone else's code may have run.
+func (s *Service) launch(ctx context.Context, db *pgxpool.Conn, id string, run int, size string) error {
+	err := s.end(ctx, id)
+	if err == nil {
+		if _, err = s.Runner.Start(ctx, environment(id, run), size); err == nil {
 			return nil
 		}
+		err = failed(err)
 	}
 	ctx, done := afterwards(ctx)
 	defer done()
 	if _, undo := db.Exec(ctx, "UPDATE clusters SET wanted = false, stopped_at = now() WHERE cluster_id = $1", id); undo != nil {
 		slog.Error("could not note that a cluster didn't start", "cluster", id, "error", undo)
 	}
-	return failed(err)
+	return err
 }
 
 func done(w http.ResponseWriter) error {
@@ -560,13 +631,25 @@ func (s *Service) stop(w http.ResponseWriter, r *http.Request, u auth.User) erro
 	return done(w)
 }
 
-// end stops the environment. If the runner doesn't answer, Tidy does it later.
-func (s *Service) end(ctx context.Context, id string) error {
+// end stops every environment of a cluster. If the runner doesn't answer, Tidy does
+// it later.
+func (s *Service) end(ctx context.Context, id string) error { return s.endBut(ctx, id, "") }
+
+func (s *Service) endBut(ctx context.Context, id, keep string) error {
 	if s.Runner == nil {
 		return nil
 	}
-	if err := s.Runner.Stop(ctx, id); err != nil && !errors.Is(err, runner.ErrMissing) {
+	all, err := s.Runner.List(ctx)
+	if err != nil {
 		return failed(err)
+	}
+	for _, e := range all {
+		if clusterOf(e.ID) != id || e.ID == keep {
+			continue
+		}
+		if err := s.Runner.Stop(ctx, e.ID); err != nil && !errors.Is(err, runner.ErrMissing) {
+			return failed(err)
+		}
 	}
 	return nil
 }
@@ -637,7 +720,7 @@ func (s *Service) update(w http.ResponseWriter, r *http.Request, u auth.User) er
 // alter changes the settings of a cluster. One that runs starts again if it has to.
 func (s *Service) alter(w http.ResponseWriter, r *http.Request, u auth.User, id string, next func(now spec) (spec, error)) error {
 	if err := s.alone(r.Context(), id, func(ctx context.Context, db *pgxpool.Conn) error {
-		again, size := false, ""
+		again, size, run := false, "", 0
 		if err := change(ctx, db, u, id, manage, func(tx pgx.Tx, c cluster) error {
 			changed, err := next(c.Spec)
 			if err != nil {
@@ -658,8 +741,9 @@ func (s *Service) alter(w http.ResponseWriter, r *http.Request, u auth.User, id 
 			}
 			// Only these two need a new environment. Another person must never get the
 			// one that someone's code ran in.
-			again, size = c.Wanted && (wanted.size != c.Size || owner != c.Person), wanted.size
+			again, size, run = c.Wanted && (wanted.size != c.Size || owner != c.Person), wanted.size, c.Run
 			if again {
+				run++
 				if err := s.ready(); err != nil {
 					return err
 				}
@@ -670,15 +754,15 @@ func (s *Service) alter(w http.ResponseWriter, r *http.Request, u auth.User, id 
 					return err
 				}
 			}
-			if _, err := tx.Exec(ctx, `UPDATE clusters SET spec = $2, name = $3, size = $4, person = $5, started_at = CASE WHEN $6 THEN now() ELSE started_at END WHERE cluster_id = $1`,
-				id, changed, wanted.name, wanted.size, owner, again); err != nil {
+			if _, err := tx.Exec(ctx, `UPDATE clusters SET spec = $2, name = $3, size = $4, person = $5, started_at = CASE WHEN $6 THEN now() ELSE started_at END, run = $7 WHERE cluster_id = $1`,
+				id, changed, wanted.name, wanted.size, owner, again, run); err != nil {
 				return err
 			}
 			return event(ctx, tx, id, "EDITED", u.ID)
 		}); err != nil || !again {
 			return err
 		}
-		return s.launch(ctx, db, id, size)
+		return s.launch(ctx, db, id, run, size)
 	}); err != nil {
 		return err
 	}
@@ -773,7 +857,7 @@ func (s *Service) Tidy(ctx context.Context) error {
 	if states == nil {
 		return nil // it was logged
 	}
-	rows, err := s.DB.Query(ctx, "SELECT c.cluster_id FROM clusters c JOIN users u ON u.user_id = c.person WHERE c.wanted")
+	rows, err := s.DB.Query(ctx, "SELECT c.cluster_id || '-' || c.run FROM clusters c WHERE c.wanted")
 	if err != nil {
 		return err
 	}
@@ -791,12 +875,12 @@ func (s *Service) Tidy(ctx context.Context) error {
 	}
 	for id := range states {
 		if !slices.Contains(wanted, id) {
-			suspects = append(suspects, id)
+			suspects = append(suspects, clusterOf(id))
 		}
 	}
 	for _, id := range wanted {
 		if state := states[id]; state == "" || state == "stopped" {
-			suspects = append(suspects, id)
+			suspects = append(suspects, clusterOf(id))
 		}
 	}
 	slices.Sort(suspects)
@@ -825,8 +909,10 @@ func (s *Service) settle(ctx context.Context, db *pgxpool.Conn, id string) error
 			why = "account"
 		case c.state(states) == compatible.ComputeStateTERMINATED:
 			why = "lost"
-		default:
-			return nil
+		}
+		if why == "" {
+			// It is as it should be. Only earlier environments go.
+			return s.endBut(ctx, id, environment(id, c.Run))
 		}
 		if err := pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, "UPDATE clusters SET wanted = false, stopped_at = now(), ended = $2 WHERE cluster_id = $1", id, why); err != nil {
@@ -837,10 +923,7 @@ func (s *Service) settle(ctx context.Context, db *pgxpool.Conn, id string) error
 			return err
 		}
 	}
-	if err := s.Runner.Stop(ctx, id); err != nil && !errors.Is(err, runner.ErrMissing) {
-		return err
-	}
-	return nil
+	return s.end(ctx, id)
 }
 
 // Run tidies up until ctx ends.

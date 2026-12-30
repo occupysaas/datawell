@@ -7,6 +7,7 @@ CREATE TABLE clusters (
     person     bigint NOT NULL REFERENCES users, -- the only one whose code runs in it
     creator    bigint NOT NULL REFERENCES users,
     wanted     boolean NOT NULL, -- whether it should run
+    run        integer NOT NULL DEFAULT 1, -- counts its environments. An earlier one is never used again.
     created_at timestamptz NOT NULL DEFAULT now(),
     started_at timestamptz,
     stopped_at timestamptz,

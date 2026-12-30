@@ -38,5 +38,6 @@ Where the [permitted sources](../../CLEAN_ROOM.md#permitted-sources) leave somet
 | Permission to attach | It shows the cluster and how it is doing. Code of a second person never runs in it. |
 | Settings that DataWell can't honor | Refused, with the name of the setting. This includes `autotermination_minutes` until K2. |
 | Editing a running cluster | It starts again if its size or person changes. A new name alone doesn't interrupt it. |
-| Someone's account is turned off | Their clusters stop within about 15 seconds. |
+| Someone's account is turned off | Their clusters stop, usually within 15 seconds. |
+| Who may do what with one | `CAN_ATTACH_TO` to see it, `CAN_RESTART` to start and terminate it, `CAN_MANAGE` to change or delete it and take it over. Only administrators can give it to someone else. |
 | A cluster that ended by itself | `TERMINATED`, with `DRIVER_UNREACHABLE` as the reason. |

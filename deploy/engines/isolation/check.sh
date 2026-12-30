@@ -122,8 +122,8 @@ for _ in $(seq 90); do
 	sleep 1
 done
 [ "$state" = RUNNING ] || fail "the cluster is $state"
-[ -n "$(container "$id")" ] || fail "there is no environment for the cluster"
+[ -n "$(container "$id-1")" ] || fail "there is no environment for the cluster"
 api -o /dev/null --json "{\"cluster_id\":\"$id\"}" $site/api/2.1/clusters/permanent-delete
-[ -z "$(container "$id")" ] || fail "the environment is still there"
+[ -z "$(container "$id-1")" ] || fail "the environment is still there"
 echo "ok    a cluster starts, runs and is deleted"
 echo "All good"
