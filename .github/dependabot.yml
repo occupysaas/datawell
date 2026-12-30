@@ -10,6 +10,15 @@ updates:
     groups:
       go: {update-types: [minor, patch]}
 
+  # A new version of Databricks' library can change the API contract. CI fails until
+  # somebody runs npm run generate in api/ and looks at what changed.
+  - package-ecosystem: gomod
+    directory: /api/tools
+    schedule: {interval: monthly}
+    cooldown: {default-days: 7}
+    groups:
+      go: {update-types: [minor, patch]}
+
   - package-ecosystem: npm
     directory: /web
     schedule: {interval: monthly}

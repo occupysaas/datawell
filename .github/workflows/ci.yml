@@ -39,7 +39,11 @@ jobs:
         run: test -z "$(gofmt -l .)" || (gofmt -d . && exit 1)
       - run: go vet ./...
       - name: Generated code matches the API contract
-        run: go generate ./... && go mod tidy && git diff --exit-code
+        run: |
+          go -C api/tools run ./extract ../operations.json ../compatible.json
+          go generate ./... && go mod tidy && go -C api/tools mod tidy && git diff --exit-code
+      - name: Databricks' own library agrees with the API contract
+        run: go -C api/tools vet ./... && go -C api/tools test -race ./...
       # Nothing has to survive a crash here, and hundreds of databases come and go.
       - name: Let the database skip waiting for the disk
         run: |

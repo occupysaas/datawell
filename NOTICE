@@ -15,3 +15,8 @@ occupysaas/zeroauthy. Copyright 2019 Alfredo Marco Pradil
 (https://hanken.co/), with Reserved Font Name "Glacial Indifference", licensed
 under the SIL Open Font License, Version 1.1. The license is in
 web/src/assets/fonts/OFL.txt and is included in every build.
+
+The names, types and allowed values in api/compatible.json, and the types generated
+from it, come from databricks-sdk-go (https://github.com/databricks/databricks-sdk-go),
+Copyright 2022 Databricks, Inc., licensed under the Apache License, Version 2.0. They
+were changed into an OpenAPI description, for some operations only.

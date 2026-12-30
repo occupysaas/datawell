@@ -4,8 +4,9 @@
   "type": "module",
   "license": "Apache-2.0",
   "scripts": {
-    "generate:ts": "openapi-typescript openapi.json -o ../web/src/api/schema.d.ts",
-    "generate": "npm run generate:ts && cd .. && go generate ./internal/api"
+    "generate:compatible": "cd tools && go run ./extract ../operations.json ../compatible.json",
+    "generate:ts": "openapi-typescript openapi.json -o ../web/src/api/schema.d.ts && openapi-typescript compatible.json -o ../web/src/api/compatible.d.ts",
+    "generate": "npm run generate:compatible && npm run generate:ts && cd .. && go generate ./internal/api/..."
   },
   "devDependencies": {
     "openapi-typescript": "7.13.0",
