@@ -41,7 +41,9 @@ def bridge(outside, identity):
     inside.sendall(f"POST /environments/{identity}/connection HTTP/1.1\r\nHost: runner\r\n\r\n".encode())
     head = b""
     while not head.endswith(b"\r\n\r\n"):
-        head += inside.recv(1)
+        more = inside.recv(1)
+        assert more and len(head) < 65536, head
+        head += more
     assert b" 101 " in head, head
     threading.Thread(target=carry, args=(outside, inside), daemon=True).start()
     carry(inside, outside)
