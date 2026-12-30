@@ -6,6 +6,7 @@ Issue: [#64](https://github.com/occupysaas/datawell/issues/64)
 - **Size:** Medium
 - **Needs:** [J2](j2-schedules.md)
 - **For 0.1.0:** yes
+- **Unblocks:** [L3](l3-release-0-1-0.md)
 
 ## Scope
 

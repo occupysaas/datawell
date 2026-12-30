@@ -119,7 +119,7 @@ gh issue list -R occupysaas/datawell --label path --state open --limit 100
 |---|---|---|---|---|
 | [L1 Release pipeline](l1-release-pipeline.md) | Medium | F3 | yes | [#38](https://github.com/occupysaas/datawell/issues/38) |
 | [L2 Security review](l2-security-review.md) (maintainer-only) | Large | I3, P1, J3, B3, B4, A3 | yes | [#39](https://github.com/occupysaas/datawell/issues/39) |
-| [L3 Release 0.1.0](l3-release-0-1-0.md) (maintainer-only) | Medium | L1, L2 | yes | [#40](https://github.com/occupysaas/datawell/issues/40) |
+| [L3 Release 0.1.0](l3-release-0-1-0.md) (maintainer-only) | Medium | L1, L2, S2 | yes | [#40](https://github.com/occupysaas/datawell/issues/40) |
 
 ## Claiming
 

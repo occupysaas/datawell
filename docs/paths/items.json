@@ -472,7 +472,8 @@
   "slug": "l3-release-0-1-0",
   "needs": [
    "L1",
-   "L2"
+   "L2",
+   "S2"
   ],
   "labels": [
    "path",
