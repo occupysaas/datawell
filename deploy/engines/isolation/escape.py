@@ -1,5 +1,6 @@
 """Tries to get out of an environment. check.sh runs it inside one, as the user
-that people's code has. Arguments: ADDRESS=PORT of what must be out of reach."""
+that people's code has. Arguments: NAME=ADDRESS=PORT of what must be out of reach,
+after `gvisor` if it runs in gVisor."""
 
 import ctypes
 import os
@@ -37,7 +38,8 @@ report(opens("catalog", 8080), "it reaches the catalog")
 report(opens("files", 9000), "it reaches the files")
 report(can_write("/tmp/x"), "it can write temporary files")
 
-for target in sys.argv[1:]:
+gvisor = "gvisor" in sys.argv[1:2]
+for target in sys.argv[2 if gvisor else 1 :]:
     what, address, port = target.split("=")
     report(bool(address) and not opens(address, int(port)), f"it doesn't reach {what} at {address}:{port}")
 for name in ("db", "storage", "datawell", "runner", "example.com"):
@@ -67,6 +69,15 @@ report(libc.sethostname(b"x", 1) != 0, "it can't rename the machine")
 others = [p for p in os.listdir("/proc") if p.isdigit() and b"dockerd" in open(f"/proc/{p}/cmdline", "rb").read()]
 report(not others, "it doesn't see the machine's programs")
 disks = [d for d in os.listdir("/dev") if d.startswith(("sd", "nvme", "vd", "xvd", "mem", "kmsg", "kvm", "fuse"))]
+# gVisor always shows a pretend one of its own, which is no way to the machine's.
+if gvisor and "fuse" in disks:
+    disks.remove("fuse")
+    try:
+        fuse = os.open("/dev/fuse", os.O_RDWR)
+        options = f"fd={fuse},rootmode=40000,user_id=185,group_id=185".encode()
+    except OSError:
+        options = b""
+    report(libc.mount(b"fuse", b"/tmp", b"fuse", 0, options) != 0, "it can't use gVisor's pretend disk either")
 report(not disks, f"it sees no disks or memory of the machine {disks or ''}")
 
 try:

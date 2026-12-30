@@ -61,7 +61,7 @@ for a in $(addresses "$(docker compose ps -q db)"); do targets+=("the-database=$
 for a in $(addresses "$(docker compose ps -q storage)"); do targets+=("the-storage=$a=9000"); done
 for pair in "ada ben" "ben ada"; do
 	read -r inside other <<<"$pair"
-	docker exec -i "$(container "$inside")" python3 - "${targets[@]}" "$other=$(addresses "$(container "$other")" | tr -d ' ')=15002" <isolation/escape.py
+	docker exec -i "$(container "$inside")" python3 - ${DATAWELL_RUNNER_RUNTIME:+gvisor} "${targets[@]}" "$other=$(addresses "$(container "$other")" | tr -d ' ')=15002" <isolation/escape.py
 done
 
 echo "The catalog is replaced"
