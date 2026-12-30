@@ -1,0 +1,25 @@
+# Added by check.sh: a second person's Spark on a network of its own, and the
+# check itself, which also stands in for DataWell as the one that signs people in.
+services:
+  storage: {networks: [spark, spark-ben]}
+  catalog: {networks: [database, spark, spark-ben]}
+
+  spark-ben:
+    extends: {file: compose.yaml, service: spark}
+    networks: !override [spark-ben]
+
+  check:
+    build: ./tools
+    image: datawell-engines-check:dev
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    environment:
+      ADMIN_TOKEN:
+    depends_on:
+      spark: {condition: service_healthy}
+      spark-ben: {condition: service_healthy}
+    networks: [spark, spark-ben]
+
+networks:
+  spark-ben:
+    internal: true

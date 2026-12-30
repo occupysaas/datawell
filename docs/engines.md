@@ -1,0 +1,61 @@
+# The engines
+
+DataWell is built on Apache Spark, Delta Lake, Unity Catalog and storage that speaks Amazon's S3 protocol. `deploy/engines/` starts them together. DataWell's own server doesn't use them yet: K1, C1 and F5 connect them.
+
+## Start them
+
+You need Docker or Podman with Compose, about 4 GB of free memory and 6 GB of disk space.
+
+```bash
+cd deploy/engines
+docker compose up -d --build --wait spark
+```
+
+Nothing is reachable from outside the containers, and passwords and keys are made up at the first start. `docker compose down --volumes` deletes everything, including the tables.
+
+`./check.sh` starts a separate copy, runs the checks below and deletes it again. CI runs it on every pull request.
+
+## Versions that work together
+
+| Part | Version | Licence |
+|---|---|---|
+| Apache Spark, with Spark Connect | 4.3.0 (Scala 2.13, Java 21) | Apache-2.0 |
+| Delta Lake | 4.5.0 | Apache-2.0 |
+| Unity Catalog, server and Spark library | 0.8.0 | Apache-2.0 |
+| Hadoop's S3 library | 3.5.0, the version that Spark has | Apache-2.0 |
+| RustFS (storage) | 1.0.7 | Apache-2.0 |
+| PostgreSQL (the catalog's own data) | 18.7 | PostgreSQL |
+
+Images are pinned by digest. Change versions together, and only when `check.sh` passes.
+
+### Why not RustFS 1.1.0
+
+Before Delta creates a table, it asks for files that don't exist yet. For a key that may list one folder only, RustFS 1.1.0 answers 403 (refused) instead of 404 (not there), and Delta gives up. [Their change](https://github.com/rustfs/rustfs/pull/9569) checks the right to list without saying which folder it is about. With a key that may list everything, 1.1.0 answers 404.
+
+1.0.7 has published security problems that 1.1.0 fixes. The two that concern permissions need something that we don't use: [bucket policies](https://github.com/rustfs/rustfs/security/advisories/GHSA-5w3q-7xwp-p66h) and [policies with variables](https://github.com/rustfs/rustfs/security/advisories/GHSA-8j3r-vh3g-cf53). Don't add either. The rest concern the Swift interface, the console, storage tiers, quotas, legal holds, RustFS's own table catalog and recovery after interrupted deletes. **Move to a fixed version before the first release (L1).**
+
+## How access works
+
+1. DataWell signs a short identity token for a person. The catalog accepts it from that one address only and returns a token of its own, which ends after an hour.
+2. The person's Spark session sends that token to the catalog.
+3. For each table, the catalog checks the person's permissions and returns a storage key for that table's folder, for reading only or for reading and writing. It ends after an hour.
+4. Spark reads the files from the storage with that key.
+
+## What the check proves
+
+- **Sign-in:** the catalog refuses missing, forged and ended tokens, tokens from another address or for another program, and people without an account.
+- **Permissions:** someone can't read a table before they may, nor change it if they may only read. That holds by name, by folder and with the storage key. Once access is removed, new and running sessions are refused.
+- **Storage keys:** a key for one table doesn't open, list, change, delete or copy anything else. It can't be exchanged for a stronger key or used for administration.
+- **Spark's container:** code in it can't reach the catalog's database, the storage's console, the internet or another person's Spark. It has no passwords or master keys.
+- Tables are still there after a restart.
+
+## Known limits
+
+- **A storage key works until it ends,** up to an hour, even if access is removed meanwhile. Spark asks the catalog again for each query, but a copied key doesn't.
+- **Spark Connect here has no sign-in.** Whoever reaches a Spark can use it and see its sessions. So every person needs a Spark on a network of their own (K1). Two people must never share one.
+- **The catalog has the storage's master key.** Whoever takes over the catalog's server can read every table.
+- **The catalog knows people, not groups** (C2).
+- **The storage's administration shares its port with the files.** It refuses requests without the master key, but Spark can reach it.
+- **After a change of signing key,** the catalog can refuse sign-ins for a while, because it limits how often it fetches keys. Publish a new key before using it (C1).
+- Traffic between the containers isn't encrypted. Keep all of them on one machine.
+- One storage server on one disk: no copies and no backups yet.
