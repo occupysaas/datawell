@@ -8,11 +8,15 @@ spark = socket.create_connection(("127.0.0.1", 15002))
 def up():
     while data := os.read(0, 65536):
         spark.sendall(data)
+    # Nobody waits for more than this once the other side has ended.
+    spark.settimeout(60)
     spark.shutdown(socket.SHUT_WR)
 
 
 threading.Thread(target=up, daemon=True).start()
-while data := spark.recv(65536):
-    while data:
-        data = data[os.write(1, data) :]
-os._exit(0)
+try:
+    while data := spark.recv(65536):
+        while data:
+            data = data[os.write(1, data) :]
+finally:
+    os._exit(0)

@@ -11,6 +11,8 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync/atomic"
+	"time"
 )
 
 const upgrade = "datawell-spark"
@@ -26,6 +28,8 @@ func (r *Runner) Handler() http.Handler {
 			status, message = http.StatusNotFound, err.Error()
 		case errors.Is(err, errInvalid):
 			status, message = http.StatusBadRequest, err.Error()
+		case errors.Is(err, errBusy):
+			status, message = http.StatusTooManyRequests, err.Error()
 		case errors.Is(err, errFull):
 			status, message = http.StatusConflict, err.Error()
 		default:
@@ -62,7 +66,13 @@ func (r *Runner) Handler() http.Handler {
 		answer(w, struct{}{}, r.Stop(q.Context(), q.PathValue("id")))
 	})
 	mux.HandleFunc("POST /environments/{id}/connection", func(w http.ResponseWriter, q *http.Request) {
-		inside, err := r.Dial(q.Context(), q.PathValue("id"))
+		id := q.PathValue("id")
+		if !r.enter(id) {
+			answer(w, nil, errBusy)
+			return
+		}
+		defer r.leave(id)
+		inside, err := r.Dial(q.Context(), id)
 		if err != nil {
 			answer(w, nil, err)
 			return
@@ -77,13 +87,56 @@ func (r *Runner) Handler() http.Handler {
 		if _, err := io.WriteString(outside, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: "+upgrade+"\r\n\r\n"); err != nil {
 			return
 		}
-		go func() {
-			_, _ = io.Copy(inside, buffered)
-			_ = inside.(interface{ CloseWrite() error }).CloseWrite()
-		}()
-		_, _ = io.Copy(outside, inside)
+		r.carry(outside, buffered, inside)
 	})
 	return mux
+}
+
+func (r *Runner) enter(id string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.open[id] >= perEnv {
+		return false
+	}
+	r.open[id]++
+	return true
+}
+
+func (r *Runner) leave(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.open[id]--; r.open[id] == 0 {
+		delete(r.open, id)
+	}
+}
+
+// carry copies both ways until the environment's side ends, or nothing has moved
+// for too long. Neither side can be trusted to end a connection.
+func (r *Runner) carry(outside net.Conn, from io.Reader, inside net.Conn) {
+	var limit atomic.Int64
+	limit.Store(int64(r.idle))
+	watch := time.AfterFunc(r.idle, func() { outside.Close(); inside.Close() })
+	defer watch.Stop()
+	moved := func() { watch.Reset(time.Duration(limit.Load())) }
+	go func() {
+		_, _ = io.Copy(noting{inside, moved}, from)
+		limit.Store(int64(r.rest))
+		moved()
+		_ = inside.(interface{ CloseWrite() error }).CloseWrite()
+	}()
+	_, _ = io.Copy(noting{outside, moved}, inside)
+}
+
+// noting calls moved for everything that is written.
+type noting struct {
+	to    io.Writer
+	moved func()
+}
+
+func (n noting) Write(p []byte) (int, error) {
+	done, err := n.to.Write(p)
+	n.moved()
+	return done, err
 }
 
 // Client is the server's side.

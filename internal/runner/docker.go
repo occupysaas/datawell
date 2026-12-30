@@ -12,20 +12,26 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"time"
 )
 
 // apiVersion came with Docker 28, the first with isolated networks.
 const apiVersion = "/v1.48"
+
+// callTime is how long Docker may take for one answer. Without it, one that never
+// comes would stop everything.
+const callTime = 20 * time.Second
 
 // docker speaks to Docker's documented Engine API, and knows only the few calls
 // that the runner needs.
 type docker struct {
 	socket string
 	http   *http.Client
+	limit  time.Duration
 }
 
 func newDocker(socket string) *docker {
-	d := &docker{socket: socket}
+	d := &docker{socket: socket, limit: callTime}
 	d.http = &http.Client{Transport: &http.Transport{DialContext: d.dial}}
 	return d
 }
@@ -49,6 +55,8 @@ func missing(err error) bool {
 }
 
 func (d *docker) call(ctx context.Context, method, path string, query url.Values, body, into any) error {
+	ctx, done := context.WithTimeout(ctx, d.limit)
+	defer done()
 	var send io.Reader
 	if body != nil {
 		text, err := json.Marshal(body)
@@ -135,6 +143,8 @@ func (d *docker) networks(ctx context.Context) ([]network, error) {
 
 // exec runs a command in a container, and joins its input and output.
 func (d *docker) exec(ctx context.Context, id string, command []string) (net.Conn, error) {
+	ctx, done := context.WithTimeout(ctx, d.limit) // to open it, not for how long it lasts
+	defer done()
 	var made struct {
 		ID string `json:"Id"`
 	}
@@ -186,10 +196,7 @@ func (c *execConn) Read(p []byte) (int, error) {
 		if c.left == 0 {
 			var head [8]byte
 			if _, err := io.ReadFull(c.from, head[:]); err != nil {
-				if errors.Is(err, io.ErrUnexpectedEOF) {
-					err = io.EOF
-				}
-				return 0, err
+				return 0, err // io.EOF only between two frames
 			}
 			c.left, c.out = binary.BigEndian.Uint32(head[4:]), head[0] == 1
 			continue
@@ -198,7 +205,7 @@ func (c *execConn) Read(p []byte) (int, error) {
 			n, err := io.CopyN(io.Discard, c.from, int64(c.left))
 			c.left -= uint32(n)
 			if err != nil {
-				return 0, err
+				return 0, cut(err)
 			}
 			continue
 		}
@@ -207,8 +214,16 @@ func (c *execConn) Read(p []byte) (int, error) {
 		}
 		n, err := c.from.Read(p)
 		c.left -= uint32(n)
-		return n, err
+		return n, cut(err)
 	}
+}
+
+// cut is for an end inside a frame, which isn't a clean one.
+func cut(err error) error {
+	if errors.Is(err, io.EOF) {
+		return io.ErrUnexpectedEOF
+	}
+	return err
 }
 
 func (c *execConn) CloseWrite() error { return c.Conn.(*net.UnixConn).CloseWrite() }

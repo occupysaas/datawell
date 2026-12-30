@@ -12,12 +12,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // fakeDocker remembers containers and networks, and answers as Docker does.
@@ -29,6 +31,8 @@ type fakeDocker struct {
 	containers map[string]*fakeContainer
 	networks   map[string]*fakeNetwork
 	failStart  bool
+	stall      chan struct{} // if set, answers wait for it
+	silent     bool          // the environment accepts connections and says nothing
 }
 
 type fakeContainer struct {
@@ -65,6 +69,12 @@ func labelsOf(body map[string]any) map[string]string {
 func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.stall != nil {
+		select {
+		case <-f.stall:
+		case <-r.Context().Done():
+		}
+	}
 	path, ok := strings.CutPrefix(r.URL.Path, apiVersion)
 	if !ok {
 		f.t.Errorf("called %s, another version of the API", r.URL.Path)
@@ -134,6 +144,11 @@ func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		say(201, map[string]string{"Id": "x1"})
 	case part[0] == "exec":
 		conn, buffered, _ := w.(http.Hijacker).Hijack()
+		if f.silent {
+			_, _ = io.WriteString(conn, "HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
+			f.t.Cleanup(func() { conn.Close() })
+			return
+		}
 		go echo(conn, buffered.Reader)
 	case call == "GET /networks":
 		found := []any{}
@@ -425,6 +440,142 @@ func TestSettings(t *testing.T) {
 		change(&config)
 		if _, err := New(context.Background(), config); err == nil {
 			t.Errorf("%s was accepted", name)
+		}
+	}
+}
+
+func TestWhatACrashLeftIsReplaced(t *testing.T) {
+	f, r, client := setup(t, 1)
+	leave := func() {
+		t.Helper()
+		if _, err := client.Start(t.Context(), "ada", "small"); err != nil {
+			t.Fatal(err)
+		}
+		_, c := f.environment("ada")
+		c.state, c.status = "created", "Created" // the runner ended before it started this
+	}
+	leave()
+	if _, err := client.Start(t.Context(), "ben", "small"); err != nil {
+		t.Errorf("a left-over one takes a place: %v", err)
+	}
+	if err := client.Stop(t.Context(), "ben"); err != nil {
+		t.Fatal(err)
+	}
+	leave()
+	if err := r.Tidy(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.containers) != 2 || len(f.networks) != 0 {
+		t.Errorf("%d containers and %d networks are left", len(f.containers), len(f.networks))
+	}
+}
+
+func TestOneThatDoesntAnswerIsReplaced(t *testing.T) {
+	f, _, client := setup(t, 1)
+	for _, status := range []string{"Up 2 minutes (healthy)", "Up 9 minutes (unhealthy)"} {
+		if _, err := client.Start(t.Context(), "ada", "small"); err != nil {
+			t.Fatal(err)
+		}
+		before, c := f.environment("ada")
+		c.status = status
+		_, err := client.Start(t.Context(), "ada", "small")
+		after, _ := f.environment("ada")
+		if err != nil || (before != after) != strings.Contains(status, "unhealthy") {
+			t.Errorf("%s: %v, replaced %v", status, err, before != after)
+		}
+	}
+}
+
+func TestADockerThatHangsDoesntBlockForever(t *testing.T) {
+	f, r, _ := setup(t, 5)
+	f.stall = make(chan struct{})
+	r.docker.limit = 20 * time.Millisecond
+	if err := r.Tidy(t.Context()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("it gave %v", err)
+	}
+	r.changing <- struct{}{} // someone else's turn
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := r.Stop(ctx, "ada"); !errors.Is(err, context.Canceled) {
+		t.Errorf("waiting for a turn gave %v", err)
+	}
+	<-r.changing
+	close(f.stall)
+	r.docker.limit = callTime
+	if _, err := r.Start(t.Context(), "ada", "small"); err != nil {
+		t.Errorf("afterwards: %v", err)
+	}
+}
+
+func TestConnectionsEnd(t *testing.T) {
+	f, _, client := setup(t, 5)
+	f.silent = true
+	for _, id := range []string{"ada", "ben"} {
+		if _, err := client.Start(t.Context(), id, "small"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	open := []net.Conn{}
+	for range perEnv {
+		conn, err := client.Dial(t.Context(), "ada")
+		if err != nil {
+			t.Fatal(err)
+		}
+		open = append(open, conn)
+	}
+	if conn, err := client.Dial(t.Context(), "ada"); err == nil {
+		conn.Close()
+		t.Error("connections aren't limited")
+	}
+	if conn, err := client.Dial(t.Context(), "ben"); err != nil {
+		t.Errorf("another environment is affected: %v", err)
+	} else {
+		conn.Close()
+	}
+	for _, conn := range open {
+		conn.Close()
+	}
+}
+
+// The environment never says anything, nor ends the connection.
+func TestSilentConnectionsEnd(t *testing.T) {
+	for name, limits := range map[string][2]time.Duration{"silent": {20 * time.Millisecond, time.Hour}, "ended": {time.Hour, 20 * time.Millisecond}} {
+		f, r, client := setup(t, 5)
+		f.silent, r.idle, r.rest = true, limits[0], limits[1]
+		if _, err := client.Start(t.Context(), "ada", "small"); err != nil {
+			t.Fatal(err)
+		}
+		conn, err := client.Dial(t.Context(), "ada")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if name == "ended" {
+			_ = conn.(interface{ CloseWrite() error }).CloseWrite()
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(20 * time.Second))
+		if _, err := conn.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Errorf("%s: %v", name, err)
+		}
+		conn.Close()
+	}
+}
+
+func TestDockersFrames(t *testing.T) {
+	frame := func(stream, length byte, data string) string {
+		return string([]byte{stream, 0, 0, 0, 0, 0, 0, length}) + data
+	}
+	for name, c := range map[string]struct {
+		sent, got string
+		err       error
+	}{
+		"whole":               {frame(1, 2, "ab") + frame(2, 3, "bad") + frame(1, 1, "c"), "abc", nil},
+		"cut in the head":     {frame(1, 2, "ab") + "\x01\x00", "ab", io.ErrUnexpectedEOF},
+		"cut in the data":     {frame(1, 9, "ab"), "ab", io.ErrUnexpectedEOF},
+		"cut in another part": {frame(2, 9, "ab"), "", io.ErrUnexpectedEOF},
+	} {
+		got, err := io.ReadAll(&execConn{from: bufio.NewReader(strings.NewReader(c.sent))})
+		if string(got) != c.got || !errors.Is(err, c.err) {
+			t.Errorf("%s: %q, %v", name, got, err)
 		}
 	}
 }
