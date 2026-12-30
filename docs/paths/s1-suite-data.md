@@ -26,12 +26,13 @@ If this seems to need more, raise it on the issue rather than widening the item.
 | Servidora | incidents, requests and other tables |
 
 - **One table of people** that joins what the products know about the same employee or user: employees from SereneHR, accounts from Zeroauthy, and who does what in the others. Reports about people start from there.
+- **Data from a product of your own,** from its PostgreSQL database or its API, with a copy per day so that people can ask how things changed. A site with a few million rows is the example to test with.
 - One shared part for sign-in, pages, limits and picking up where the last run stopped, so that a product takes little code. One pull request per product.
 - Never pay, medical data, private messages, passwords or keys by default.
 
 ## Out of scope
 
-- Reading their databases directly.
+- Reading the nine products' databases directly.
 
 ## Code areas
 
