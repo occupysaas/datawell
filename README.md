@@ -31,6 +31,8 @@ go run ./cmd/datawell
 
 `npm run dev` in `web/` serves the web app with live reload and passes requests on to that server.
 
+[docs/compat](docs/compat/README.md) describes the tool that compares DataWell with a free Databricks account.
+
 ## Contributing
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) and [CLEAN_ROOM.md](CLEAN_ROOM.md) first. Report security problems in private, as [SECURITY.md](SECURITY.md) describes.

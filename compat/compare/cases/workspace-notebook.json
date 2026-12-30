@@ -1,0 +1,132 @@
+{
+  "name": "workspace-notebook",
+  "about": "A folder and a notebook: make, look up, export, replace, delete",
+  "sources": [
+    "https://github.com/databricks/databricks-sdk-go/blob/v0.218.0/service/workspace/impl.go"
+  ],
+  "steps": [
+    {
+      "name": "make a folder",
+      "call": "POST /api/2.0/workspace/mkdirs",
+      "body": {
+        "path": "/Users/{{me}}/{{run}}"
+      },
+      "undo": {
+        "call": "POST /api/2.0/workspace/delete",
+        "body": {
+          "path": "/Users/{{me}}/{{run}}",
+          "recursive": true
+        }
+      }
+    },
+    {
+      "name": "make it again",
+      "call": "POST /api/2.0/workspace/mkdirs",
+      "body": {
+        "path": "/Users/{{me}}/{{run}}"
+      },
+      "undo": {
+        "call": "POST /api/2.0/workspace/delete",
+        "body": {
+          "path": "/Users/{{me}}/{{run}}",
+          "recursive": true
+        }
+      }
+    },
+    {
+      "name": "import a notebook",
+      "call": "POST /api/2.0/workspace/import",
+      "body": {
+        "path": "/Users/{{me}}/{{run}}/one",
+        "format": "SOURCE",
+        "language": "PYTHON",
+        "content": "cHJpbnQoMSkK"
+      },
+      "undo": {
+        "call": "POST /api/2.0/workspace/delete",
+        "body": {
+          "path": "/Users/{{me}}/{{run}}",
+          "recursive": true
+        }
+      }
+    },
+    {
+      "name": "import over it",
+      "call": "POST /api/2.0/workspace/import",
+      "body": {
+        "path": "/Users/{{me}}/{{run}}/one",
+        "format": "SOURCE",
+        "language": "PYTHON",
+        "content": "cHJpbnQoMikK"
+      },
+      "undo": {
+        "call": "POST /api/2.0/workspace/delete",
+        "body": {
+          "path": "/Users/{{me}}/{{run}}",
+          "recursive": true
+        }
+      }
+    },
+    {
+      "name": "import over it on purpose",
+      "call": "POST /api/2.0/workspace/import",
+      "body": {
+        "path": "/Users/{{me}}/{{run}}/one",
+        "format": "SOURCE",
+        "language": "PYTHON",
+        "content": "cHJpbnQoMikK",
+        "overwrite": true
+      },
+      "undo": {
+        "call": "POST /api/2.0/workspace/delete",
+        "body": {
+          "path": "/Users/{{me}}/{{run}}",
+          "recursive": true
+        }
+      }
+    },
+    {
+      "name": "look it up",
+      "call": "GET /api/2.0/workspace/get-status?path=/Users/{{me}}/{{run}}/one",
+      "keep": [
+        "object_type",
+        "language"
+      ]
+    },
+    {
+      "name": "list the folder",
+      "call": "GET /api/2.0/workspace/list?path=/Users/{{me}}/{{run}}",
+      "keep": [
+        "objects.0.object_type"
+      ]
+    },
+    {
+      "name": "export it",
+      "call": "GET /api/2.0/workspace/export?path=/Users/{{me}}/{{run}}/one&format=SOURCE",
+      "keep": [
+        "file_type"
+      ]
+    },
+    {
+      "name": "delete a full folder",
+      "call": "POST /api/2.0/workspace/delete",
+      "body": {
+        "path": "/Users/{{me}}/{{run}}"
+      },
+      "readOnly": true
+    },
+    {
+      "name": "delete everything",
+      "call": "POST /api/2.0/workspace/delete",
+      "body": {
+        "path": "/Users/{{me}}/{{run}}",
+        "recursive": true
+      },
+      "readOnly": true
+    },
+    {
+      "name": "look it up afterwards",
+      "call": "GET /api/2.0/workspace/get-status?path=/Users/{{me}}/{{run}}/one"
+    }
+  ]
+}

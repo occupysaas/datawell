@@ -1,0 +1,99 @@
+{
+  "name": "sql-statement",
+  "about": "Small queries on the first SQL warehouse. This starts it, which uses some of the account's quota",
+  "sources": [
+    "https://github.com/databricks/databricks-sdk-go/blob/v0.218.0/service/sql/impl.go"
+  ],
+  "steps": [
+    {
+      "name": "list warehouses",
+      "call": "GET /api/2.0/sql/warehouses",
+      "save": {
+        "warehouse": "warehouses.0.id"
+      }
+    },
+    {
+      "name": "one row",
+      "call": "POST /api/2.0/sql/statements",
+      "body": {
+        "warehouse_id": "{{warehouse}}",
+        "statement": "SELECT 1 AS n, 'a' AS t, CAST(NULL AS INT) AS empty, CAST(1.50 AS DECIMAL(5,2)) AS d, DATE'2026-01-02' AS day",
+        "wait_timeout": "50s",
+        "on_wait_timeout": "CANCEL"
+      },
+      "readOnly": true,
+      "keep": [
+        "status.state",
+        "manifest.format",
+        "manifest.total_row_count",
+        "manifest.schema.columns.0.type_name",
+        "manifest.schema.columns.3.type_text",
+        "result.data_array.0.0",
+        "result.data_array.0.2",
+        "result.data_array.0.3",
+        "result.data_array.0.4"
+      ],
+      "save": {
+        "statement": "statement_id"
+      }
+    },
+    {
+      "name": "read the answer again",
+      "call": "GET /api/2.0/sql/statements/{{statement}}",
+      "keep": [
+        "status.state"
+      ]
+    },
+    {
+      "name": "no rows",
+      "call": "POST /api/2.0/sql/statements",
+      "body": {
+        "warehouse_id": "{{warehouse}}",
+        "statement": "SELECT 1 AS n WHERE false",
+        "wait_timeout": "50s",
+        "on_wait_timeout": "CANCEL"
+      },
+      "readOnly": true,
+      "keep": [
+        "status.state",
+        "status.error.error_code",
+        "manifest.format",
+        "manifest.total_row_count"
+      ]
+    },
+    {
+      "name": "a mistake in the query",
+      "call": "POST /api/2.0/sql/statements",
+      "body": {
+        "warehouse_id": "{{warehouse}}",
+        "statement": "SELEC 1",
+        "wait_timeout": "50s",
+        "on_wait_timeout": "CANCEL"
+      },
+      "readOnly": true,
+      "keep": [
+        "status.state",
+        "status.error.error_code",
+        "manifest.format",
+        "manifest.total_row_count"
+      ]
+    },
+    {
+      "name": "a table that isn't there",
+      "call": "POST /api/2.0/sql/statements",
+      "body": {
+        "warehouse_id": "{{warehouse}}",
+        "statement": "SELECT * FROM {{run}}",
+        "wait_timeout": "50s",
+        "on_wait_timeout": "CANCEL"
+      },
+      "readOnly": true,
+      "keep": [
+        "status.state",
+        "status.error.error_code",
+        "manifest.format",
+        "manifest.total_row_count"
+      ]
+    }
+  ]
+}
