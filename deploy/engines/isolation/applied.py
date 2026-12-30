@@ -20,6 +20,7 @@ for name, want in {"Privileged": False, "ReadonlyRootfs": True, "CapDrop": ["ALL
 for name in ("CapAdd", "Devices", "DeviceRequests", "Binds", "VolumesFrom", "PortBindings"):
     check(name, host.get(name) or None, None)
 check("mounts", c["Mounts"], [])
+check("temporary folders", host["Tmpfs"], {"/tmp": "rw,exec,nosuid,nodev,mode=1777,size=1024m"})
 check("the number of networks", len(c["NetworkSettings"]["Networks"]), 1)
 check("no-new-privileges", any("no-new-privileges" in o for o in host["SecurityOpt"]), True)
 check("another security option", [o for o in host["SecurityOpt"] if "unconfined" in o], [])
