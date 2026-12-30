@@ -1,6 +1,6 @@
 # K1: Run code in isolation
 
-Status: approved by the maintainer in conversation (2026-12-30), with leave to use Docker's and gVisor's public documentation for this item. Nothing is built yet. This page is both spec and plan.
+Status: approved by the maintainer in conversation (2026-12-30), with leave to use Docker's and gVisor's public documentation for this item. This page is both spec and plan.
 
 ## Intent
 
@@ -45,7 +45,9 @@ These are assumptions. If one fails, this page changes before anything is built 
 - **Fixed addresses:** gVisor can't use Docker's name lookup, so the runner gives the catalog and the files the same places in every network, and writes their names into the environment's hosts file.
 - **Replaced containers:** the catalog and the files keep their networks over a restart, but not when they are replaced. The runner has to look for that and join them again.
 - **Read-only system:** the whole access check passes, with and without gVisor. Spark needs a temporary folder that allows running files, for its own libraries.
-- **gVisor:** two environments were ready in 22 seconds instead of 14, and the access check took 78 instead of 49. One run each, so this is a rough idea.
+- **Reaching Spark:** a small program inside the environment, started by the runner for each connection, joins it to Spark. No shared network is needed, and 300,000 rows came back in under a second.
+- **gVisor:** everything works. In two runs, the access check took 78 and 56 seconds with it, and 49 and 53 without. Short queries showed no clear difference. That is too little to promise a speed.
+- **The machine itself:** on an ordinary internal network, the machine has an address too, so code could reach what listens there. The runner asks for Docker's isolated mode, which needs Docker 28. The Spark in `deploy/engines/compose.yaml` that everyone shares doesn't have this yet.
 
 ## Steps
 
