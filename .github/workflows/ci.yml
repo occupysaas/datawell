@@ -205,3 +205,33 @@ jobs:
           persist-credentials: false
       - name: Start Spark, Unity Catalog and the storage, and check that access rules hold
         run: ./deploy/engines/check.sh
+
+  isolation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - kind: containers
+          - kind: gvisor
+            runtime: runsc
+    name: isolation (${{ matrix.kind }})
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install gVisor
+        if: matrix.runtime
+        run: |
+          url=https://storage.googleapis.com/gvisor/releases/release/latest/x86_64
+          curl -fsSO "$url/gvisor.tar.zstd" -O "$url/gvisor.tar.zstd.sha512"
+          sha512sum -c gvisor.tar.zstd.sha512
+          sudo tar --zstd -xf gvisor.tar.zstd -C /usr/local/bin
+          rm gvisor.tar.zstd gvisor.tar.zstd.sha512
+          sudo /usr/local/bin/runsc install
+          sudo systemctl restart docker
+      - name: Try to break out of an environment
+        run: ./deploy/engines/isolation/check.sh ${{ matrix.runtime }}

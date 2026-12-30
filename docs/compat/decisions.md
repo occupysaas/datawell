@@ -24,4 +24,5 @@ Where the [permitted sources](../../CLEAN_ROOM.md#permitted-sources) leave somet
 | Who sees who may do what | Whoever can manage the object. |
 | An object that someone may not see | The same answer as for one that doesn't exist: 404. |
 | `PUT` without an owner | The owner stays. |
+| What people may do by default | Read. When something is shared with everyone, they get the lowest level that shows it: `CAN_READ`, or `SELECT` for tables. Changing and deleting has to be given to a person or group. Things that aren't shared stay hidden, and people manage what they make themselves. The maintainer chose this on 2026-12-30; B1, J1 and C2 follow it. |
 | Changing what `admins` may do | Refused. They can manage everything. |

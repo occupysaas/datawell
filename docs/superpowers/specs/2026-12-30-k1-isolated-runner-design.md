@@ -39,6 +39,14 @@ These are assumptions. If one fails, this page changes before anything is built 
 3. Spark works under gVisor, and how much slower it is.
 4. Spark works with a read-only system.
 
+### What the first tries showed (2026-12-30, on GitHub's machines)
+
+- **Networks:** Docker ran out after 29 networks when it chose the addresses. With small ranges of our own, 100 worked. So the runner chooses them from a range that can be set.
+- **Fixed addresses:** gVisor can't use Docker's name lookup, so the runner gives the catalog and the files the same places in every network, and writes their names into the environment's hosts file.
+- **Replaced containers:** the catalog and the files keep their networks over a restart, but not when they are replaced. The runner has to look for that and join them again.
+- **Read-only system:** the whole access check passes, with and without gVisor. Spark needs a temporary folder that allows running files, for its own libraries.
+- **gVisor:** two environments were ready in 22 seconds instead of 14, and the access check took 78 instead of 49. One run each, so this is a rough idea.
+
 ## Steps
 
 1. Prove the four points.
