@@ -7,7 +7,7 @@ Issue: [#1](https://github.com/occupysaas/datawell/issues/1)
 - **Needs:** nothing
 - **For 0.1.0:** yes
 - **Notes:** maintainer-only
-- **Unblocks:** [F3](f3-skeleton-from-gidora.md), [F4](f4-local-stack.md)
+- **Unblocks:** [F3](f3-skeleton-from-gidora.md), [F4](f4-local-stack.md), [P3](p3-compare-tool.md)
 
 ## Scope
 

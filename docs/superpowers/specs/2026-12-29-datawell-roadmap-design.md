@@ -19,7 +19,7 @@ The engines under Databricks are already open source. What a small team lacks is
 
 ## Release 0.1.0
 
-31 of the 40 items make up 0.1.0. The [roadmap](../../paths/README.md) marks them.
+32 of the 41 items make up 0.1.0. The [roadmap](../../paths/README.md) marks them.
 
 ## Not planned for 0.1.0
 

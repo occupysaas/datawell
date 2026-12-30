@@ -428,6 +428,17 @@
   ]
  },
  {
+  "id": "P3",
+  "title": "P3: Compare with a free Databricks account",
+  "slug": "p3-compare-tool",
+  "needs": [
+   "F1"
+  ],
+  "labels": [
+   "path"
+  ]
+ },
+ {
   "id": "L1",
   "title": "L1: Release pipeline",
   "slug": "l1-release-pipeline",

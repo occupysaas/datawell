@@ -17,7 +17,7 @@ If this seems to need more, raise it on the issue rather than widening the item.
 
 ## Out of scope
 
-- The Databricks command-line tool, until its license has been read by the maintainer.
+- The Databricks command-line tool. Its licence allows use only with Databricks' own services.
 
 ## Code areas
 

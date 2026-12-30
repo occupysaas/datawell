@@ -11,7 +11,7 @@ Ideas that aren't planned yet are on [the voting page](../voting.md).
 - [F1](f1-source-policy.md) Source policy and project rules (maintainer-only)
 - [F2](f2-interviews.md) Talk to small data teams (maintainer-only)
 
-Merging F1 frees [F3](f3-skeleton-from-gidora.md) (Server and app skeleton from Gidora) and [F4](f4-local-stack.md) (Spark, Unity Catalog and storage together).
+Merging F1 frees [F3](f3-skeleton-from-gidora.md) (Server and app skeleton from Gidora), [F4](f4-local-stack.md) (Spark, Unity Catalog and storage together) and [P3](p3-compare-tool.md) (Compare with a free Databricks account).
 
 The live status is always the issue list:
 
@@ -112,6 +112,7 @@ gh issue list -R occupysaas/datawell --label path --state open --limit 100
 |---|---|---|---|---|
 | [P1 Check with Databricks' own libraries](p1-client-checks.md) | Medium | J1, Q1, B1 | yes | [#36](https://github.com/occupysaas/datawell/issues/36) |
 | [P2 The rest of the API](p2-rest-of-api.md) | Large | P1 | later | [#37](https://github.com/occupysaas/datawell/issues/37) |
+| [P3 Compare with a free Databricks account](p3-compare-tool.md) | Medium | F1 | yes | [#58](https://github.com/occupysaas/datawell/issues/58) |
 
 ### Release
 
