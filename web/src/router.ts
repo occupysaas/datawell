@@ -18,7 +18,7 @@ declare module 'vue-router' {
 }
 
 /** The tabs of the administration dialog, as they are in its address. */
-export const adminTabs = ['people', 'groups', 'sign-in', 'email'] as const
+export const adminTabs = ['people', 'groups', 'services', 'sign-in', 'email'] as const
 
 /** The parts of the product, in the order of the main menu. */
 export const sections = [

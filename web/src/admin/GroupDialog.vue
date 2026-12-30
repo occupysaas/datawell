@@ -14,6 +14,7 @@ import FormRow from '../ui/FormRow.vue'
 import LoadingSpinner from '../ui/LoadingSpinner.vue'
 import SearchInput from '../ui/SearchInput.vue'
 import { people } from '../ui/sources'
+import GroupRights from './GroupRights.vue'
 
 // Who is in a group, and adding and removing them.
 const props = defineProps<{ group: Schemas['ManagedGroup']; provider: string }>()
@@ -85,6 +86,7 @@ async function change(userId: number, who: string, add: boolean) {
 <template>
   <AppDialog v-model:open="open" wide :title="group.name" :dirty="!!person">
     <template #title><bdi class="tracking-normal normal-case">{{ group.name }}</bdi></template>
+    <GroupRights v-if="open" :group="group.groupId" />
     <p v-if="group.builtIn" class="mb-4">{{ t('groups.builtIn') }}</p>
     <div v-else-if="group.managed" class="mb-4 wrap-anywhere">
       <ManagedBy class="font-bold" :provider="provider" />

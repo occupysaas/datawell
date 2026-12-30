@@ -26,4 +26,6 @@ One place decides who may do what. Every later item asks it, for the API, lists,
 ## Steps
 
 1. Database, checks, and the compatible operations for people, groups, service accounts, tokens and permissions. Tests with a stranger, a member, a service account and an administrator for each.
-2. Pages: service accounts, the rights of a group, everyone's tokens, and a dialog to share an object that later items use.
+2. Pages: service accounts with their tokens, and the rights of a group.
+
+The dialog to share an object comes with the first object that can be shared, the notebooks of B1. An administrator can already list and delete everyone's tokens over the API; a page for that isn't planned yet.
