@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/occupysaas/datawell/internal/api/compatible"
 	"github.com/occupysaas/datawell/internal/compute"
@@ -22,6 +24,7 @@ type pretendRunner struct {
 	env   map[string]runner.Environment
 	asked []string
 	err   error
+	slow  time.Duration // to make changes overlap
 }
 
 func (p *pretendRunner) List(context.Context) (all []runner.Environment, err error) {
@@ -36,6 +39,7 @@ func (p *pretendRunner) List(context.Context) (all []runner.Environment, err err
 func (p *pretendRunner) Start(_ context.Context, id, size string) (runner.Environment, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	time.Sleep(p.slow)
 	if p.err != nil {
 		return runner.Environment{}, p.err
 	}
@@ -126,7 +130,7 @@ func TestAClusterFromStartToEnd(t *testing.T) {
 	mei.want(400, "POST", clusterPath+"restart", body(id))
 	mei.want(200, "POST", clusterPath+"start", body(id))
 	mei.want(200, "POST", clusterPath+"update", `{"cluster_id":"`+id+`","update_mask":"cluster_name","cluster":{"cluster_name":"Sales 2","node_type_id":"large"}}`)
-	if want := "start medium, stop, start medium, stop, stop, start medium"; strings.Join(p.asked, ", ") != want {
+	if want := "start medium, stop, start medium, stop, stop, stop, start medium"; strings.Join(p.asked, ", ") != want {
 		t.Errorf("a new name asked the runner for %v", p.asked)
 	}
 	mei.want(200, "POST", clusterPath+"edit", `{"cluster_id":"`+id+`",`+version+`,"node_type_id":"large"}`)
@@ -192,12 +196,23 @@ func TestWhoMayUseACluster(t *testing.T) {
 
 func TestAnotherPersonGetsANewEnvironment(t *testing.T) {
 	t.Parallel()
-	_, p, ada, mei, _ := newComputeSite(t)
+	_, p, ada, mei, noam := newComputeSite(t)
 	id := mei.cluster("")
 	p.asked = nil
 	ada.want(200, "POST", clusterPath+"edit", `{"cluster_id":"`+id+`",`+version+`,"single_user_name":"noam@example.com"}`)
 	if got := strings.Join(p.asked, ", "); got != "stop, start small" {
 		t.Errorf("asked for %s", got)
+	}
+	noam.want(200, "POST", clusterPath+"restart", body(id)) // it is theirs now
+	// A stop that didn't get through leaves an environment in which Noam's code ran.
+	p.set(errors.New("away"))
+	noam.want(503, "POST", clusterPath+"delete", body(id))
+	p.set(nil)
+	ada.want(200, "POST", clusterPath+"edit", `{"cluster_id":"`+id+`",`+version+`,"single_user_name":"mei@example.com"}`)
+	p.asked = nil
+	mei.want(200, "POST", clusterPath+"start", body(id))
+	if got := strings.Join(p.asked, ", "); got != "stop, start small" {
+		t.Errorf("after a failed stop, asked for %s", got)
 	}
 }
 
@@ -305,4 +320,81 @@ func TestWithoutARunner(t *testing.T) {
 	ada := s.signIn("ada@example.com")
 	ada.want(400, "POST", clusterPath+"create", `{`+version+`}`)
 	ada.want(200, "GET", clusterPath+"list", "")
+}
+
+func TestManyChangesAtOnce(t *testing.T) {
+	t.Parallel()
+	s, p, _, mei, _ := newComputeSite(t)
+	p.slow = 2 * time.Millisecond
+	service := &compute.Service{DB: s.db, Runner: p}
+	ids := []string{mei.cluster(""), mei.cluster("")}
+	var all sync.WaitGroup
+	for n := range 24 {
+		id := ids[n%2]
+		do := []string{"start", "delete", "restart"}[n%3]
+		all.Go(func() {
+			r, err := http.NewRequest("POST", s.url+clusterPath+do, strings.NewReader(body(id)))
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			reply, err := mei.http.Do(r)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_ = reply.Body.Close()
+			if reply.StatusCode != 200 && reply.StatusCode != 400 { // 400: it runs already, or doesn't
+				t.Errorf("%s gave %d", do, reply.StatusCode)
+			}
+		})
+		all.Go(func() {
+			if err := service.Tidy(t.Context()); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	all.Wait()
+	for _, id := range ids {
+		var wanted bool
+		if err := s.db.QueryRow(t.Context(), "SELECT wanted FROM clusters WHERE cluster_id = $1", id).Scan(&wanted); err != nil {
+			t.Fatal(err)
+		}
+		if wanted != p.runs(id) {
+			t.Errorf("the database says %v, the runner %v", wanted, p.runs(id))
+		}
+	}
+}
+
+func TestClustersThatEndedByThemselves(t *testing.T) {
+	t.Parallel()
+	s, p, _, mei, _ := newComputeSite(t)
+	service := &compute.Service{DB: s.db, Runner: p}
+	stopped, never, fresh := mei.cluster(""), mei.cluster(""), mei.cluster("")
+	p.env[stopped] = runner.Environment{ID: stopped, Size: "small", State: "stopped"}
+	delete(p.env, never)
+	delete(p.env, fresh) // still being made
+	if _, err := s.db.Exec(t.Context(), "UPDATE clusters SET started_at = now() - interval '1 hour' WHERE cluster_id = $1", never); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Tidy(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{stopped, never} {
+		got := mei.want(200, "GET", clusterPath+"get?cluster_id="+id, "")
+		strict[compatible.ComputeClusterDetails](got)
+		if got.at("state") != "TERMINATED" || got.at("termination_reason", "code") != "DRIVER_UNREACHABLE" || got.at("terminated_time") == nil {
+			t.Errorf("cluster = %v", got.body)
+		}
+	}
+	if state := mei.state(fresh); state != "PENDING" {
+		t.Errorf("one that is being made is %v", state)
+	}
+	if _, left := p.env[stopped]; left {
+		t.Error("an ended environment still takes a place")
+	}
+	mei.want(200, "POST", clusterPath+"start", body(never))
+	if state := mei.state(never); state != "RUNNING" {
+		t.Errorf("after starting it again: %v", state)
+	}
 }

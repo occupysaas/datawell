@@ -9,7 +9,8 @@ CREATE TABLE clusters (
     wanted     boolean NOT NULL, -- whether it should run
     created_at timestamptz NOT NULL DEFAULT now(),
     started_at timestamptz,
-    stopped_at timestamptz
+    stopped_at timestamptz,
+    ended      text NOT NULL DEFAULT '' CHECK (ended IN ('', 'lost', 'account')) -- why, if nobody asked for it
 );
 CREATE INDEX clusters_person ON clusters (person);
 CREATE TABLE cluster_events (
