@@ -1,0 +1,5 @@
+# Compile with: uv pip compile --generate-hashes --python-version 3.13 requirements.in -o requirements.txt
+boto3
+cryptography
+pyjwt
+pyspark-client==4.3.0
