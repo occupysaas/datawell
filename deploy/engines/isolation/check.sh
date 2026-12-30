@@ -9,10 +9,13 @@ cd "$(dirname "$0")/.."
 export COMPOSE_PROJECT_NAME=datawell-isolation-check COMPOSE_FILE=compose.yaml:isolation/compose.yaml COMPOSE_PROFILES=runner
 export DATAWELL_RUNNER_RUNTIME=${1:-} DATAWELL_RUNNER_MAX=2 DATAWELL_RUNNER_RANGE=10.214.0.0/24
 ask() { docker compose run --rm -T --no-deps asker "$@"; }
+server() { DATAWELL_RUNNER_VOLUME=${COMPOSE_PROJECT_NAME}_runner DATAWELL_PORT=18998 COMPOSE_FILE='' COMPOSE_PROFILES='' docker compose -p "$COMPOSE_PROJECT_NAME-server" -f ../../compose.yaml -f ../../compose.runner.yaml "$@"; }
 finish() {
 	status=$?
 	[ "$status" = 0 ] || { docker compose ps -a; docker compose logs --tail 60 runner catalog files; docker logs --tail 60 "$(container ada)"; } || true
 	[ -z "${listener:-}" ] || kill "$listener" || true
+	[ "$status" = 0 ] || server logs --tail 40 datawell || true
+	server down --volumes || status=1
 	[ -z "${folder:-}" ] || rm -r "$folder" || true
 	# Even if the runner doesn't answer any more. The networks still have the catalog in
 	# them until Compose has stopped it.
@@ -37,6 +40,7 @@ trap finish EXIT
 docker compose build -q spark runner asker
 docker compose up -d --wait --wait-timeout 200 catalog files
 docker compose up -d runner
+server up -d --no-build --wait db
 for _ in $(seq 60); do ask GET /environments >/dev/null 2>&1 && break; sleep 1; done
 
 echo "Starting"
@@ -70,6 +74,7 @@ addresses() { docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress
 targets=()
 for host in "$bridge" $(hostname -I); do [[ $host == *:* ]] || answers the-machine "$host" "$port"; done
 for a in $(addresses "$(docker compose ps -q db)"); do answers the-catalogs-database "$a" 5432; done
+for a in $(addresses "$(server ps -q db)"); do answers datawells-database "$a" 5432; done
 for a in $(addresses "$(docker compose ps -q storage)"); do answers the-storage "$a" 9000; done
 for pair in "ada ben" "ben ada"; do
 	read -r inside other <<<"$pair"
@@ -123,4 +128,26 @@ expect 200 DELETE /environments/ben
 expect 404 GET /environments/ada
 left=$(docker ps -aq "${ours[@]}" && docker network ls -q "${ours[@]}")
 [ -z "$left" ] || fail "something is left: $left"
+
+echo "DataWell itself asks the runner"
+server up -d --no-build datawell
+site=http://127.0.0.1:18998
+for _ in $(seq 60); do curl -fs -o /dev/null $site/healthz && break; sleep 0.5; done
+echo 'correct horse battery' | server exec -T datawell /datawell add-user -email ada@example.com -name Ada -admin
+cookies=$folder/cookies
+curl -fsS -c "$cookies" -o /dev/null --json '{"email":"ada@example.com","password":"correct horse battery"}' $site/datawell/1/session
+api() { curl -sS -b "$cookies" "$@"; }
+id=$(api --json '{"spark_version":"4.3.x-scala2.13"}' $site/api/2.1/clusters/create | python3 -c 'import json, sys; print(json.load(sys.stdin)["cluster_id"])')
+for _ in $(seq 90); do
+	state=$(api "$site/api/2.1/clusters/get?cluster_id=$id" | python3 -c 'import json, sys; print(json.load(sys.stdin)["state"])')
+	[ "$state" = PENDING ] || break
+	sleep 1
+done
+[ "$state" = RUNNING ] || fail "the cluster is $state"
+[ -n "$(container "$id-1")" ] || fail "there is no environment for the cluster"
+applied "$id-1"
+[ "$(docker inspect -f '{{range .Mounts}}{{.Destination}} {{end}}' "$(server ps -q datawell)" | xargs -n1 | sort | xargs)" = "/run/database-password /run/datawell" ] || fail "the server got other files than its password and the runner's socket"
+api -o /dev/null --json "{\"cluster_id\":\"$id\"}" $site/api/2.1/clusters/permanent-delete
+[ -z "$(container "$id-1")" ] || fail "the environment is still there"
+echo "ok    a cluster starts, runs and is deleted"
 echo "All good"

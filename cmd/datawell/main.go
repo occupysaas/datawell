@@ -23,9 +23,11 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/occupysaas/datawell/internal/auth"
+	"github.com/occupysaas/datawell/internal/compute"
 	"github.com/occupysaas/datawell/internal/files"
 	"github.com/occupysaas/datawell/internal/mail"
 	"github.com/occupysaas/datawell/internal/outbound"
+	"github.com/occupysaas/datawell/internal/runner"
 	"github.com/occupysaas/datawell/internal/s3"
 	"github.com/occupysaas/datawell/internal/server"
 	"github.com/occupysaas/datawell/internal/store"
@@ -78,6 +80,8 @@ Settings, from the environment:
   DATAWELL_SMTP_OAUTH_SCOPES         scopes to ask for, separated by spaces
   DATAWELL_SMTP_OAUTH_REFRESH_TOKEN  refresh token, when one was got elsewhere; without it the client
                                         credentials grant is used
+  DATAWELL_RUNNER_SOCKET       socket file of the runner, which starts environments for people's code;
+                                  without it no code runs. docs/user-code.md has the rules
 `
 
 func main() {
@@ -219,8 +223,12 @@ func run(ctx context.Context, ready func(address string)) error {
 	}
 	defer db.Close()
 	stored := &files.Service{DB: db, Store: bucket, KeepDays: keep}
+	var environments compute.Runner
+	if socket := os.Getenv("DATAWELL_RUNNER_SOCKET"); socket != "" {
+		environments = runner.Client{Socket: socket}
+	}
 	handler, err := server.New(server.Config{
-		App: web.Dist(), DB: db, URL: site, Mail: sender, OIDC: providers, S3: bucket, Proxies: proxies,
+		App: web.Dist(), DB: db, URL: site, Mail: sender, OIDC: providers, S3: bucket, Proxies: proxies, Runner: environments,
 	})
 	if err != nil {
 		return err
@@ -244,6 +252,7 @@ func run(ctx context.Context, ready func(address string)) error {
 		}
 	})
 	work.Go(func() { stored.Run(working) })
+	work.Go(func() { (&compute.Service{DB: db, Runner: environments}).Run(working) })
 	srv := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,

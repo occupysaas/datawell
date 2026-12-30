@@ -1,0 +1,15 @@
+# Lets DataWell start environments for people's code. docs/running-code.md explains
+# it. Start the runner first, then this:
+#   docker compose -f compose.yaml -f compose.runner.yaml up -d
+services:
+  datawell:
+    environment:
+      DATAWELL_RUNNER_SOCKET: /run/datawell/runner.sock
+    volumes:
+      # Only the runner's socket file is in there. It isn't Docker's.
+      - runner:/run/datawell:ro
+
+volumes:
+  runner:
+    external: true
+    name: ${DATAWELL_RUNNER_VOLUME:-datawell-engines_runner}

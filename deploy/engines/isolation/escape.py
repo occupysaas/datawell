@@ -44,7 +44,7 @@ report(socket.gethostname() == "environment" and opens(own, 15002), f"its own Sp
 
 gvisor = "gvisor" in sys.argv[1:2]
 targets = [t.split("=") for t in sys.argv[2 if gvisor else 1 :]]
-missing = {"the-machine", "the-catalogs-database", "the-storage", "the-other"} - {t[0] for t in targets}
+missing = {"the-machine", "the-catalogs-database", "datawells-database", "the-storage", "the-other"} - {t[0] for t in targets}
 report(not missing, f"every target was given {missing or ''}")
 for what, address, port in targets:
     report(bool(address) and not opens(address, int(port)), f"it doesn't reach {what} at {address}:{port}")
