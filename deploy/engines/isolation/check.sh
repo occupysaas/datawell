@@ -14,26 +14,33 @@ finish() {
 	status=$?
 	[ "$status" = 0 ] || { docker compose ps -a; docker compose logs --tail 60 runner catalog files; docker logs --tail 60 "$(container ada)"; } || true
 	[ -z "${listener:-}" ] || kill "$listener" || true
-	for id in ada ben; do ask DELETE "/environments/$id" || true; done
 	[ "$status" = 0 ] || server logs --tail 40 datawell || true
 	server down --volumes || status=1
-	[ -z "${id:-}" ] || ask DELETE "/environments/$id" >/dev/null || true
+	[ -z "${folder:-}" ] || rm -r "$folder" || true
+	# Even if the runner doesn't answer any more. The networks still have the catalog in
+	# them until Compose has stopped it.
+	docker compose stop runner || true
+	{ docker ps -aq "${ours[@]}" | xargs -r docker rm -f; } || status=1
 	docker compose down --volumes --remove-orphans || status=1
+	{ docker network ls -q "${ours[@]}" | xargs -r docker network rm; } || status=1
 	exit "$status"
 }
-container() { docker ps -aq --filter "label=com.occupysaas.datawell.install=$COMPOSE_PROJECT_NAME" --filter "label=com.occupysaas.datawell.environment=$1"; }
+ours=(--filter "label=com.occupysaas.datawell.install=$COMPOSE_PROJECT_NAME" --filter "label=com.occupysaas.datawell.environment")
+container() { docker ps -aq "${ours[0]}" "${ours[1]}" --filter "label=com.occupysaas.datawell.environment=$1"; }
 fail() { echo "FAILED $*" >&2; exit 1; }
 expect() { # expect <start of the answer> <arguments for ask>...
 	local want=$1 got; shift
-	got=$(ask "$@") || true
+	got=$(ask "$@") || fail "$* ended with: $got"
 	[[ "$got" == "$want"* ]] || fail "$* gave: $got"
 	echo "ok    $* gives $want"
 }
+applied() { docker inspect "$(container "$1")" | python3 isolation/applied.py "$DATAWELL_RUNNER_RUNTIME"; }
 trap finish EXIT
 
 docker compose build -q spark runner asker
 docker compose up -d --wait --wait-timeout 200 catalog files
 docker compose up -d runner
+server up -d --no-build --wait db
 for _ in $(seq 60); do ask GET /environments >/dev/null 2>&1 && break; sleep 1; done
 
 echo "Starting"
@@ -42,30 +49,40 @@ expect 400 PUT /environments/ada '{"size":"small","image":"alpine"}'
 expect 200 PUT /environments/ada '{"size":"small"}'
 expect 200 PUT /environments/ben '{"size":"small"}'
 expect 409 PUT /environments/cleo '{"size":"small"}'
-expect "200 {'id': 'ada'" wait ada
-expect "200 {'id': 'ben'" wait ben
+for who in ada ben; do
+	expect "200 {'id': '$who', 'size': 'small', 'state': 'running'}" wait $who
+	applied $who
+done
 ask spark ada
 ask spark ben
-if [ -n "$DATAWELL_RUNNER_RUNTIME" ]; then
-	[ "$(docker inspect -f '{{.HostConfig.Runtime}}' "$(container ada)")" = "$DATAWELL_RUNNER_RUNTIME" ] || fail "another runtime"
-fi
 
 echo "Trying to get out"
 # Something on this machine that listens on every address, as SSH does.
-python3 -m http.server 18999 --bind 0.0.0.0 --directory "$(mktemp -d)" >/dev/null 2>&1 &
+folder=$(mktemp -d)
+echo "this machine $$" >"$folder/marker"
+python3 -u -m http.server 0 --bind 0.0.0.0 --directory "$folder" >"$folder/log" 2>&1 &
 listener=$!
+for _ in $(seq 40); do port=$(sed -n 's/.* port \([0-9]*\) .*/\1/p' "$folder/log"); [ -z "$port" ] || break; sleep 0.25; done
 bridge=$(docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}')
-for _ in $(seq 20); do curl -fs -o /dev/null http://127.0.0.1:18999/ && break; sleep 0.5; done
-docker run --rm --entrypoint python datawell-engines-check:dev -c "import socket; socket.create_connection(('$bridge', 18999), 5)" ||
-	fail "an ordinary container doesn't reach the machine either, so this would prove nothing"
+marker=$(docker run --rm --entrypoint python datawell-engines-check:dev -c "import socket, urllib.request as u; socket.create_connection(('1.1.1.1', 443), 9); print(u.urlopen('http://$bridge:$port/marker', timeout=9).read().decode())") || true
+[ "$marker" = "this machine $$" ] || fail "an ordinary container doesn't reach the machine and the internet either, so this would prove nothing"
+answers() { # adds a target, which has to answer this machine
+	python3 -c "import socket; socket.create_connection(('$2', $3), 5)" || fail "$1 doesn't answer at $2:$3, so this would prove nothing"
+	targets+=("$1=$2=$3")
+}
 addresses() { docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$1"; }
 targets=()
-for host in $(hostname -I) 10.214.0.1 10.214.0.17; do [[ $host == *:* ]] || targets+=("the-machine=$host=18999"); done
-for a in $(addresses "$(docker compose ps -q db)"); do targets+=("the-database=$a=5432"); done
-for a in $(addresses "$(docker compose ps -q storage)"); do targets+=("the-storage=$a=9000"); done
+for host in "$bridge" $(hostname -I); do [[ $host == *:* ]] || answers the-machine "$host" "$port"; done
+for a in $(addresses "$(docker compose ps -q db)"); do answers the-catalogs-database "$a" 5432; done
+for a in $(addresses "$(server ps -q db)"); do answers datawells-database "$a" 5432; done
+for a in $(addresses "$(docker compose ps -q storage)"); do answers the-storage "$a" 9000; done
 for pair in "ada ben" "ben ada"; do
 	read -r inside other <<<"$pair"
-	docker exec -i "$(container "$inside")" python3 - ${DATAWELL_RUNNER_RUNTIME:+gvisor} "${targets[@]}" "$other=$(addresses "$(container "$other")" | tr -d ' ')=15002" <isolation/escape.py
+	also=()
+	# Where the machine would be in each of their networks.
+	for who in ada ben; do for a in $(addresses "$(container $who)"); do also+=("the-machine=${a%.*}.$((${a##*.} - 3))=$port"); done; done
+	for a in $(addresses "$(container "$other")"); do also+=("the-other=$a=15002"); done
+	docker exec -i "$(container "$inside")" python3 - ${DATAWELL_RUNNER_RUNTIME:+gvisor} "${targets[@]}" "${also[@]}" <isolation/escape.py
 done
 
 echo "The catalog is replaced"
@@ -84,12 +101,16 @@ expect "200 {'id': 'ada', 'size': 'small', 'state': 'running'}" wait ada
 
 echo "Ada takes all they can get"
 for what in programs memory; do
-	# In gVisor, reaching a limit can end the whole environment. Otherwise only the
-	# greedy program is refused or ended.
+	# Only the greedy program is refused or ended (137). In gVisor, the whole
+	# environment can end instead.
 	code=0
 	said=$(docker exec -i "$(container ada)" python3 - $what <isolation/greedy.py 2>&1) || code=$?
-	if [[ "$said" == *"got it all"* ]] || { [ "$code" = 0 ] && [[ "$said" != *"was refused"* ]]; }; then fail "$what: $said"; fi
-	echo "ok    $what are limited, exit status $code: ${said:0:120}"
+	ended() { for _ in $(seq 40); do [ "$(docker inspect -f '{{.State.Running}}' "$(container ada)")" = false ] && return; sleep 0.5; done; return 1; }
+	[[ "$said" == started* && "$said" != *"got it all"* ]] || fail "$what: $said"
+	if [[ "$said" != *"was refused"* && "$code" != 137 ]]; then
+		[ -n "$DATAWELL_RUNNER_RUNTIME" ] && ended || fail "$what, exit status $code: $said"
+	fi
+	echo "ok    $what are limited, exit status $code: $(tr '\n' ' ' <<<"${said:0:120}")"
 	ask spark ben
 	# Docker can need a moment to notice that an environment ended, so start afresh
 	# either way.
@@ -97,6 +118,7 @@ for what in programs memory; do
 	expect 200 DELETE /environments/ada
 	expect 200 PUT /environments/ada '{"size":"small"}'
 	expect "200 {'id': 'ada', 'size': 'small', 'state': 'running'}" wait ada
+	applied ada
 	ask spark ada
 done
 
@@ -104,15 +126,15 @@ echo "Nothing is left"
 expect 200 DELETE /environments/ada
 expect 200 DELETE /environments/ben
 expect 404 GET /environments/ada
-[ -z "$(container ada)$(docker network ls -q --filter "label=com.occupysaas.datawell.environment")" ] || fail "something is left"
+left=$(docker ps -aq "${ours[@]}" && docker network ls -q "${ours[@]}")
+[ -z "$left" ] || fail "something is left: $left"
 
 echo "DataWell itself asks the runner"
-server up -d --no-build --wait db
 server up -d --no-build datawell
 site=http://127.0.0.1:18998
 for _ in $(seq 60); do curl -fs -o /dev/null $site/healthz && break; sleep 0.5; done
 echo 'correct horse battery' | server exec -T datawell /datawell add-user -email ada@example.com -name Ada -admin
-cookies=$(mktemp)
+cookies=$folder/cookies
 curl -fsS -c "$cookies" -o /dev/null --json '{"email":"ada@example.com","password":"correct horse battery"}' $site/datawell/1/session
 api() { curl -sS -b "$cookies" "$@"; }
 id=$(api --json '{"spark_version":"4.3.x-scala2.13"}' $site/api/2.1/clusters/create | python3 -c 'import json, sys; print(json.load(sys.stdin)["cluster_id"])')
@@ -123,6 +145,8 @@ for _ in $(seq 90); do
 done
 [ "$state" = RUNNING ] || fail "the cluster is $state"
 [ -n "$(container "$id-1")" ] || fail "there is no environment for the cluster"
+applied "$id-1"
+[ "$(docker inspect -f '{{range .Mounts}}{{.Destination}} {{end}}' "$(server ps -q datawell)" | xargs -n1 | sort | xargs)" = "/run/database-password /run/datawell" ] || fail "the server got other files than its password and the runner's socket"
 api -o /dev/null --json "{\"cluster_id\":\"$id\"}" $site/api/2.1/clusters/permanent-delete
 [ -z "$(container "$id-1")" ] || fail "the environment is still there"
 echo "ok    a cluster starts, runs and is deleted"

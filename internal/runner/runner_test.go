@@ -113,7 +113,7 @@ func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			nets := map[string]any{}
 			for n := range c.networks {
-				nets[n] = map[string]string{"NetworkID": n}
+				nets["name of "+n] = map[string]string{"NetworkID": n}
 			}
 			found = append(found, map[string]any{"Id": id, "State": c.state, "Status": c.status, "Labels": c.labels, "NetworkSettings": map[string]any{"Networks": nets}})
 		}
@@ -124,6 +124,9 @@ func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		c := &fakeContainer{labels: labelsOf(body), state: "created", networks: map[string]string{}, made: body}
 		for n, config := range body["NetworkingConfig"].(map[string]any)["EndpointsConfig"].(map[string]any) {
 			c.networks[n] = address(config)
+			if mode := body["HostConfig"].(map[string]any)["NetworkMode"]; mode != n {
+				f.t.Errorf("joins network %s, but its mode is %v", n, mode)
+			}
 		}
 		f.containers[id] = c
 		say(201, map[string]string{"Id": id})
@@ -136,11 +139,19 @@ func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.containers[part[1]].status = "Up 1 second (health: starting)"
 		w.WriteHeader(204)
 	case r.Method == "DELETE" && part[0] == "containers":
+		if c := f.containers[part[1]]; c.state == "running" && r.URL.Query().Get("force") != "true" {
+			say(409, map[string]string{"message": "it is running"})
+			return
+		}
 		delete(f.containers, part[1])
 		w.WriteHeader(204)
 	case part[0] == "containers" && len(part) == 3 && part[2] == "exec":
 		if f.containers[part[1]].made == nil {
 			f.t.Error("ran a command in a container that isn't an environment")
+		}
+		// -I matters: without it, Python loads what code left in a folder.
+		if want := map[string]any{"AttachStdin": true, "AttachStdout": true, "Cmd": []any{"python3", "-I", "-c", relay}}; !reflect.DeepEqual(body, want) {
+			f.t.Errorf("ran %v", body)
 		}
 		say(201, map[string]string{"Id": "x1"})
 	case part[0] == "exec":
@@ -174,7 +185,14 @@ func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.networks[id] = &fakeNetwork{name: body["Name"].(string), subnet: subnet, labels: labelsOf(body), made: body}
 		say(201, map[string]string{"Id": id})
 	case part[0] == "networks" && len(part) == 3 && part[2] == "connect":
-		f.containers[body["Container"].(string)].networks[part[1]] = address(body["EndpointConfig"])
+		c, wanted := f.containers[body["Container"].(string)], address(body["EndpointConfig"])
+		for _, other := range f.containers {
+			if there, in := other.networks[part[1]]; in && (other == c || there == wanted) {
+				say(403, map[string]string{"message": "it is in there already, or the address is taken"})
+				return
+			}
+		}
+		c.networks[part[1]] = wanted
 	case part[0] == "networks" && len(part) == 3 && part[2] == "disconnect":
 		delete(f.containers[body["Container"].(string)].networks, part[1])
 	case r.Method == "DELETE" && part[0] == "networks":
@@ -263,8 +281,15 @@ func TestAnEnvironmentIsLockedDown(t *testing.T) {
 			t.Errorf("%s is set", never)
 		}
 	}
-	if c.made["User"] != "185:185" {
-		t.Errorf("it runs as %v", c.made["User"])
+	for name, want := range map[string]any{
+		"User": "185:185", "Image": "spark", "Hostname": "environment", "Entrypoint": nil, "Volumes": nil,
+		"Cmd": []any{"/opt/spark/sbin/start-connect-server.sh", "--driver-memory", "1536m"},
+		// Nothing of the runner's or the server's own settings.
+		"Env": []any{"HOME=/tmp", "SPARK_LOG_DIR=/tmp/logs", "SPARK_PID_DIR=/tmp"},
+	} {
+		if !reflect.DeepEqual(c.made[name], want) {
+			t.Errorf("%s is %v, not %v", name, c.made[name], want)
+		}
 	}
 	if len(c.networks) != 1 {
 		t.Fatalf("it is in %d networks", len(c.networks))
@@ -490,6 +515,9 @@ func TestOneThatDoesntAnswerIsReplaced(t *testing.T) {
 		}
 		before, c := f.environment("ada")
 		c.status = status
+		if e, err := client.Get(t.Context(), "ada"); err != nil || (e.State == "running") != strings.Contains(status, "(healthy)") {
+			t.Errorf("%s counts as %s, %v", status, e.State, err)
+		}
 		_, err := client.Start(t.Context(), "ada", "small")
 		after, _ := f.environment("ada")
 		if err != nil || (before != after) != strings.Contains(status, "unhealthy") {
