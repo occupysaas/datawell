@@ -1,6 +1,6 @@
 # B1: Folders and notebooks
 
-Issue: {{issue:B1}}
+Issue: [#21](https://github.com/occupysaas/datawell/issues/21)
 
 - **Area:** Notebooks
 - **Size:** Large
@@ -32,4 +32,4 @@ If this seems to need more, raise it on the issue rather than widening the item.
 2. Spec: run `superpowers:brainstorming` and settle the decisions above in `docs/superpowers/specs/YYYY-MM-DD-b1-workspace-notebooks-design.md`.
 3. Plan: run `superpowers:writing-plans` on the approved spec and save `docs/superpowers/plans/YYYY-MM-DD-b1-workspace-notebooks.md`.
 4. Build it as [Working with agents](../agents.md) describes.
-5. Branch: `b1-workspace-notebooks`. The pull request says `Closes {{ref:B1}}`.
+5. Branch: `b1-workspace-notebooks`. The pull request says `Closes #21`.

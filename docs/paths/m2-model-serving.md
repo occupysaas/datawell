@@ -1,6 +1,6 @@
 # M2: Serve a model
 
-Issue: {{issue:M2}}
+Issue: [#31](https://github.com/occupysaas/datawell/issues/31)
 
 - **Area:** Machine learning
 - **Size:** Large
@@ -31,4 +31,4 @@ If this seems to need more, raise it on the issue rather than widening the item.
 2. Spec: run `superpowers:brainstorming` and settle the decisions above in `docs/superpowers/specs/YYYY-MM-DD-m2-model-serving-design.md`.
 3. Plan: run `superpowers:writing-plans` on the approved spec and save `docs/superpowers/plans/YYYY-MM-DD-m2-model-serving.md`.
 4. Build it as [Working with agents](../agents.md) describes.
-5. Branch: `m2-model-serving`. The pull request says `Closes {{ref:M2}}`.
+5. Branch: `m2-model-serving`. The pull request says `Closes #31`.

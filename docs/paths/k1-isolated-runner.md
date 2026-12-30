@@ -1,6 +1,6 @@
 # K1: Run code in isolation
 
-Issue: {{issue:K1}}
+Issue: [#9](https://github.com/occupysaas/datawell/issues/9)
 
 - **Area:** Compute
 - **Size:** Large
@@ -34,4 +34,4 @@ If this seems to need more, raise it on the issue rather than widening the item.
 2. Spec: run `superpowers:brainstorming` and settle the decisions above in `docs/superpowers/specs/YYYY-MM-DD-k1-isolated-runner-design.md`.
 3. Plan: run `superpowers:writing-plans` on the approved spec and save `docs/superpowers/plans/YYYY-MM-DD-k1-isolated-runner.md`.
 4. Build it as [Working with agents](../agents.md) describes.
-5. Branch: `k1-isolated-runner`. The pull request says `Closes {{ref:K1}}`.
+5. Branch: `k1-isolated-runner`. The pull request says `Closes #9`.

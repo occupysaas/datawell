@@ -1,6 +1,6 @@
 # J1: Jobs and runs
 
-Issue: {{issue:J1}}
+Issue: [#26](https://github.com/occupysaas/datawell/issues/26)
 
 - **Area:** Jobs
 - **Size:** Large
@@ -33,4 +33,4 @@ If this seems to need more, raise it on the issue rather than widening the item.
 2. Spec: run `superpowers:brainstorming` and settle the decisions above in `docs/superpowers/specs/YYYY-MM-DD-j1-jobs-runs-design.md`.
 3. Plan: run `superpowers:writing-plans` on the approved spec and save `docs/superpowers/plans/YYYY-MM-DD-j1-jobs-runs.md`.
 4. Build it as [Working with agents](../agents.md) describes.
-5. Branch: `j1-jobs-runs`. The pull request says `Closes {{ref:J1}}`.
+5. Branch: `j1-jobs-runs`. The pull request says `Closes #26`.

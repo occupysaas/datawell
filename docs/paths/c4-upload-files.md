@@ -1,6 +1,6 @@
 # C4: Files into tables
 
-Issue: {{issue:C4}}
+Issue: [#16](https://github.com/occupysaas/datawell/issues/16)
 
 - **Area:** Catalog
 - **Size:** Medium
@@ -34,4 +34,4 @@ If this seems to need more, raise it on the issue rather than widening the item.
 2. Spec: run `superpowers:brainstorming` and settle the decisions above in `docs/superpowers/specs/YYYY-MM-DD-c4-upload-files-design.md`.
 3. Plan: run `superpowers:writing-plans` on the approved spec and save `docs/superpowers/plans/YYYY-MM-DD-c4-upload-files.md`.
 4. Build it as [Working with agents](../agents.md) describes.
-5. Branch: `c4-upload-files`. The pull request says `Closes {{ref:C4}}`.
+5. Branch: `c4-upload-files`. The pull request says `Closes #16`.
