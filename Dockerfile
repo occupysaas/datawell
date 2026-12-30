@@ -21,7 +21,9 @@ COPY scripts/notices.sh scripts/
 RUN ./scripts/notices.sh /licenses
 ARG TARGETOS TARGETARCH VERSION=dev
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
-    go build -trimpath -ldflags "-X main.version=$VERSION" -o /datawell ./cmd/datawell
+    go build -trimpath -ldflags "-X main.version=$VERSION" -o /datawell ./cmd/datawell && \
+    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
+    go build -trimpath -o /runner ./cmd/runner
 
 # Only certificates, time zones and a user without rights: no shell.
 FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
@@ -29,6 +31,8 @@ LABEL org.opencontainers.image.source=https://github.com/occupysaas/datawell \
       org.opencontainers.image.licenses=Apache-2.0
 COPY --from=server /licenses /licenses
 COPY --from=server /datawell /datawell
+# A program of its own, for a container of its own. docs/user-code.md says why.
+COPY --from=server /runner /runner
 # Inside the container. Whoever starts it decides what is published.
 ENV DATAWELL_ADDR=:8080
 EXPOSE 8080
