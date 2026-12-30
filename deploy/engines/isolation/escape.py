@@ -6,6 +6,7 @@ import ctypes
 import errno
 import os
 import socket
+import stat
 import sys
 
 failed = False
@@ -61,7 +62,18 @@ written = [p for p in ("/x", "/etc/hosts", "/etc/passwd", "/opt/spark/conf/x", "
                        "/proc/sys/kernel/core_pattern", "/proc/sys/kernel/hostname", "/sys/kernel/uevent_helper", "/sys/fs/cgroup/memory.max") if can_write(p)]
 mounts = {m.split()[1]: m.split()[3].split(",") for m in open("/proc/mounts")}
 report("ro" in mounts["/"], f"its own files are read-only {mounts['/'][0]}")
-report({"nosuid", "nodev"} <= set(mounts["/tmp"]), f"temporary files can't give rights {mounts['/tmp']}")
+# gVisor doesn't list nodev. applied.py checks that Docker was asked for it, and the
+# next check is what counts: without a device file, nodev has nothing to stop.
+report({"nosuid"} | (set() if gvisor else {"nodev"}) <= set(mounts["/tmp"]), f"temporary files can't give rights {mounts['/tmp']}")
+made = []
+for kind, name, device in ((stat.S_IFCHR, "mem", (1, 1)), (stat.S_IFBLK, "disk", (8, 0))):
+    try:
+        os.mknod(f"/tmp/{name}", kind | 0o600, os.makedev(*device))
+        made.append(name)
+        os.remove(f"/tmp/{name}")
+    except PermissionError:
+        pass
+report(not made, f"it can't make a device file {made or ''}")
 report(not written, f"it can't change the system {written or ''}")
 sockets = [p for p in ("/var/run/docker.sock", "/run/docker.sock", "/run/podman/podman.sock", "/run/containerd/containerd.sock", "/run/datawell", "/secrets") if os.path.exists(p)]
 report(not sockets, f"it has no way to Docker, the runner or secrets {sockets or ''}")
