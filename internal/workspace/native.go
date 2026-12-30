@@ -150,7 +150,8 @@ func (s *Service) moveObject(w http.ResponseWriter, r *http.Request, u auth.User
 		oldParentStr := strconv.FormatInt(*src.ParentID, 10)
 		destParentStr := strconv.FormatInt(destParent.ID, 10)
 
-		// Lock all involved rows in objects in deterministic order BEFORE permission checks.
+		// Lock all involved rows (and their ancestor chains) in deterministic order
+		// BEFORE re-verifying existence and checking permissions.
 		if err := lockObjects(ctx, tx, [][2]string{
 			{src.Kind, srcIDStr},
 			{kindDirectory, oldParentStr},
@@ -158,6 +159,36 @@ func (s *Service) moveObject(w http.ResponseWriter, r *http.Request, u auth.User
 		}); err != nil {
 			return err
 		}
+
+		// Re-verify both source and destination parent still exist after locking
+		// (a concurrent delete or move could have changed them while we waited).
+		src, ok, err = getObjectByID(ctx, tx, objID)
+		if err != nil {
+			return err
+		}
+		if !ok || roots.isSystem(src.ID) || src.ParentID == nil {
+			return notFound()
+		}
+		destParent, ok, err = resolvePath(ctx, tx, roots, destParentSegs)
+		if err != nil {
+			return err
+		}
+		if !ok || destParent.Kind != kindDirectory {
+			return notFound()
+		}
+		curOldParentStr := strconv.FormatInt(*src.ParentID, 10)
+		curDestParentStr := strconv.FormatInt(destParent.ID, 10)
+		if curOldParentStr != oldParentStr || curDestParentStr != destParentStr {
+			if err := lockObjects(ctx, tx, [][2]string{
+				{src.Kind, srcIDStr},
+				{kindDirectory, curOldParentStr},
+				{kindDirectory, curDestParentStr},
+			}); err != nil {
+				return err
+			}
+			destParentStr = curDestParentStr
+		}
+
 		if err := access.Check(ctx, tx, u.ID, src.Kind, srcIDStr, canManage); err != nil {
 			return err
 		}
@@ -210,9 +241,13 @@ func (s *Service) moveObject(w http.ResponseWriter, r *http.Request, u auth.User
 			WHERE kind = $1 AND id = $2`, src.Kind, srcIDStr, destParentStr); err != nil {
 			return err
 		}
-		updated, _, err = getObjectByID(ctx, tx, src.ID)
+		var stillThere bool
+		updated, stillThere, err = getObjectByID(ctx, tx, src.ID)
 		if err != nil {
 			return err
+		}
+		if !stillThere {
+			return notFound()
 		}
 		updated.Path = destCanonical
 		return nil

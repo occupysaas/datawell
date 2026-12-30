@@ -479,8 +479,21 @@ func parseSourceCell(lines []string, prefix string) Cell {
 	magicLead := prefix + magicSuffix
 	magicSpace := magicLead + " "
 
-	allMagic := true
-	for _, line := range lines {
+	// Standard Databricks exports often place blank separator lines before and
+	// after `<prefix> COMMAND ----------`. Ignore leading/trailing blank lines
+	// when checking whether a cell is a MAGIC cell so `%md` / `%sql` cells are
+	// not misparsed as plain code cells with literal `# MAGIC ` prefixes.
+	start, end := 0, len(lines)
+	for start < end && lines[start] == "" {
+		start++
+	}
+	for end > start && lines[end-1] == "" {
+		end--
+	}
+
+	allMagic := start < end
+	for i := start; i < end; i++ {
+		line := lines[i]
 		if line != magicLead && !strings.HasPrefix(line, magicSpace) {
 			allMagic = false
 			break
@@ -493,8 +506,9 @@ func parseSourceCell(lines []string, prefix string) Cell {
 		}
 	}
 
-	stripped := make([]string, len(lines))
-	for i, line := range lines {
+	trimmed := lines[start:end]
+	stripped := make([]string, len(trimmed))
+	for i, line := range trimmed {
 		if strings.HasPrefix(line, magicSpace) {
 			stripped[i] = strings.TrimPrefix(line, magicSpace)
 		} else {

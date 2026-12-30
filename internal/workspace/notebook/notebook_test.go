@@ -119,6 +119,31 @@ func TestParseAndFormatSourceRoundTrip(t *testing.T) {
 			wantOut:   "# Databricks notebook source\nx <- c(1, 2, 3)\n# COMMAND ----------\n# MAGIC %md\n# MAGIC Notes\n",
 		},
 		{
+			name: "magic cells adjacent to blank separator lines parse as magic",
+			lang: LanguagePython,
+			input: strings.Join([]string{
+				"# Databricks notebook source",
+				"# MAGIC %md",
+				"# MAGIC # Title",
+				"",
+				"# COMMAND ----------",
+				"",
+				"# MAGIC %sql",
+				"# MAGIC SELECT 1",
+				"",
+			}, "\n"),
+			wantCells: 2,
+			wantOut: strings.Join([]string{
+				"# Databricks notebook source",
+				"# MAGIC %md",
+				"# MAGIC # Title",
+				"# COMMAND ----------",
+				"# MAGIC %sql",
+				"# MAGIC SELECT 1",
+				"",
+			}, "\n"),
+		},
+		{
 			name:      "U+0000 preserved in source",
 			lang:      LanguagePython,
 			input:     "# Databricks notebook source\ns = \"a\x00b\"\n",
@@ -152,6 +177,14 @@ func TestParseAndFormatSourceRoundTrip(t *testing.T) {
 			}
 			if string(got) != tc.wantOut {
 				t.Errorf("round-trip mismatch:\ngot:\n%q\nwant:\n%q", string(got), tc.wantOut)
+			}
+			if tc.name == "magic cells adjacent to blank separator lines parse as magic" {
+				if doc.Cells[0].CellType != "markdown" || !doc.Cells[0].Magic || strings.Contains(doc.Cells[0].Source, "# MAGIC") {
+					t.Errorf("cell 0 misparsed: %+v", doc.Cells[0])
+				}
+				if !doc.Cells[1].Magic || doc.Cells[1].Source != "%sql\nSELECT 1" {
+					t.Errorf("cell 1 misparsed: %+v", doc.Cells[1])
+				}
 			}
 		})
 	}

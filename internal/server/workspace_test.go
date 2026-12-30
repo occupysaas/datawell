@@ -82,6 +82,14 @@ func TestWorkspaceFoldersPathsAndSystemRoots(t *testing.T) {
 	missingMsg := noam.want(404, "GET", wsCompat+"get-status?path=/Users/nobody@example.com", "").at("message")
 	equal(t, "hidden matches missing", hiddenMsg, missingMsg)
 
+	// Hidden non-folder existence oracle regression: mkdirs on a hidden notebook
+	// path must answer 404 (never 400 RESOURCE_ALREADY_EXISTS).
+	mei.want(200, "POST", wsCompat+"import", importJSON("/Users/mei@example.com/private_nb", "SOURCE", "PYTHON", "x = 1\n", false))
+	mkdirHidden := noam.want(404, "POST", wsCompat+"mkdirs", `{"path":"/Users/mei@example.com/private_nb"}`).at("message")
+	equal(t, "mkdirs on hidden notebook matches missing", mkdirHidden, missingMsg)
+	noam.want(404, "POST", wsCompat+"mkdirs", `{"path":"/Users/mei@example.com/private_nb/child"}`)
+	mei.want(200, "POST", wsCompat+"delete", `{"path":"/Users/mei@example.com/private_nb"}`)
+
 	// New top-level items in / are administrators only.
 	mei.want(403, "POST", wsCompat+"mkdirs", `{"path":"/TeamA"}`)
 	ada.want(200, "POST", wsCompat+"mkdirs", `{"path":"/TeamA/sub/leaf"}`)
@@ -488,6 +496,46 @@ func TestWorkspaceLosingARightWhileAChangeWaits(t *testing.T) {
 	// Original version 1 must remain untouched.
 	got := mustUnb64(t, mei.want(200, "GET", wsCompat+"export?path="+url.QueryEscape(nbPath), "").at("content"))
 	equal(t, "content untouched", got, "# Databricks notebook source\noriginal = 1\n")
+
+	// Also test revoking an INHERITED grant on an ancestor folder while a child save waits!
+	folderPath := "/Users/mei@example.com/ancestor_lock"
+	childPath := folderPath + "/sub/child_nb"
+	mei.want(200, "POST", wsCompat+"mkdirs", fmt.Sprintf(`{"path":%q}`, folderPath+"/sub"))
+	mei.want(200, "POST", wsCompat+"import", importJSON(childPath, "SOURCE", "PYTHON", "# Databricks notebook source\nkeep = 1\n", false))
+	folderID := number(mei.want(200, "GET", wsCompat+"get-status?path="+url.QueryEscape(folderPath), "").at("object_id"))
+	childID := number(mei.want(200, "GET", wsCompat+"get-status?path="+url.QueryEscape(childPath), "").at("object_id"))
+	mei.want(200, "PATCH", "/api/2.0/permissions/directories/"+folderID, `{"access_control_list":[{"user_name":"noam@example.com","permission_level":"CAN_EDIT"}]}`)
+
+	tx2, err := s.db.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx2.Rollback(context.Background()) }()
+	if _, err := tx2.Exec(t.Context(), "SELECT FROM objects WHERE kind = 'directories' AND id = $1 FOR UPDATE", folderID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx2.Exec(t.Context(), "DELETE FROM object_grants WHERE kind = 'directories' AND id = $1 AND user_id = $2", folderID, noamID); err != nil {
+		t.Fatal(err)
+	}
+
+	answered2 := make(chan int, 1)
+	go func() {
+		status, _ := noam.send("PUT", wsNative+"objects/"+childID+"/content", fmt.Sprintf(`{"baseVersion":1,"content":%q}`, b64("# Databricks notebook source\nstolen_via_ancestor = 1\n")))
+		answered2 <- status
+	}()
+	for waits := false; !waits && len(answered2) == 0; time.Sleep(time.Millisecond) {
+		if err := s.db.QueryRow(t.Context(), "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock')").Scan(&waits); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx2.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if status := <-answered2; status != 404 {
+		t.Errorf("child save after losing ancestor folder grant gave %d, want 404", status)
+	}
+	gotChild := mustUnb64(t, mei.want(200, "GET", wsCompat+"export?path="+url.QueryEscape(childPath), "").at("content"))
+	equal(t, "child content untouched after ancestor revocation", gotChild, "# Databricks notebook source\nkeep = 1\n")
 }
 
 // Keep strconv referenced even if refactored.

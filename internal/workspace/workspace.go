@@ -354,19 +354,88 @@ func checkCanCreateInFolder(ctx context.Context, q access.Querier, roots systemR
 }
 
 func lockObjects(ctx context.Context, tx pgx.Tx, keys [][2]string) error {
-	slices.SortFunc(keys, func(a, b [2]string) int {
-		if a[0] != b[0] {
-			return strings.Compare(a[0], b[0])
+	if len(keys) == 0 {
+		return nil
+	}
+	// Expand every target key to its full object_and_parents ancestor chain so
+	// mutations serialize against both ancestor permission revocations and
+	// concurrent multi-folder moves. Loop if a concurrent move reparented an
+	// ancestor before we acquired all locks.
+	locked := map[[2]string]bool{}
+	for range 4 {
+		all := make([][2]string, 0, len(keys)*3)
+		all = append(all, keys...)
+		for _, k := range keys {
+			rows, err := tx.Query(ctx, "SELECT kind, id FROM object_and_parents($1, $2)", k[0], k[1])
+			if err != nil {
+				return err
+			}
+			for rows.Next() {
+				var ak, aid string
+				if err := rows.Scan(&ak, &aid); err != nil {
+					rows.Close()
+					return err
+				}
+				all = append(all, [2]string{ak, aid})
+			}
+			if err := rows.Err(); err != nil {
+				rows.Close()
+				return err
+			}
+			rows.Close()
 		}
-		return strings.Compare(a[1], b[1])
-	})
-	keys = slices.Compact(keys)
-	for _, k := range keys {
-		if _, err := tx.Exec(ctx, "SELECT FROM objects WHERE kind = $1 AND id = $2 FOR UPDATE", k[0], k[1]); err != nil {
+		slices.SortFunc(all, func(a, b [2]string) int {
+			if a[0] != b[0] {
+				return strings.Compare(a[0], b[0])
+			}
+			return strings.Compare(a[1], b[1])
+		})
+		all = slices.Compact(all)
+
+		needMore := false
+		for _, k := range all {
+			if !locked[k] {
+				needMore = true
+				break
+			}
+		}
+		if !needMore {
+			return nil
+		}
+		// Acquire locks in deterministic sorted order across all keys.
+		for _, k := range all {
+			if _, err := tx.Exec(ctx, "SELECT FROM objects WHERE kind = $1 AND id = $2 FOR UPDATE", k[0], k[1]); err != nil {
+				return err
+			}
+			locked[k] = true
+		}
+		keys = all
+	}
+	return nil
+}
+
+// ensureContentBlobLockedTx inserts a content blob if absent and acquires a
+// FOR KEY SHARE lock on it so concurrent garbage collection cannot delete the
+// blob before workspace_versions references it.
+func ensureContentBlobLockedTx(ctx context.Context, tx pgx.Tx, hashBytes, storedBytes []byte) error {
+	for {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO workspace_contents (content_hash, content, size_bytes)
+			VALUES ($1, $2, $3) ON CONFLICT (content_hash) DO NOTHING`,
+			hashBytes, storedBytes, int64(len(storedBytes))); err != nil {
+			return err
+		}
+		var ok bool
+		err := tx.QueryRow(ctx, `
+			SELECT true FROM workspace_contents WHERE content_hash = $1 FOR KEY SHARE`,
+			hashBytes).Scan(&ok)
+		if err == nil && ok {
+			return nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 	}
-	return nil
 }
 
 // ---------------------------------------------------------------------------
@@ -406,6 +475,13 @@ func (s *Service) mkdirs(w http.ResponseWriter, r *http.Request, u auth.User) er
 			err := tx.QueryRow(ctx, "SELECT object_id, kind FROM workspace_objects WHERE parent_id = $1 AND name = $2", parentID, seg).Scan(&childID, &childKind)
 			if err == nil {
 				if childKind != kindDirectory {
+					childIDStr := strconv.FormatInt(childID, 10)
+					if err := lockObjects(ctx, tx, [][2]string{{childKind, childIDStr}}); err != nil {
+						return err
+					}
+					if err := access.Check(ctx, tx, u.ID, childKind, childIDStr, canRead); err != nil {
+						return err
+					}
 					return alreadyExists("An object that is not a folder already exists at this path.")
 				}
 				// If this is the final target folder and already exists, verify
@@ -440,6 +516,13 @@ func (s *Service) mkdirs(w http.ResponseWriter, r *http.Request, u auth.User) er
 			err = tx.QueryRow(ctx, "SELECT object_id, kind FROM workspace_objects WHERE parent_id = $1 AND name = $2", parentID, seg).Scan(&childID, &childKind)
 			if err == nil {
 				if childKind != kindDirectory {
+					childIDStr := strconv.FormatInt(childID, 10)
+					if err := lockObjects(ctx, tx, [][2]string{{childKind, childIDStr}}); err != nil {
+						return err
+					}
+					if err := access.Check(ctx, tx, u.ID, childKind, childIDStr, canRead); err != nil {
+						return err
+					}
 					return alreadyExists("An object that is not a folder already exists at this path.")
 				}
 				parentID = childID
@@ -733,9 +816,15 @@ func (s *Service) importObject(w http.ResponseWriter, r *http.Request, u auth.Us
 			return notFound()
 		}
 		parentIDStr := strconv.FormatInt(parent.ID, 10)
-		// Lock parent first to serialize creation/lookup under it.
+		// Lock parent and its ancestor chain first to serialize creation/lookup.
 		if err := lockObjects(ctx, tx, [][2]string{{kindDirectory, parentIDStr}}); err != nil {
 			return err
+		}
+		// Re-verify parent still exists after acquiring the lock.
+		if _, parentStillExists, err := getObjectByID(ctx, tx, parent.ID); err != nil {
+			return err
+		} else if !parentStillExists {
+			return notFound()
 		}
 
 		var existingID int64
@@ -751,10 +840,7 @@ func (s *Service) importObject(w http.ResponseWriter, r *http.Request, u auth.Us
 			if err := checkCanCreateInFolder(ctx, tx, roots, u, parent.ID); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, `
-				INSERT INTO workspace_contents (content_hash, content, size_bytes)
-				VALUES ($1, $2, $3) ON CONFLICT (content_hash) DO NOTHING`,
-				hashBytes, storedBytes, int64(len(storedBytes))); err != nil {
+			if err := ensureContentBlobLockedTx(ctx, tx, hashBytes, storedBytes); err != nil {
 				return err
 			}
 			var newID int64
@@ -784,24 +870,31 @@ func (s *Service) importObject(w http.ResponseWriter, r *http.Request, u auth.Us
 			return err
 		}
 
-		// Target exists: lock its objects row before checking permissions!
+		// Target exists: lock its objects row (and ancestors) before checking permissions!
 		existingIDStr := strconv.FormatInt(existingID, 10)
 		if err := lockObjects(ctx, tx, [][2]string{{existingKind, existingIDStr}}); err != nil {
 			return err
 		}
-		if err := access.Check(ctx, tx, u.ID, existingKind, existingIDStr, canEdit); err != nil {
+		refreshed, stillThere, err := getObjectByID(ctx, tx, existingID)
+		if err != nil {
 			return err
 		}
-		if existingKind == kindDirectory {
+		if !stillThere {
+			return notFound()
+		}
+		if err := access.Check(ctx, tx, u.ID, refreshed.Kind, existingIDStr, canEdit); err != nil {
+			return err
+		}
+		if refreshed.Kind == kindDirectory {
 			return alreadyExists("Cannot overwrite a folder.")
 		}
-		if existingKind != kind {
+		if refreshed.Kind != kind {
 			return alreadyExists("Cannot replace an object with a different kind.")
 		}
 		if !overwrite {
 			return alreadyExists("An object already exists at this path. Set overwrite to replace it.")
 		}
-		_, _, err = appendVersionTx(ctx, tx, existingID, existingVer, existingLang, outLang, hashBytes, storedBytes, u.ID)
+		_, _, err = appendVersionTx(ctx, tx, refreshed.ID, refreshed.CurrentVersion, refreshed.Language, outLang, hashBytes, storedBytes, u.ID)
 		return err
 	})
 	if err != nil {
@@ -832,10 +925,7 @@ func appendVersionTx(
 		return currentVer, false, nil
 	}
 
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO workspace_contents (content_hash, content, size_bytes)
-		VALUES ($1, $2, $3) ON CONFLICT (content_hash) DO NOTHING`,
-		hashBytes, storedBytes, int64(len(storedBytes))); err != nil {
+	if err := ensureContentBlobLockedTx(ctx, tx, hashBytes, storedBytes); err != nil {
 		return 0, false, err
 	}
 	newVer = currentVer + 1
@@ -1003,9 +1093,15 @@ func (s *Service) deleteObject(w http.ResponseWriter, r *http.Request, u auth.Us
 			return bad("System folders cannot be deleted.")
 		}
 		objIDStr := strconv.FormatInt(obj.ID, 10)
-		// Lock target in objects BEFORE checking CAN_MANAGE.
+		// Lock target (and its ancestor chain) in objects BEFORE checking CAN_MANAGE.
 		if err := lockObjects(ctx, tx, [][2]string{{obj.Kind, objIDStr}}); err != nil {
 			return err
+		}
+		// Re-verify target still exists after acquiring the lock.
+		if _, stillThere, err := getObjectByID(ctx, tx, obj.ID); err != nil {
+			return err
+		} else if !stillThere {
+			return notFound()
 		}
 		if err := access.Check(ctx, tx, u.ID, obj.Kind, objIDStr, canManage); err != nil {
 			return err
