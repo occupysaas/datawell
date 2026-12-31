@@ -22,6 +22,7 @@ import (
 	"github.com/occupysaas/datawell/internal/people"
 	"github.com/occupysaas/datawell/internal/s3"
 	"github.com/occupysaas/datawell/internal/scim"
+	"github.com/occupysaas/datawell/internal/sql"
 	"github.com/occupysaas/datawell/internal/workspace"
 )
 
@@ -97,7 +98,16 @@ func New(c Config) (http.Handler, error) {
 	(&people.Service{DB: c.DB, Auth: accounts}).Routes(mux)
 	(&scim.Service{DB: c.DB, Auth: accounts}).Routes(mux)
 	(&access.Service{DB: c.DB, Auth: accounts}).Routes(mux)
-	(&compute.Service{DB: c.DB, Auth: accounts, Runner: c.Runner, Limits: c.Limits}).Routes(mux)
+	environments := &compute.Service{DB: c.DB, Auth: accounts, Runner: c.Runner, Limits: c.Limits}
+	environments.Routes(mux)
+	statements := &sql.Service{DB: c.DB, Auth: accounts, Compute: environments}
+	if c.Runner != nil {
+		statements.Dial = c.Runner.Dial
+	}
+	if c.Catalog != nil {
+		statements.Settings = c.Catalog.SparkSettings
+	}
+	statements.Routes(mux)
 	(&workspace.Service{DB: c.DB, Auth: accounts}).Routes(mux)
 	(&catalog.Service{DB: c.DB, Auth: accounts, Client: c.Catalog}).Routes(mux)
 	if c.Catalog != nil && c.Catalog.Keys != nil {

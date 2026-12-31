@@ -187,6 +187,11 @@ func (c *Client) loadAccount(ctx context.Context, db querier, userID int64) (acc
 // matching external_id before exchanging, and caches the resulting UC token in
 // memory until shortly before expiry.
 func (c *Client) Token(ctx context.Context, userID int64) (string, error) {
+	return c.token(ctx, userID, false)
+}
+
+// token with fresh gets a token of its own, and leaves the ones in memory alone.
+func (c *Client) token(ctx context.Context, userID int64, fresh bool) (string, error) {
 	acct, ok, err := c.loadAccount(ctx, c.DB, userID)
 	if err != nil {
 		return "", err
@@ -200,7 +205,9 @@ func (c *Client) Token(ctx context.Context, userID int64) (string, error) {
 		return "", err
 	}
 	cacheKey := fmt.Sprintf("u:%d:%s", acct.ID, email)
-	if tok, hit := c.cachedToken(cacheKey); hit {
+	if fresh {
+		cacheKey = ""
+	} else if tok, hit := c.cachedToken(cacheKey); hit {
 		return tok, nil
 	}
 	if err := c.ensureUCUser(ctx, acct.ID, email, acct.DisplayName); err != nil {
@@ -258,6 +265,7 @@ func (c *Client) datawellToken(ctx context.Context) (string, error) {
 	return c.exchangeToken(ctx, key, DataWellEmail)
 }
 
+// exchangeToken gets a new token, and keeps it unless cacheKey is empty.
 func (c *Client) exchangeToken(ctx context.Context, cacheKey, email string) (string, error) {
 	now := c.now()
 	idToken, err := c.Keys.SignIDToken(c.Issuer, c.audience(), email, now)
@@ -293,6 +301,9 @@ func (c *Client) exchangeToken(ctx context.Context, cacheKey, email string) (str
 	}
 	if err := json.Unmarshal(raw, &out); err != nil || out.AccessToken == "" {
 		return "", &httpapi.Error{Status: http.StatusBadGateway, Code: "INTERNAL_ERROR", Message: "The catalog returned an invalid sign-in response."}
+	}
+	if cacheKey == "" {
+		return out.AccessToken, nil
 	}
 	exp := parseJWTExp(out.AccessToken, now.Add(50*time.Minute))
 	c.tokMu.Lock()

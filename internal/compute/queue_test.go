@@ -3,10 +3,13 @@ package compute
 import (
 	"context"
 	"errors"
+	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/occupysaas/datawell/internal/runner"
 	"github.com/occupysaas/datawell/internal/store/storetest"
@@ -200,6 +203,7 @@ type pretend struct {
 
 func (p *pretend) Sizes(context.Context) ([]string, error)            { return []string{"small"}, nil }
 func (p *pretend) List(context.Context) ([]runner.Environment, error) { return nil, nil }
+func (p *pretend) Dial(context.Context, string) (net.Conn, error)     { return nil, nil }
 func (p *pretend) Stop(context.Context, string) error                 { return nil }
 func (p *pretend) Start(_ context.Context, id, _ string) (runner.Environment, error) {
 	p.asked = append(p.asked, id)
@@ -386,4 +390,96 @@ func TestAFailedCreateDoesntDeleteWhatSomeoneElseStarted(t *testing.T) {
 	}
 	is(t, db, "cluster_id = 'b' AND wanted AND EXISTS (SELECT FROM object_grants g WHERE g.id = 'b')")
 	is(t, db, "NOT EXISTS (SELECT FROM clusters c WHERE c.cluster_id = 'c') AND NOT EXISTS (SELECT FROM objects o WHERE o.id = 'c')")
+}
+
+// A statement belongs to one environment. It never gets into one that was started after
+// someone stopped the first, and an environment that it is in isn't retired.
+func TestAStatementAndItsEnvironment(t *testing.T) {
+	t.Parallel()
+	db, _, service := used(t, "0")
+	s := service(Limits{})
+	settle := func(name string, stops int) error {
+		return s.attach(t.Context(), "a", name, stops, func(context.Context, pgx.Tx, string) error { return nil })
+	}
+	if err := settle("a-1", 0); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []string{"stops = 1", "stops = 0, wanted = false", "wanted = true, run = 2"} {
+		if _, err := db.Exec(t.Context(), "UPDATE clusters SET "+change); err != nil {
+			t.Fatal(err)
+		}
+		if err := settle("a-1", 0); err == nil {
+			t.Errorf("it gets into one with %s", change)
+		}
+	}
+	// Whoever settles first is seen by Retire, which waits.
+	inside, asked := make(chan struct{}), make(chan bool, 1)
+	var noted atomic.Bool
+	go func() {
+		<-inside
+		gone, err := s.Retire(t.Context(), "a-2", func(context.Context, pgx.Tx) (bool, error) { return noted.Load(), nil })
+		asked <- gone || err != nil
+	}()
+	if err := s.attach(t.Context(), "a", "a-2", 0, func(context.Context, pgx.Tx, string) error {
+		close(inside)
+		time.Sleep(50 * time.Millisecond)
+		noted.Store(true)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if <-asked {
+		t.Error("an environment in use was retired")
+	}
+	if gone, err := s.Retire(t.Context(), "a-1", nil); !gone || err != nil {
+		t.Errorf("an earlier one gives %v, %v", gone, err)
+	}
+	var wanted bool
+	if err := db.QueryRow(t.Context(), "SELECT wanted FROM clusters").Scan(&wanted); err != nil || !wanted {
+		t.Errorf("the later one was stopped, %v", err)
+	}
+}
+
+// The stop can come before the work on an accepted statement has begun, and before the
+// person ever had an environment.
+func TestStoppingEndsWhatWaits(t *testing.T) {
+	t.Parallel()
+	db, person, service := used(t, "0")
+	var warehouse string
+	if err := db.QueryRow(t.Context(), "SELECT warehouse_id FROM warehouses").Scan(&warehouse); err != nil {
+		t.Fatal(err)
+	}
+	p := &pretend{start: func(string) error { return nil }}
+	s := service(Limits{})
+	s.Runner = p
+	id, stops, err := Stops(t.Context(), db, person, warehouse)
+	if err != nil || stops != 0 {
+		t.Fatalf("%d stops, %v", stops, err)
+	}
+	if err := s.Close(t.Context(), person, []string{id}); err != nil {
+		t.Fatal(err)
+	}
+	enter := func() error {
+		_, _, _, err := s.Enter(t.Context(), person, warehouse, stops, func(context.Context, pgx.Tx, string) error {
+			t.Error("it runs")
+			return nil
+		})
+		return err
+	}
+	if err := enter(); !errors.Is(err, ErrStopped) || len(p.asked) != 0 {
+		t.Errorf("gives %v and starts %v", err, p.asked)
+	}
+	// Started again by someone: still not for the old one, and it doesn't wait for that.
+	if _, err := s.Open(t.Context(), person, warehouse); err != nil || len(p.asked) != 1 {
+		t.Fatalf("starts %v, %v", p.asked, err)
+	}
+	if err := enter(); !errors.Is(err, ErrStopped) {
+		t.Errorf("gives %v", err)
+	}
+	if err := s.wait(t.Context(), id, stops); !errors.Is(err, ErrStopped) {
+		t.Errorf("waiting gives %v", err)
+	}
+	if _, now, err := Stops(t.Context(), db, person, warehouse); err != nil || now != 1 {
+		t.Errorf("%d stops, %v", now, err)
+	}
 }

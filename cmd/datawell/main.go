@@ -33,6 +33,7 @@ import (
 	"github.com/occupysaas/datawell/internal/s3"
 	"github.com/occupysaas/datawell/internal/sealed"
 	"github.com/occupysaas/datawell/internal/server"
+	"github.com/occupysaas/datawell/internal/sql"
 	"github.com/occupysaas/datawell/internal/store"
 	"github.com/occupysaas/datawell/web"
 	"golang.org/x/term"
@@ -295,6 +296,9 @@ func run(ctx context.Context, ready func(address string)) error {
 	work.Go(func() { stored.Run(working) })
 	work.Go(func() { messages.Run(working) })
 	work.Go(func() { (&compute.Service{DB: db, Runner: environments, Limits: limits}).Run(working) })
+	work.Go(func() {
+		(&sql.Service{DB: db, Compute: &compute.Service{DB: db, Runner: environments, Limits: limits}}).Run(working)
+	})
 	srv := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,

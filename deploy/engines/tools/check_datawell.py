@@ -98,12 +98,12 @@ def uc_token_for(email, priv_key, kid):
     return ans["access_token"]
 
 
-def spark_of(uc_token):
-    return (
-        SparkSession.builder.remote(f"sc://{SPARK_HOST}:15002")
-        .config("spark.sql.catalog.main.token", uc_token)
-        .create()
-    )
+def spark_of(uc_token, *catalogs):
+    session = SparkSession.builder.remote(f"sc://{SPARK_HOST}:15002").config("spark.sql.catalog.main.token", uc_token)
+    for name in catalogs:
+        catalog = f"spark.sql.catalog.{name}"
+        session = session.config(catalog, "io.unitycatalog.spark.UCSingleCatalog").config(f"{catalog}.uri", CATALOG).config(f"{catalog}.token", uc_token)
+    return session.create()
 
 
 def spark_refused(fn, what):
@@ -355,6 +355,24 @@ def main():
 
     ext_rows = [tuple(r) for r in sp_ada.sql("SELECT * FROM main.sales.ext_orders").collect()]
     expect(ext_rows == [(7, 70)], "Spark reads external table created through DataWell", ext_rows)
+
+    # A catalog made while Spark runs. Only a session's own settings name it, with that person's token.
+    st, later, _ = http_call(DATAWELL, "POST", f"{UC}/catalogs", token=adm_tok, body={"name": "later", "storage_root": "s3://datawell/later"})
+    expect(st == 200, "admin creates the catalog later while Spark runs", (st, later))
+    st, sch, _ = http_call(DATAWELL, "POST", f"{UC}/schemas", token=adm_tok, body={"catalog_name": "later", "name": "stock"})
+    expect(st == 200, "admin creates schema later.stock", (st, sch))
+    share(adm_tok, "catalog/later", "ada@example.com", add=["USE_CATALOG"])
+    st, sch, _ = http_call(DATAWELL, "PATCH", f"{UC}/schemas/later.stock", token=adm_tok, body={"owner": "ada@example.com"})
+    expect(st == 200, "admin transfers later.stock to Ada", (st, sch))
+    sp_later = spark_of(ada_uc, "later")
+    sp_later.sql(
+        "CREATE TABLE later.stock.items (id INT) USING delta "
+        "TBLPROPERTIES ('delta.feature.catalogManaged' = 'supported')"
+    )
+    sp_later.sql("INSERT INTO later.stock.items VALUES (5)")
+    both = [tuple(r) for r in sp_later.sql("SELECT i.id, o.id FROM later.stock.items i, main.sales.ext_orders o").collect()]
+    expect(both == [(5, 7)], "Ada reads both catalogs in one session", both)
+    spark_refused(lambda: spark_of(ben_uc, "later").sql("SELECT * FROM later.stock.items").collect(), "Ben may not read later.stock.items")
 
     st, managed_tbl, _ = http_call(DATAWELL, "GET", f"{UC}/tables/main.sales.managed_orders", token=ada_tok)
     expect(st == 200 and managed_tbl.get("table_id"), "Ada reads managed_orders through DataWell", (st, managed_tbl))

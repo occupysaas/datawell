@@ -1,6 +1,6 @@
 # Running people's code
 
-DataWell can start an environment for each person or program that runs code: Spark in a container of its own. It's off until you turn it on. Notebooks and jobs, which will use it, aren't there yet. Programs can already create clusters over the [compatible API](compat/api.md).
+DataWell can start an environment for each person or program that runs code: Spark in a container of its own. It's off until you turn it on. Programs can create clusters and run SQL over the [compatible API](compat/api.md). Running notebooks and jobs isn't there yet.
 
 ## Turn it on
 
@@ -15,6 +15,14 @@ docker compose -f compose.yaml -f compose.runner.yaml up -d
 ```
 
 Administrators can then create clusters. To let others do it, open Administration, then Groups, and give a group the right to create compute environments.
+
+## SQL
+
+Everyone can run SQL in the warehouse called `SQL`, which is there from the start. A warehouse is a name with a size and an idle time: behind it, each person gets an environment of their own, and it starts with their first statement. That takes some seconds. The [catalog](engines.md) has to be connected, or there are no tables.
+
+- **Only the person who ran a statement sees it and its result,** because the result can hold what was shared with that person only. Administrators don't see it either.
+- **Results are kept in DataWell's database for one hour,** up to 25 MiB for one and 250 MiB for one person. The text of a statement is kept for 30 days.
+- **Who may:** take the right to use SQL from a group in Administration, or share a warehouse of your own with fewer people over the permissions API.
 
 ## Settings
 
@@ -32,7 +40,7 @@ And these in the `.env` next to `compose.yaml`:
 | Setting | Meaning | Default |
 |---|---|---|
 | `DATAWELL_IDLE_MINUTES` | After how many minutes an unused environment stops, from 10 to 43200. `0` means never. A cluster can have a number of its own. | 60 |
-| `DATAWELL_MAX_RUN_HOURS` | How long one query or cell may run, up to 720 hours. Nothing runs queries yet (Q1, B2). | 24 |
+| `DATAWELL_MAX_RUN_HOURS` | How long one query or cell may run, up to 720 hours. | 24 |
 
 An environment that stops loses its variables and temporary tables. Notebooks and tables stay.
 
