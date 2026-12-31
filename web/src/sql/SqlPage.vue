@@ -93,7 +93,7 @@ async function run() {
   start.value = 0
   ran.value = { text: text.value, warehouse: place.value }
   try {
-    const rows = await runStatement(ran.value.text, mine.signal, { warehouse: ran.value.warehouse || undefined, limit: most, onState: (now) => (state.value = now) })
+    const rows = await runStatement(ran.value.text, mine.signal, { warehouse: ran.value.warehouse || undefined, limit: most, onState: (now) => { if (running.value === mine) state.value = now } })
     // The last answer can arrive after someone stopped it, or opened another query.
     mine.signal.throwIfAborted()
     got.value = rows

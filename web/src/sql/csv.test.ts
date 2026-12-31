@@ -18,7 +18,7 @@ test('text that a spreadsheet would run gets a quote in front, but numbers stay'
   expect(toCsv(['=cmd'], [])).toBe("'=cmd\r\n")
 })
 test('a spreadsheet that splits at semicolons gets no formula either', () => {
-  expect(line('a;=1+1', 'a;-1', 'a\t@x;+y', 'a; b')).toBe(`"a;'=1+1","a;-1","a\t'@x;'+y","a; b"\r\n`)
+  expect(line('a;=1+1', 'a;-1', 'a\t@x;+y', 'a; b', 'a\r\n=1+1\n-2')).toBe(`"a;'=1+1","a;-1","a\t'@x;'+y","a; b","a\r\n'=1+1\n-2"\r\n`)
 })
 test('a very long text takes no time', () => {
   // With a pattern that tries all ways to split the digits, this would run for minutes.

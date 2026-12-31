@@ -5,7 +5,7 @@ import { numeric } from './chart'
 /** Text that a spreadsheet would run as a formula. A number may begin with + or -. */
 const formula = /^[=+\-@\t\r\n＝＋－＠]/
 /** Where other settings than ours would begin a new cell in the middle of a text. */
-const inside = /([;\t])([=+\-@＝＋－＠][^;\t]*)/g
+const inside = /([;\t\r\n])([=+\-@＝＋－＠][^;\t\r\n]*)/g
 function field(value: string | null) {
   if (value === null) return ''
   const start = formula.test(value) && !numeric.test(value) ? `'${value}` : value
