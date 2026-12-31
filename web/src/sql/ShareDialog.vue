@@ -124,7 +124,7 @@ const fixed = (entry: Entry) => !!entry.email && [session.user?.emailAddress, pr
           <FormField :label="t('share.with')"><SelectInput v-model="choice" :options="choices" /></FormField>
           <FormField v-if="!choice" :label="t('signIn.email')" :error="emailError ? t(emailError) : ''"><TextInput v-model="email" type="email" dir="ltr" autocomplete="off" /></FormField>
           <FormField :label="t('catalog.right')"><SelectInput v-model="level" :options="levels" /></FormField>
-          <FormActions><AppButton type="submit" variant="primary" :busy="busy === 'add'">{{ t('share.title') }}</AppButton></FormActions>
+          <FormActions><AppButton type="submit" variant="primary" :busy="busy === 'add'" :disabled="!!busy && busy !== 'add'">{{ t('share.title') }}</AppButton></FormActions>
         </FormRow>
       </form>
       <p role="status" class="font-bold wrap-anywhere">{{ message }}</p>
@@ -132,7 +132,8 @@ const fixed = (entry: Entry) => !!entry.email && [session.user?.emailAddress, pr
       <ul>
         <li v-for="(entry, i) in list" :key="entry.key" class="flex flex-wrap items-center gap-2 border-t border-hair py-2 wrap-anywhere">
           <p class="min-w-0 grow"><span :id="`share-${i}`"><bdi class="font-bold">{{ entry.name }}</bdi><template v-if="entry.email && entry.email !== entry.name"> · <bdi>{{ entry.email }}</bdi></template></span><br><span class="text-sm text-muted">{{ names[entry.level] ? t(names[entry.level]!) : entry.level }}</span></p>
-          <AppButton v-if="!fixed(entry)" :busy="busy === entry.key" :aria-describedby="`share-${i}`" @click="remove(entry)">{{ t('share.remove') }}</AppButton>
+          <!-- One change at a time. A click that did nothing would look like one that worked. -->
+          <AppButton v-if="!fixed(entry)" :busy="busy === entry.key" :disabled="!!busy && busy !== entry.key" :aria-describedby="`share-${i}`" @click="remove(entry)">{{ t('share.remove') }}</AppButton>
         </li>
       </ul>
     </template>

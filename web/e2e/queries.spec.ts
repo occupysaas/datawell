@@ -138,7 +138,15 @@ test('a query is shared, used and changed by two people', async ({ page, browser
   await dialog.getByLabel('Share with').selectOption('Everyone')
   await dialog.getByRole('button', { name: 'Share' }).click()
   await expect(dialog.getByText('Shared with Everyone.')).toBeVisible()
-  for (const who of ['Everyone', email]) await dialog.getByRole('listitem').filter({ hasText: who }).getByRole('button', { name: 'Stop sharing' }).click()
+  const stop = (who: string) => dialog.getByRole('listitem').filter({ hasText: who }).getByRole('button', { name: 'Stop sharing' })
+  // While one is being removed, the other can't be clicked in vain.
+  let go = () => {}
+  const wait = new Promise<void>((resolve) => (go = resolve))
+  await page.route('**/datawell/1/sharing/queries/*', async (route) => { await wait; await route.continue() })
+  await stop('Everyone').click()
+  await expect(stop(email)).toBeDisabled()
+  go()
+  await stop(email).click()
   await expect(dialog.getByRole('button', { name: 'Stop sharing' })).toHaveCount(0)
   await other.reload()
   await expect(other.getByText('Not found')).toBeVisible()
