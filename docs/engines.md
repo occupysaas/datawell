@@ -41,7 +41,7 @@ You can start the engines and DataWell in either order: in the DataWell-attached
 |---|---|---|
 | Apache Spark, with Spark Connect | 4.3.0 (Scala 2.13, Java 21) | Apache-2.0 |
 | Python for people's code, built by [python-build-standalone](https://github.com/astral-sh/python-build-standalone) | 3.13.18 | PSF-2.0, and permissive ones for its parts. The image leaves out `_dbm`, because Berkeley DB's licence isn't one of them |
-| Python packages that Spark needs | `deploy/engines/spark/requirements.txt` | BSD, MIT and Apache-2.0 |
+| Python packages that Spark needs | `deploy/engines/spark/requirements.txt` | BSD, MIT, PSF-2.0 and Apache-2.0. `numpy` contains GCC's runtime library: GPL-3.0 with an exception that allows any use |
 | Delta Lake | 4.5.0 | Apache-2.0 |
 | Unity Catalog, server and Spark library | 0.8.0 | Apache-2.0 |
 | Hadoop's S3 library | 3.5.0, the version that Spark has | Apache-2.0 |

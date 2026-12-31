@@ -38,7 +38,7 @@ RUN uv python install --install-dir /opt/python --no-bin 3.13.18 && \
 # source of their own program. Python's dbm uses SQLite without it.
 RUN rm /opt/python/cpython-3.13.18-*/lib/python3.13/lib-dynload/_dbm.*.so && \
     /opt/python/python3 -c 'import dbm.sqlite3, importlib.util as u, readline; assert readline.backend == "editline"; assert not any(map(u.find_spec, ("_dbm", "_gdbm")))' && \
-    ! grep -rlaiE 'sleepycat|berkeley db' /opt/python --include='*.so*' --include='python3*'
+    { grep -rlaiE 'sleepycat|berkeley db' /opt/python --include='*.so*' --include='python3*'; [ $? = 1 ]; } # 1: none found, 2: an error
 
 FROM spark
 COPY --from=extra /tmp/extra/ /opt/spark/jars/
