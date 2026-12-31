@@ -151,7 +151,9 @@ jobs:
               <(tar -tzf "$name.tar.gz" | sed "s|^$name/||" | grep . | LC_ALL=C sort)
           done
       - name: The text of a release
-        run: ./scripts/release-text.sh Unreleased "$GITHUB_REPOSITORY"
+        run: |
+          newest=$(sed -n 's/^## //p' CHANGELOG.md | head -n 1)
+          ./scripts/release-text.sh "$newest" "$GITHUB_REPOSITORY"
 
   provider:
     runs-on: ubuntu-24.04
