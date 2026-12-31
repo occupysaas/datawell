@@ -76,11 +76,12 @@ This is the decision that the brief asks for.
 - **A harmful package can do what the person's own code can do:** read and change the tables that this person may use. It can't send them out, because it has no internet. The guide says so.
 - **Whoever took over the downloader could change packages for everyone.** So it has no access to people's code or data, and its container is locked down like the runner's.
 
-- **Whoever took over DataWell's server** can already use every environment, as [the guide](../../running-code.md) says. So the downloader doesn't check again which environment or source the server names. It still takes no addresses as packages, runs no package's code, and reaches no local network that `DATAWELL_PACKAGES_NETWORKS` doesn't open.
+- **Whoever took over DataWell's server** can already use every environment, as [the guide](../../running-code.md) says. So the downloader doesn't check again which environment or source the server names. It still takes no addresses as packages, runs no package's code, and reaches only the hosts that the gateway has in its own list.
 - **The limits on disk space are checked ten times a second,** not enforced by the disk. A package made to unpack very fast can go over them for a moment. So the downloader also stops while 2 GB of the disk are free, which a setting changes.
 
 ### Decided while building
 
+- **Whoever runs the server names the hosts of a mirror** in `DATAWELL_PACKAGES_HOSTS`, besides setting it in the app. The gateway keeps to that list even if the downloader is taken over.
 - **One file is written down for each package,** not all that would fit. About one package in five has several for the same version. DataWell takes the one that is made most closely for this Python and system.
 - **Licences have five kinds:** open, shared (such as MPL and LGPL: only changes to the package itself have to be published), copyleft, restricted and unknown. The last three get the mark.
 - **`uv`'s messages are shown** without the part of an address that can hold a password.

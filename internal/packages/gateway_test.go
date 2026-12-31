@@ -13,13 +13,17 @@ import (
 )
 
 // through asks the source at address through a gateway, as uv would.
-func through(t *testing.T, networks string, hosts []string, address string) (string, error) {
+func through(t *testing.T, networks string, known, hosts []string, address string) (string, error) {
 	t.Helper()
 	open, err := outbound.ReadNetworks(networks)
 	if err != nil {
 		t.Fatal(err)
 	}
-	gateway := httptest.NewServer(NewGateway(open))
+	own, err := NewGateway(known, open)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gateway := httptest.NewServer(own)
 	t.Cleanup(gateway.Close)
 	proxy, err := Proxy(strings.TrimPrefix(gateway.URL, "http://"), hosts)
 	if err != nil {
@@ -55,23 +59,25 @@ func TestTheGateway(t *testing.T) {
 	trusted = source.Client().Transport.(*http.Transport).TLSClientConfig
 	host := strings.TrimPrefix(source.URL, "https://")
 	const here = "127.0.0.0/8"
+	all := []string{"pypi.org:443", host, "127.0.0.1:1", "localhost" + host[strings.Index(host, ":"):]}
 
-	if got, err := through(t, here, []string{"pypi.org:443", host}, source.URL); err != nil || got != "a package" {
+	if got, err := through(t, here, all, []string{"pypi.org:443", host}, source.URL); err != nil || got != "a package" {
 		t.Fatalf("the source gives %q, %v", got, err)
 	}
 	reached = 0
 	for what, try := range map[string]func() (string, error){
-		"another host":           func() (string, error) { return through(t, here, []string{"pypi.org:443"}, source.URL) },
-		"no hosts":               func() (string, error) { return through(t, here, nil, source.URL) },
-		"another port":           func() (string, error) { return through(t, here, []string{"127.0.0.1:1"}, source.URL) },
-		"a local address":        func() (string, error) { return through(t, "", []string{host}, source.URL) },
-		"an unencrypted request": func() (string, error) { return through(t, here, []string{host}, "http://"+host) },
+		"another host":                    func() (string, error) { return through(t, here, all, []string{"pypi.org:443"}, source.URL) },
+		"one that only the request names": func() (string, error) { return through(t, here, []string{"pypi.org:443"}, []string{host}, source.URL) },
+		"no hosts":                        func() (string, error) { return through(t, here, all, nil, source.URL) },
+		"another port":                    func() (string, error) { return through(t, here, all, []string{"127.0.0.1:1"}, source.URL) },
+		"a local address":                 func() (string, error) { return through(t, "", all, []string{host}, source.URL) },
+		"an unencrypted request":          func() (string, error) { return through(t, here, all, []string{host}, "http://"+host) },
 	} {
 		if got, err := try(); err == nil && got == "a package" || reached != 0 {
 			t.Errorf("%s was reached: %q, %v", what, got, err)
 		}
 	}
-	if got, err := through(t, here, []string{host}, source.URL+"/elsewhere"); err == nil || reached != 1 {
+	if got, err := through(t, here, all, []string{host}, source.URL+"/elsewhere"); err == nil || reached != 1 {
 		t.Errorf("a source led to another host: %q", got)
 	}
 }
@@ -80,6 +86,9 @@ func TestHostsForTheGateway(t *testing.T) {
 	for _, host := range []string{"pypi.org", "pypi.org:443,evil.example:443", "a b:443", "user@pypi.org:443", "https://pypi.org:443", ""} {
 		if _, err := Proxy("gateway:3128", []string{host}); err == nil {
 			t.Errorf("%q was taken as a host", host)
+		}
+		if _, err := NewGateway([]string{host}, nil); err == nil {
+			t.Errorf("the gateway took %q as a host", host)
 		}
 	}
 }

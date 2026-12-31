@@ -172,7 +172,11 @@ func shop(t *testing.T) (*Store, *index, Source) {
 	}
 	t.Setenv("SSL_CERT_FILE", trust)
 	local, _ := outbound.ReadNetworks("127.0.0.0/8")
-	gateway := httptest.NewServer(NewGateway(local))
+	own2, err := NewGateway([]string{strings.TrimPrefix(source.URL, "https://")}, local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gateway := httptest.NewServer(own2)
 	t.Cleanup(gateway.Close)
 	s := &Store{Folder: t.TempDir(), UV: uv, Python: python, Target: "test", Gateway: strings.TrimPrefix(gateway.URL, "http://"), Most: 1 << 30, MostSet: 10 << 20}
 	if err := s.Open(); err != nil {
@@ -424,6 +428,11 @@ func TestRoom(t *testing.T) {
 		exact[name] = s.must(t, from, nil, name)
 	}
 	s.MostSet, s.Most = 3<<20, 10<<20
+	s.Most = 2 * s.MostSet // the least that the program allows
+	if err := give("one", "ada"); err != nil {
+		t.Errorf("the smallest store has no room: %v", err)
+	}
+	s.Most = 10 << 20
 	if err := errors.Join(give("one", "ada"), give("two", "ben")); err != nil {
 		t.Fatal(err)
 	}

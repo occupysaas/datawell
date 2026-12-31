@@ -239,7 +239,7 @@ func (s *Store) Fetch(ctx context.Context, from Source, all []Package) (list []L
 		if err != nil {
 			return err
 		}
-		list, err = licences(set, all)
+		list, err = licences(ctx, set, all)
 		return err
 	})
 }
@@ -525,10 +525,20 @@ func (s *Store) makeRoom(ctx context.Context, work string, need int64) error {
 	if err != nil {
 		return err
 	}
-	// Usually only what this request has, but also what couldn't be removed.
-	taken, _, err := size(ctx, filepath.Join(s.Folder, "work"), math.MaxInt)
+	// What earlier requests couldn't remove. This one's is part of what it needs.
+	var taken int64
+	left, err := os.ReadDir(filepath.Join(s.Folder, "work"))
 	if err != nil {
 		return err
+	}
+	for _, d := range left {
+		if path := filepath.Join(s.Folder, "work", d.Name()); path != work {
+			n, _, err := size(ctx, path, math.MaxInt)
+			if err != nil {
+				return err
+			}
+			taken += n
+		}
 	}
 	var free []set
 	for _, d := range all {

@@ -35,14 +35,15 @@ def through(host, allowed):
 status, found = ask("/resolve", source=PYPI, asked=["humanize", "cryptography"])
 ok("exact versions are found", status == 200 and {"humanize", "cryptography"} <= {p["name"] for p in found["packages"]}, found)
 status, got = ask("/fetch", source=PYPI, packages=found["packages"])
-ok("packages are fetched, with their licences", status == 200 and all(p["licence"] for p in got["licences"]), got)
+ok("packages are fetched, with their licences", status == 200 and all(p["licence"] for p in got["licences"])
+   and [(p["name"], p["version"]) for p in got["licences"]] == [(p["name"], p["version"]) for p in found["packages"]], got)
 status, got = ask("/give", source=PYPI, packages=found["packages"], environment="ada")
 ok("an environment gets them", status == 200 and len(got["folder"]) == 64, got)
 status, got = ask("/give", source=PYPI, packages=found["packages"], environment="ben")
 ok("one that doesn't exist gets nothing", status == 422, got)
 
 ok("the gateway lets the source through", " 200 " in through("pypi.org:443", "pypi.org:443"))
-for host, allowed in {"example.com:443": "pypi.org:443", "127.0.0.1:3128": "127.0.0.1:3128", "169.254.169.254:80": "169.254.169.254:80", "packages:80": "packages:80"}.items():
+for host, allowed in {"example.com:443": "example.com:443", "pypi.org:443": "files.pythonhosted.org:443", "pypi.org:80": "pypi.org:80", "127.0.0.1:3128": "127.0.0.1:3128", "169.254.169.254:80": "169.254.169.254:80", "packages:80": "packages:80"}.items():
     answer = through(host, allowed)
     ok(f"the gateway refuses {host}", " 403 " in answer, answer)
 for host in ("1.1.1.1", "pypi.org"):

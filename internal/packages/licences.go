@@ -1,6 +1,7 @@
 package packages
 
 import (
+	"context"
 	"io"
 	"os"
 	"path/filepath"
@@ -159,7 +160,10 @@ const (
 	longestHeader  = 1 << 20
 )
 
-var goesOn = regexp.MustCompile(`\n[ \t]+`)
+var (
+	goesOn    = regexp.MustCompile(`\n[ \t]+`)
+	fieldName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]*$`)
+)
 
 // licence reads what the metadata of a package states.
 func licence(metadata io.Reader) (l Licence) {
@@ -183,7 +187,7 @@ func licence(metadata io.Reader) (l Licence) {
 	stated := 0
 	for line := range strings.SplitSeq(head, "\n") {
 		field, value, ok := strings.Cut(line, ":")
-		if !ok { // what else is wrong with it?
+		if !ok || !fieldName.MatchString(field) { // what else is wrong with it?
 			return Licence{Kind: Unknown}
 		}
 		value = strings.TrimSpace(value)
@@ -191,7 +195,7 @@ func licence(metadata io.Reader) (l Licence) {
 		case "name":
 			l.Name = Name(value)
 		case "version":
-			l.Version = value
+			l.Version = strings.Clone(value)
 		case "license-expression":
 			l.Licence = value
 			stated++
@@ -229,17 +233,22 @@ func licence(metadata io.Reader) (l Licence) {
 	if r := []rune(l.Licence); len(r) > longestLicence {
 		l.Licence = string(r[:longestLicence]) + "…"
 	}
+	// Copies, because a part keeps the whole text in memory.
+	l.Name, l.Licence = strings.Clone(l.Name), strings.Clone(l.Licence)
 	return l
 }
 
 // licences reads them for all packages of a finished set.
-func licences(set string, all []Package) ([]Licence, error) {
+func licences(ctx context.Context, set string, all []Package) ([]Licence, error) {
 	found := map[string]Licence{}
 	files, err := filepath.Glob(filepath.Join(set, "*.dist-info", "METADATA"))
 	if err != nil {
 		return nil, err
 	}
 	for _, f := range files {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		file, err := os.Open(f)
 		if err != nil {
 			return nil, err

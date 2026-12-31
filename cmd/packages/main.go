@@ -55,7 +55,10 @@ func run() error {
 		if listener, err = net.Listen("tcp", setting("ADDR", ":3128")); err != nil {
 			return err
 		}
-		handler = packages.NewGateway(networks)
+		hosts := strings.FieldsFunc(strings.ToLower(setting("HOSTS", "pypi.org:443,files.pythonhosted.org:443")), func(r rune) bool { return r == ',' || r == ' ' })
+		if handler, err = packages.NewGateway(hosts, networks); err != nil {
+			return fmt.Errorf("DATAWELL_PACKAGES_HOSTS: %w", err)
+		}
 	case "fetch":
 		store, err := open(ctx)
 		if err != nil {

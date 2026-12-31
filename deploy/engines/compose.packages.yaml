@@ -39,7 +39,9 @@ services:
     memswap_limit: 256m
     pids_limit: 256
     environment:
-      # Local networks that it may reach, for a mirror: 10.1.2.0/24, for example.
+      # All that it connects to. For a mirror, its host instead: pypi.example.com:443
+      DATAWELL_PACKAGES_HOSTS: ${DATAWELL_PACKAGES_HOSTS:-}
+      # And the local network that a mirror is in: 10.1.2.0/24, for example.
       DATAWELL_PACKAGES_NETWORKS: ${DATAWELL_PACKAGES_NETWORKS:-}
     networks: [packages, packages-out]
 

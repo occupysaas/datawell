@@ -24,7 +24,11 @@ import (
 // Gateway is the only way from uv to the internet: a proxy for encrypted connections
 // to a few hosts. uv's container has no other network, so a package source can't lead
 // it anywhere else, whatever it answers.
+//
+// Hosts are all that it ever connects to, whatever uv's container asks for. Each
+// request names those of its own source, which can only be fewer.
 type Gateway struct {
+	Hosts    []string
 	Networks outbound.Networks // local ones that whoever runs the server opened, for a mirror
 	Resolver *net.Resolver     // the usual one if nil
 
@@ -37,9 +41,15 @@ const (
 	gatewayQuiet       = 2 * time.Minute
 )
 
-// NewGateway returns one that also connects to the given local networks.
-func NewGateway(networks outbound.Networks) *Gateway {
-	return &Gateway{Networks: networks, slots: make(chan struct{}, gatewayConnections), quiet: gatewayQuiet}
+// NewGateway returns one for these hosts, such as pypi.org:443. They may also be in
+// the given local networks.
+func NewGateway(hosts []string, networks outbound.Networks) (*Gateway, error) {
+	for _, h := range hosts {
+		if !hostPort.MatchString(h) {
+			return nil, fmt.Errorf("%q isn't a host with a port, such as pypi.org:443", h)
+		}
+	}
+	return &Gateway{Hosts: hosts, Networks: networks, slots: make(chan struct{}, gatewayConnections), quiet: gatewayQuiet}, nil
 }
 
 var hostPort = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?:[0-9]{1,5}$`)
@@ -68,7 +78,7 @@ func allowed(r *http.Request) []string {
 
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	host := strings.ToLower(r.Host)
-	if r.Method != http.MethodConnect || !hostPort.MatchString(host) || !slices.Contains(allowed(r), host) {
+	if r.Method != http.MethodConnect || !slices.Contains(g.Hosts, host) || !slices.Contains(allowed(r), host) {
 		slog.Warn("the gateway refused a connection", "method", r.Method, "host", host)
 		http.Error(w, "this host isn't part of the package source", http.StatusForbidden)
 		return
