@@ -32,7 +32,8 @@ export const router = createRouter({
   history: createWebHistory(),
   routes: [
     { path: '/', meta: { title: 'nav.home' }, component: HomePage },
-    ...sections.map(({ path, title }) => ({ path, meta: { title }, component: SectionPage, props: { title } })),
+    { path: '/notebooks/:open(open)?', meta: { title: 'nav.notebooks' }, component: () => import('./notebooks/NotebooksPage.vue') },
+    ...sections.filter(({ path }) => path !== '/notebooks').map(({ path, title }) => ({ path, meta: { title }, component: SectionPage, props: { title } })),
     { path: '/account', meta: { title: 'account.title', dialog: 'account' }, component: HomePage },
     { path: `/administration/:tab(${adminTabs.join('|')})?`, meta: { title: 'admin.title', dialog: 'administration' }, component: HomePage },
     { path: '/forgotten-password', meta: { title: 'signIn.forgotten', public: true }, component: () => import('./pages/ForgottenPasswordPage.vue') },

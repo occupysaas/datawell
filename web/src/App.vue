@@ -64,7 +64,8 @@ const closeDialog = () => route.meta.dialog && router.push(below)
 const leaving = ref(false)
 let answer: ((leave: boolean) => void) | undefined
 router.beforeEach((to, from) => {
-  if (to.path === from.path || !hasUnsaved()) return
+  // Notebooks have their path in the query. Other queries only choose a view.
+  if ((to.path === from.path && to.query.path === from.query.path) || !hasUnsaved()) return
   answer?.(false)
   leaving.value = true
   return new Promise<boolean>((resolve) => (answer = resolve))
