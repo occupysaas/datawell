@@ -32,7 +32,7 @@ Everyone can run SQL in the warehouse called `SQL`, which is there from the star
 - **Sharing gives the text, never the data.** Whoever runs the query needs their own rights to its tables. So the compatible API refuses `run_as_mode` `OWNER`.
 - **Can use, can edit, can manage:** only those who can manage a query share or delete it. The API also has `CAN_READ`. Whoever can read a text can copy and run it, so the page treats it like "can use".
 - **Deleted queries stay in the trash for 30 days.** Those who can manage them can take them back.
-- **A chart is saved with its query.** Only the page shows it, because the compatible API has no field for it.
+- **A chart is saved with its query.** Only the page shows it, because the compatible API has no field for it. It finds its columns by name, so give columns with the same name different ones with `AS`. Otherwise the chart can show another one after their order changes.
 - **Queries with parameters** can be saved over the API, but the page can't run them yet.
 
 ### Results as a file
