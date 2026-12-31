@@ -51,7 +51,7 @@ A `WEBHOOK` destination gets this as JSON when something happens to a run. The s
 | `job.name` | The job's name |
 | `links` | The pages of the run and the job, each with `text` and `href`. Empty without `DATAWELL_URL`. |
 
-The header `X-DataWell-Message` has an ID that stays the same if a message is sent again. A `SLACK` destination gets one `text`, as Slack's incoming webhooks take it.
+The header `X-DataWell-Message` has an ID that stays the same if a message is sent again. `X-DataWell-Time` says when it happened. A `SLACK` destination gets one `text`, as Slack's incoming webhooks take it.
 
 ## Differences to know
 

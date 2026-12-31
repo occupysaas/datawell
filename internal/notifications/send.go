@@ -50,7 +50,7 @@ type To struct {
 
 const (
 	mostDestinations = 3
-	mostWaiting      = 10_000
+	mostWaiting      = 10_000 // about: messages of the same moment can go over it
 	keep             = 7 * 24 * time.Hour
 
 	// A try gets sending. After taking, another server may think that this one
@@ -113,15 +113,18 @@ func Queue(ctx context.Context, tx pgx.Tx, run Run, to To) error {
 		slog.Error("too many notifications wait, so one was dropped", "job", run.JobID, "run", run.RunID, "event", run.Event)
 		return nil
 	}
+	// Without this, deleting one meanwhile would fail the job's transaction.
+	if _, err := tx.Exec(ctx, "SELECT FROM notification_destinations WHERE destination_id = ANY($1::uuid[]) ORDER BY destination_id FOR KEY SHARE", ids); err != nil {
+		return err
+	}
 	// Someone who is named twice, also in a list of addresses, gets one message.
-	_, err := tx.Exec(ctx, `INSERT INTO notifications (destination_id, address, event, job_id, run_id, job_name, happened_at, run_path, job_path)
-		SELECT id, address, $3::text, $4::bigint, $5::bigint, $6::text, $7::timestamptz, $8::text, $9::text FROM (
-			SELECT DISTINCT ON (address) id, address FROM (
+	_, err := tx.Exec(ctx, `INSERT INTO notifications (destination_id, address, direct, through, event, job_id, run_id, job_name, happened_at, run_path, job_path)
+		SELECT NULL::uuid, address, bool_or(id IS NULL), coalesce(array_agg(id) FILTER (WHERE id IS NOT NULL), '{}'),
+			$3::text, $4::bigint, $5::bigint, $6::text, $7::timestamptz, $8::text, $9::text FROM (
 				SELECT NULL::uuid AS id, unnest($1::text[]) AS address
 				UNION ALL SELECT destination_id, unnest(addresses) FROM notification_destinations WHERE destination_id = ANY($2::uuid[])
-			) named ORDER BY address, id NULLS FIRST
-		) people
-		UNION ALL SELECT destination_id, NULL, $3::text, $4::bigint, $5::bigint, $6::text, $7::timestamptz, $8::text, $9::text FROM notification_destinations
+			) named GROUP BY address
+		UNION ALL SELECT destination_id, NULL, false, '{}'::uuid[], $3::text, $4::bigint, $5::bigint, $6::text, $7::timestamptz, $8::text, $9::text FROM notification_destinations
 			WHERE destination_id = ANY($2::uuid[]) AND type <> 'EMAIL'`,
 		emails, ids, string(run.Event), run.JobID, run.RunID, run.JobName, run.At, run.Path, run.JobPath)
 	return err
@@ -130,7 +133,7 @@ func Queue(ctx context.Context, tx pgx.Tx, run Run, to To) error {
 // message is one that this server is sending.
 type message struct {
 	id, destination, address string
-	tries                    int
+	taken, tries             int
 	Run
 }
 
@@ -217,35 +220,56 @@ func (s *Service) Run(ctx context.Context) {
 // take claims one message that is due. If this server ends in the middle, another
 // one takes it later.
 func (s *Service) take(ctx context.Context, busy []string, mailBusy bool) (m message, err error) {
-	err = s.DB.QueryRow(ctx, `UPDATE notifications SET tries = tries + 1, next_at = now() + $1::interval
+	err = s.DB.QueryRow(ctx, `UPDATE notifications SET taken = taken + 1, next_at = now() + $1::interval
 		WHERE notification_id = (SELECT notification_id FROM notifications WHERE done_at IS NULL AND next_at <= now()
 			AND CASE WHEN address IS NOT NULL THEN NOT $2 ELSE destination_id <> ALL(coalesce($3::uuid[], '{}')) END
 			ORDER BY next_at LIMIT 1 FOR UPDATE SKIP LOCKED)
-		RETURNING notification_id::text, coalesce(destination_id::text, ''), coalesce(address, ''), tries,
+		RETURNING notification_id::text, coalesce(destination_id::text, ''), coalesce(address, ''), taken,
 			event, job_id, run_id, job_name, happened_at, run_path, job_path`, taking, mailBusy, busy).
-		Scan(&m.id, &m.destination, &m.address, &m.tries, &m.Event, &m.JobID, &m.RunID, &m.JobName, &m.At, &m.Path, &m.JobPath)
+		Scan(&m.id, &m.destination, &m.address, &m.taken, &m.Event, &m.JobID, &m.RunID, &m.JobName, &m.At, &m.Path, &m.JobPath)
 	return m, err
+}
+
+// begin counts a try just before it. It says no if another server took the message
+// meanwhile, or if every try was used without anyone noting how the last one went.
+func (s *Service) begin(ctx context.Context, m *message) bool {
+	err := s.DB.QueryRow(ctx, `UPDATE notifications SET tries = tries + 1, next_at = now() + $3::interval
+		WHERE notification_id = $1 AND taken = $2 AND done_at IS NULL AND tries <= $4 RETURNING tries`, m.id, m.taken, taking, len(waits)).Scan(&m.tries)
+	if errors.Is(err, pgx.ErrNoRows) {
+		_, err = s.DB.Exec(ctx, `UPDATE notifications SET done_at = now(), problem = 'nobody knows whether the last try arrived'
+			WHERE notification_id = $1 AND taken = $2 AND done_at IS NULL AND tries > $3`, m.id, m.taken, len(waits))
+		if err == nil {
+			return false
+		}
+	}
+	if err != nil {
+		slog.Error("begin to send a notification", "notification", m.id, "error", err)
+	}
+	return err == nil
 }
 
 // try sends a message once and remembers how that went.
 func (s *Service) try(ctx context.Context, client *http.Client, m message) {
 	attempt, cancel := context.WithTimeout(ctx, sending)
 	defer cancel()
+	if !s.begin(attempt, &m) {
+		return
+	}
 	problem := s.send(attempt, client, m)
 	after, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	var err error
 	var final stop
 	last := errors.As(problem, &final) || m.tries > len(waits)
-	// The number of tries says whether another server took over meanwhile.
+	// taken says whether another server took over meanwhile.
 	switch {
 	case problem == nil:
-		_, err = s.DB.Exec(after, "UPDATE notifications SET done_at = now(), problem = '' WHERE notification_id = $1 AND tries = $2 AND done_at IS NULL", m.id, m.tries)
+		_, err = s.DB.Exec(after, "UPDATE notifications SET done_at = now(), problem = '' WHERE notification_id = $1 AND taken = $2 AND done_at IS NULL", m.id, m.taken)
 	case last:
 		slog.Warn("a notification was not sent", "notification", m.id, "destination", m.destination, "job", m.JobID, "run", m.RunID, "tries", m.tries, "problem", problem)
-		_, err = s.DB.Exec(after, "UPDATE notifications SET done_at = now(), problem = $3 WHERE notification_id = $1 AND tries = $2 AND done_at IS NULL", m.id, m.tries, problem.Error())
+		_, err = s.DB.Exec(after, "UPDATE notifications SET done_at = now(), problem = $3 WHERE notification_id = $1 AND taken = $2 AND done_at IS NULL", m.id, m.taken, problem.Error())
 	default:
-		_, err = s.DB.Exec(after, "UPDATE notifications SET next_at = now() + $4::interval, problem = $3 WHERE notification_id = $1 AND tries = $2 AND done_at IS NULL", m.id, m.tries, problem.Error(), waits[m.tries-1])
+		_, err = s.DB.Exec(after, "UPDATE notifications SET next_at = now() + $4::interval, problem = $3 WHERE notification_id = $1 AND taken = $2 AND done_at IS NULL", m.id, m.taken, problem.Error(), waits[m.tries-1])
 	}
 	if err != nil {
 		slog.Error("remember what became of a notification", "notification", m.id, "error", err)
@@ -282,10 +306,10 @@ func (s *Service) send(ctx context.Context, client *http.Client, m message) erro
 	if d.kind == slack {
 		body = map[string]string{"text": s.chat(m)}
 	}
-	return post(ctx, client, t, m.id, body)
+	return post(ctx, client, t, m, body)
 }
 
-func post(ctx context.Context, client *http.Client, t target, id string, body any) error {
+func post(ctx context.Context, client *http.Client, t target, m message, body any) error {
 	data, err := json.Marshal(body)
 	if err != nil {
 		return stop{errors.New("the message could not be written")}
@@ -298,7 +322,8 @@ func post(ctx context.Context, client *http.Client, t target, id string, body an
 	}
 	req.Header.Set("Content-Type", "application/json; charset=utf-8")
 	req.Header.Set("User-Agent", "DataWell")
-	req.Header.Set("X-DataWell-Message", id)
+	req.Header.Set("X-DataWell-Message", m.id)
+	req.Header.Set("X-DataWell-Time", m.At.UTC().Format(time.RFC3339))
 	if t.Username != "" {
 		req.SetBasicAuth(t.Username, t.Password)
 	}
@@ -397,6 +422,15 @@ var texts = map[Event]string{Started: "email.jobStarted", Succeeded: "email.jobS
 func (s *Service) sendMail(ctx context.Context, m message) error {
 	if s.Mail == nil {
 		return stop{errors.New("email isn't set up")}
+	}
+	// Whoever was taken off a list since then doesn't hear of the job any more.
+	var wanted bool
+	if err := s.DB.QueryRow(ctx, `SELECT direct OR EXISTS (SELECT FROM notification_destinations d WHERE d.destination_id = ANY(n.through) AND n.address = ANY(d.addresses))
+		FROM notifications n WHERE notification_id = $1`, m.id).Scan(&wanted); err != nil {
+		return errors.New("the destination could not be read")
+	}
+	if !wanted {
+		return stop{errors.New("the address was removed from the destination")}
 	}
 	var language string
 	active := true

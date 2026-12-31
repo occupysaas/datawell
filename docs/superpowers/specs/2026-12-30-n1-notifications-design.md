@@ -33,7 +33,7 @@ When a job fails or runs late, the right people hear about it without looking. J
 
 ### What a message says
 
-- The job's name, what happened, when, and a link to the run. **Never the error's text, parameters or output,** because those can hold data from tables. People who may open the run see them there.
+- The job's name, what happened, when, and a link to the run. **Never the error's text, parameters or output,** because those can hold data from tables. People who may open the run see them there. A webhook gets the time in the header `X-DataWell-Time`, so that the body stays as Databricks' documentation describes it.
 - Emails are in the reader's language if the address belongs to an account, and otherwise in English.
 - `WEBHOOK` gets JSON with `event_type`, `workspace_id`, `run.run_id`, `job.job_id`, `job.name` and links, as the public documentation describes. Check the documentation page itself while building it, and record it in `docs/compat/api.md`.
 - `SLACK` gets one `text`. `&`, `<` and `>` are escaped, so a job's name can't mention a whole channel or hide a link.
@@ -44,8 +44,9 @@ When a job fails or runs late, the right people hear about it without looking. J
 - Redirects aren't followed. An answer's body is not kept or shown.
 - **Tries:** at once, then after 1 minute, 5 minutes, 30 minutes, 2 hours and 6 hours. Refusals for good (most 4xx answers, or a mail server's 5xx) stop at once.
 - **A message can arrive twice** if the connection ends before the answer. It keeps its ID, so a receiver can tell. Losing one would be worse.
+- **Someone taken off an email list** gets no message that still waited, unless the job names them itself or another of its lists does.
 - One slow place doesn't hold up the others. Several servers on one database don't send the same message at the same time.
-- **Limits:** 3 destinations and 50 email addresses for each event of a job, and 10,000 waiting messages in all. A full queue never makes a job fail: the message is dropped and logged.
+- **Limits:** 3 destinations and 50 email addresses for each event of a job, and about 10,000 waiting messages in all. A full queue never makes a job fail: the message is dropped and logged.
 - Sent and failed messages are deleted after 7 days.
 
 ### Pages

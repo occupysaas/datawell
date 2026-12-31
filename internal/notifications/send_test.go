@@ -129,7 +129,7 @@ func TestWhatAWebhookGets(t *testing.T) {
 	if r.count() != 1 {
 		t.Fatalf("%d messages", r.count())
 	}
-	if name, password, _ := r.got[0].BasicAuth(); name != "ada" || password != "pass" || r.got[0].Header.Get("X-DataWell-Message") == "" {
+	if name, password, _ := r.got[0].BasicAuth(); name != "ada" || password != "pass" || r.got[0].Header.Get("X-DataWell-Message") == "" || r.got[0].Header.Get("X-DataWell-Time") != "2026-12-30T20:25:00Z" {
 		t.Errorf("header = %v", r.got[0].Header)
 	}
 	want := `{"event_type":"jobs.on_failure","job":{"job_id":"7","name":"Night load"},"links":[{"href":"https://datawell.example.com/jobs/7/runs/9","text":"Run"},{"href":"https://datawell.example.com/jobs/7","text":"Job"}],"run":{"run_id":"9007199254740993"},"workspace_id":"1"}`
@@ -164,7 +164,10 @@ func TestAJobsNameStaysText(t *testing.T) {
 	if len(smtp.Messages()) != 1 {
 		t.Fatalf("%d emails", len(smtp.Messages()))
 	}
-	header, _, page := mailtest.Read(t, smtp.Messages()[0].Data)
+	header, text, page := mailtest.Read(t, smtp.Messages()[0].Data)
+	if !strings.Contains(header.Get("Subject"), "Load") || !strings.Contains(text, "Load") {
+		t.Errorf("the name is missing: %v %s", header, text)
+	}
 	if header.Get("Bcc") != "" || strings.Contains(page, "<b>") || strings.Contains(page, "<!channel>") {
 		t.Errorf("the name became more than text: %v %s", header, page)
 	}
@@ -212,11 +215,17 @@ func TestTriesAndGivingUp(t *testing.T) {
 	id := s.add(t, "WEBHOOK", r.URL, "", "")
 	s.queue(t, failure, To{Destinations: []string{id}})
 	r.answer(503)
-	for n, want := range waits {
+	schedule := []time.Duration{time.Minute, 5 * time.Minute, 30 * time.Minute, 2 * time.Hour, 6 * time.Hour}
+	if len(waits) != len(schedule) {
+		t.Fatalf("%d waits", len(waits))
+	}
+	earlier := time.Duration(0)
+	for n, want := range schedule {
 		s.once(t)
-		if done, tries, wait, problem := s.row(t); done || tries != n+1 || wait < want-time.Minute/2 || wait > want || problem != "the destination answered with status 503" {
+		if done, tries, wait, problem := s.row(t); done || tries != n+1 || wait <= earlier || wait > want || problem != "the destination answered with status 503" {
 			t.Fatalf("try %d: done %v, tries %d, waits %v, %q", n+1, done, tries, wait, problem)
 		}
+		earlier = want
 		s.due(t)
 	}
 	s.once(t)
@@ -251,7 +260,7 @@ func TestPrivateAddressesAreRefused(t *testing.T) {
 	for name, networks := range map[string]outbound.Networks{"none open": nil, "another open": {netip.MustParsePrefix("10.0.0.0/8")}} {
 		s.Networks = networks
 		for _, address := range []string{r.URL, local, strings.Replace(r.URL, "http:", "https:", 1)} {
-			if err := post(t.Context(), s.client(), target{URL: address}, "x", "x"); err == nil || !strings.Contains(err.Error(), "private network") {
+			if err := post(t.Context(), s.client(), target{URL: address}, message{id: "x"}, "x"); err == nil || !strings.Contains(err.Error(), "private network") {
 				t.Errorf("%s, %s: %v", name, address, err)
 			}
 		}
@@ -338,15 +347,116 @@ func TestNothingIsLostOrSentTwiceAtOnce(t *testing.T) {
 		t.Fatalf("%v, %v", second.id, err)
 	}
 	// What the first one says now no longer counts.
-	r.answer(404)
 	s.try(t.Context(), s.client(), first)
-	if done, _, _, _ := s.row(t); done {
-		t.Error("the earlier try decided")
+	if done, _, _, _ := s.row(t); done || r.count() != 0 {
+		t.Errorf("the earlier server went on: done %v, %d sent", done, r.count())
 	}
-	r.answer(200)
 	s.try(t.Context(), s.client(), second)
-	if done, _, _, problem := s.row(t); !done || problem != "" {
+	if done, _, _, problem := s.row(t); !done || problem != "" || r.count() != 1 {
 		t.Errorf("done %v, %q", done, problem)
+	}
+}
+
+func TestServersThatStopInTheMiddle(t *testing.T) {
+	t.Parallel()
+	s, r := newService(t), newReceiver(t)
+	s.queue(t, failure, To{Destinations: []string{s.add(t, "WEBHOOK", r.URL, "", "")}})
+	take := func() message {
+		t.Helper()
+		s.due(t)
+		m, err := s.take(t.Context(), nil, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	// Stopping before sending uses up no try.
+	for range len(waits) + 3 {
+		take()
+	}
+	r.answer(503)
+	s.try(t.Context(), s.client(), take())
+	if done, tries, _, _ := s.row(t); done || tries != 1 {
+		t.Fatalf("done %v after %d tries", done, tries)
+	}
+	// If nobody can note how it went, it still ends.
+	for range len(waits) {
+		if m := take(); !s.begin(t.Context(), &m) {
+			t.Fatal("a try was refused")
+		}
+	}
+	s.try(t.Context(), s.client(), take())
+	if done, tries, _, problem := s.row(t); !done || tries != len(waits)+1 || problem == "" || r.count() != 1 {
+		t.Errorf("done %v, %d tries, %q, %d sent", done, tries, problem, r.count())
+	}
+}
+
+func TestListsThatChangeWhileAMessageWaits(t *testing.T) {
+	t.Parallel()
+	s := newService(t)
+	smtp := mailtest.New(t)
+	var err error
+	if s.Mail, err = mail.New(mail.Config{Addr: smtp.Addr, From: "datawell@example.com", TLS: "off"}, s.URL); err != nil {
+		t.Fatal(err)
+	}
+	a, b := "00000000-0000-4000-8000-00000000000a", "00000000-0000-4000-8000-00000000000b"
+	run := func(sql string) {
+		t.Helper()
+		if _, err := s.DB.Exec(t.Context(), sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(`INSERT INTO notification_destinations (destination_id, name, type, addresses) VALUES
+		('` + a + `', 'a', 'EMAIL', '{both@example.com,onlya@example.com,named@example.com}'), ('` + b + `', 'b', 'EMAIL', '{both@example.com,removed@example.com,stays@example.com}')`)
+	s.queue(t, failure, To{Emails: []string{"named@example.com"}, Destinations: []string{a, b}})
+	run("DELETE FROM notification_destinations WHERE name = 'a'")
+	run("UPDATE notification_destinations SET addresses = '{both@example.com,stays@example.com}'")
+	s.once(t)
+	got := map[string]int{}
+	for _, m := range smtp.Messages() {
+		got[m.To]++
+	}
+	if len(got) != 3 || got["both@example.com"] != 1 || got["named@example.com"] != 1 || got["stays@example.com"] != 1 {
+		t.Errorf("emails = %v", got)
+	}
+}
+
+func TestASlowPlaceHoldsUpNobodyElse(t *testing.T) {
+	t.Parallel()
+	s, r := newService(t), newReceiver(t)
+	arrived, release := make(chan struct{}, 40), make(chan struct{})
+	slow := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { arrived <- struct{}{}; <-release }))
+	defer slow.Close()
+	free := sync.OnceFunc(func() { close(release) })
+	defer free()
+	to := s.add(t, "WEBHOOK", slow.URL, "", "")
+	for range atOnce + 4 {
+		s.queue(t, failure, To{Destinations: []string{to}})
+	}
+	s.queue(t, failure, To{Destinations: []string{s.add(t, "WEBHOOK", r.URL, "", "")}})
+	ctx, end := context.WithCancel(t.Context())
+	defer end()
+	ended := make(chan struct{})
+	go func() { s.Run(ctx); close(ended) }()
+	<-arrived
+	for until := time.Now().Add(10 * time.Second); r.count() == 0 && time.Now().Before(until); {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if r.count() != 1 {
+		t.Error("the other place got nothing")
+	}
+	// Stopping waits for what was begun.
+	end()
+	select {
+	case <-ended:
+		t.Error("it stopped in the middle of a message")
+	case <-time.After(100 * time.Millisecond):
+	}
+	free()
+	<-ended
+	var sent int
+	if err := s.DB.QueryRow(t.Context(), "SELECT count(*) FROM notifications WHERE done_at IS NOT NULL AND destination_id = $1", to).Scan(&sent); err != nil || sent != 1 {
+		t.Errorf("%d of the slow place's are done, %v", sent, err)
 	}
 }
 
@@ -398,8 +508,8 @@ func TestCheckAndQueueLimits(t *testing.T) {
 		}
 	}
 	// A full queue drops the message, and the run goes on.
-	if _, err := s.DB.Exec(t.Context(), `INSERT INTO notifications (address, event, job_id, run_id, job_name, happened_at, run_path, job_path)
-		SELECT 'a@example.com', 'jobs.on_start', 1, 1, 'x', now(), '', '' FROM generate_series(1, $1)`, mostWaiting); err != nil {
+	if _, err := s.DB.Exec(t.Context(), `INSERT INTO notifications (address, direct, event, job_id, run_id, job_name, happened_at, run_path, job_path)
+		SELECT 'a@example.com', true, 'jobs.on_start', 1, 1, 'x', now(), '', '' FROM generate_series(1, $1)`, mostWaiting); err != nil {
 		t.Fatal(err)
 	}
 	s.queue(t, failure, To{Destinations: []string{id}})

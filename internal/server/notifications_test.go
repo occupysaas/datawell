@@ -105,7 +105,9 @@ func TestNotificationDestinations(t *testing.T) {
 	ada.want(404, "GET", destinationPath+"/"+ids["EMAIL"], "")
 
 	s.deactivate(s.mei)
-	mei.want(401, "GET", destinationPath, "")
+	for _, op := range [][2]string{{"GET", ""}, {"POST", ""}, {"GET", "/" + ids["SLACK"]}, {"PATCH", "/" + ids["SLACK"]}, {"DELETE", "/" + ids["SLACK"]}} {
+		mei.want(401, op[0], destinationPath+op[1], "{}")
+	}
 }
 
 func TestDestinationsThatAreRefused(t *testing.T) {

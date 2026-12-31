@@ -14,8 +14,10 @@ CREATE TABLE notification_destinations (
 -- One row for each message to one email address or destination.
 CREATE TABLE notifications (
     notification_id uuid PRIMARY KEY DEFAULT gen_random_uuid(), -- the same for every try
-    destination_id  uuid REFERENCES notification_destinations ON DELETE CASCADE,
-    address         text, -- an email address
+    destination_id  uuid REFERENCES notification_destinations ON DELETE CASCADE, -- for SLACK and WEBHOOK
+    address         text, -- an email address, which the job named itself (direct) or through these destinations
+    direct          boolean NOT NULL DEFAULT false,
+    through         uuid[] NOT NULL DEFAULT '{}',
     event           text NOT NULL,
     job_id          bigint NOT NULL,
     run_id          bigint NOT NULL,
@@ -24,11 +26,13 @@ CREATE TABLE notifications (
     run_path        text NOT NULL, -- the page of the run on this site, without the site's address
     job_path        text NOT NULL,
     created_at      timestamptz NOT NULL DEFAULT now(),
-    tries           integer NOT NULL DEFAULT 0,
-    next_at         timestamptz NOT NULL DEFAULT now(), -- during a try, when another server may take over
+    taken           integer NOT NULL DEFAULT 0, -- how often a server took it, so an earlier one notices
+    tries           integer NOT NULL DEFAULT 0, -- how often sending began
+    next_at         timestamptz NOT NULL DEFAULT now(), -- while a server has it, when another may take over
     done_at         timestamptz,
     problem         text NOT NULL DEFAULT '', -- of the last try, without addresses or answers
-    CHECK (destination_id IS NOT NULL OR address IS NOT NULL)
+    CHECK ((destination_id IS NULL) = (address IS NOT NULL)),
+    CHECK ((address IS NOT NULL) = (direct OR cardinality(through) > 0))
 );
 CREATE INDEX notifications_waiting ON notifications (next_at) WHERE done_at IS NULL;
 CREATE INDEX notifications_done ON notifications (done_at) WHERE done_at IS NOT NULL;
