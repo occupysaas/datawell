@@ -20,3 +20,8 @@ The names, types and allowed values in api/compatible.json, and the types genera
 from it, come from databricks-sdk-go (https://github.com/databricks/databricks-sdk-go),
 Copyright 2022 Databricks, Inc., licensed under the Apache License, Version 2.0. They
 were changed into an OpenAPI description, for some operations only.
+
+The files in internal/spark/protocol/, and the Go code generated from them in
+internal/spark/connect/, come from Apache Spark (https://github.com/apache/spark),
+Copyright 2014 and onwards The Apache Software Foundation, licensed under the Apache
+License, Version 2.0.
