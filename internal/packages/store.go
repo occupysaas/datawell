@@ -20,11 +20,11 @@ import (
 
 // Source is where packages come from: PyPI, or the one that an administrator set.
 type Source struct {
-	URL      string        // the index, without a password
-	User     string        // both may be empty
-	Password string        //
-	Hosts    []string      // where its files are, besides its own host, such as files.example.com:443
-	Age      time.Duration // only versions at least this old. 0 means all.
+	URL      string        `json:"url"`            // the index, without a password
+	User     string        `json:"user,omitempty"` // both may be empty
+	Password string        `json:"password,omitempty"`
+	Hosts    []string      `json:"hosts,omitempty"` // where its files are, besides its own host, such as files.example.com:443
+	Age      time.Duration `json:"age,omitempty"`   // only versions at least this old. 0 means all.
 }
 
 // Package is one of an exact list.
