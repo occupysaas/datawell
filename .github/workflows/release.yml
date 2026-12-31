@@ -100,7 +100,7 @@ jobs:
   publish:
     needs: approve
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 45
     permissions:
       contents: write
       packages: write
@@ -136,6 +136,23 @@ jobs:
             --build-arg "VERSION=$version" --tag "$IMAGE:$version" \
             --push --metadata-file "$RUNNER_TEMP/image.json" .
           digest=$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/image.json")
+          # A new image is served by only some of the registry's servers at first:
+          # the same request succeeds and fails in turn. Wait until it was found
+          # 20 times in a row, for at most about 20 minutes.
+          found=0
+          for ((try = 0; try < 240 && found < 20; try++)); do
+            if docker buildx imagetools inspect "$IMAGE@$digest" >/dev/null &&
+              docker buildx imagetools inspect "$IMAGE:$version" >/dev/null; then
+              found=$((found + 1))
+            else
+              found=0
+              sleep 5
+            fi
+          done
+          if ((found < 20)); then
+            echo "::error::The registry doesn't serve the pushed image reliably"
+            exit 1
+          fi
           [ "$(docker run --rm "$IMAGE@$digest" version)" = "$version" ]
           echo "digest=$digest" >>"$GITHUB_OUTPUT"
       # Signed proofs that this workflow built them. The registry keeps the image's
