@@ -72,6 +72,17 @@ if command == "spark":
                .config("spark.sql.catalog.main.token", "unused").config("spark.sql.defaultCatalog", "spark_catalog").create())
     assert session.range(100_000).count() == 100_000
     assert len(session.range(50_000).collect()) == 50_000
+    from pyspark.sql.functions import pandas_udf, udf
+
+    def python(_):
+        import sys
+        return "%d.%d in %s" % (*sys.version_info[:2], sys.executable)
+
+    # Its Python has to be the same as here, or Spark can't pass functions along, and
+    # the one that the image brings.
+    here = "%d.%d in /opt/python/python3" % sys.version_info[:2]
+    assert {r[0] for r in session.range(4).select(udf(python, "string")("id")).collect()} == {here}
+    assert [r[0] for r in session.range(3).select(pandas_udf(lambda x: x / 2, "double")("id")).sort("id").collect()] == [0, 0.5, 1]
     print(f"ok    Spark in {rest[0]} answers through the runner")
 else:
     status, answer = ask(command, *rest)

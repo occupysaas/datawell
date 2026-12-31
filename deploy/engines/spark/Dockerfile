@@ -22,9 +22,30 @@ RUN name() { basename "$1" | sed -E 's/-[0-9][0-9.]*.*\.jar$//'; }; \
     for jar in /tmp/extra/*.jar; do if grep -qxF "$(name "$jar")" /tmp/names; then rm "$jar"; fi; done; \
     ls /tmp/extra
 
+FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
+
+# Spark's Python part needs 3.11 or later, and the image above has 3.10. uv checks the
+# download against the checksum that it brings along.
+FROM spark AS python
+USER root
+COPY --from=uv /uv /usr/local/bin/
+COPY requirements.txt /tmp/
+RUN uv python install --install-dir /opt/python --no-bin 3.13.18 && \
+    ln -s /opt/python/cpython-3.13.18-*/bin/python3.13 /opt/python/python3 && \
+    uv pip install --python /opt/python/python3 --break-system-packages --no-cache --only-binary :all: \
+        --require-hashes --no-deps -r /tmp/requirements.txt
+# This module contains Berkeley DB, whose licence can ask whoever passes it on for the
+# source of their own program. Python's dbm uses SQLite without it.
+RUN rm /opt/python/cpython-3.13.18-*/lib/python3.13/lib-dynload/_dbm.*.so && \
+    /opt/python/python3 -c 'import dbm.sqlite3, importlib.util as u, readline; assert readline.backend == "editline"; assert not any(map(u.find_spec, ("_dbm", "_gdbm")))' && \
+    { grep -rlaiE 'sleepycat|berkeley db' /opt/python --include='*.so*' --include='python3*'; [ $? = 1 ]; } # 1: none found, 2: an error
+
 FROM spark
 COPY --from=extra /tmp/extra/ /opt/spark/jars/
 COPY spark-defaults.conf /opt/spark/conf/
+COPY --from=python /opt/python /opt/python
+# First, so that it is also the one that Spark starts.
+ENV PATH=/opt/python:$PATH PYSPARK_PYTHON=/opt/python/python3
 ENV SPARK_NO_DAEMONIZE=1
 EXPOSE 15002
 CMD ["/opt/spark/sbin/start-connect-server.sh"]
