@@ -172,8 +172,8 @@ func (s *Service) install(w http.ResponseWriter, r *http.Request, u auth.User) e
 				}
 			}
 			wants, err := libraries.Read(ctx, tx, names)
-			if said := libraries.Refused(""); errors.As(err, &said) {
-				return bad("%s", said)
+			if said := (libraries.Refused{}); errors.As(err, &said) {
+				return bad("%s", said.Message)
 			}
 			if err != nil {
 				return err
@@ -187,7 +187,7 @@ func (s *Service) install(w http.ResponseWriter, r *http.Request, u auth.User) e
 				}
 				// Asking again for one that is there changes nothing, and tries one that failed again.
 				if _, err := tx.Exec(ctx, `INSERT INTO cluster_libraries AS l (cluster_id, name, asked, run) VALUES ($1, $2, $3, $4)
-					ON CONFLICT (cluster_id, name) DO UPDATE SET asked = excluded.asked, removed = false, message = CASE WHEN l.asked = excluded.asked AND l.status = 'INSTALLED' THEN l.message ELSE '' END,
+					ON CONFLICT (cluster_id, name) DO UPDATE SET asked = excluded.asked, removed = false, refused = false, message = CASE WHEN l.asked = excluded.asked AND l.status = 'INSTALLED' THEN l.message ELSE '' END,
 						status = CASE WHEN l.asked = excluded.asked AND l.status = 'INSTALLED' THEN l.status ELSE 'PENDING' END`,
 					c.ID, want.Name, want.Line, c.Run); err != nil {
 					return err
@@ -385,10 +385,10 @@ func (s *Service) fill(ctx context.Context, t try, before string) error {
 		if _, err := tx.Exec(ctx, "UPDATE clusters SET library_list = $2, library_folder = $3, library_run = run, library_next = NULL WHERE cluster_id = $1", t.id, list.ID, folder); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, "UPDATE cluster_libraries SET status = 'INSTALLED', message = '', worked = asked WHERE cluster_id = $1 AND (status = 'INSTALLING' OR status = 'FAILED' AND asked = worked)", t.id); err != nil {
+		if _, err := tx.Exec(ctx, "UPDATE cluster_libraries SET status = 'INSTALLED', message = '', worked = asked WHERE cluster_id = $1 AND NOT refused AND (status = 'INSTALLING' OR status = 'FAILED' AND asked = worked)", t.id); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, "UPDATE cluster_libraries SET present = worked <> '' WHERE cluster_id = $1", t.id)
+		_, err := tx.Exec(ctx, "UPDATE cluster_libraries SET present = worked <> '' AND NOT refused WHERE cluster_id = $1", t.id)
 		return err
 	})
 }
@@ -402,7 +402,7 @@ func begin(ctx context.Context, tx pgx.Tx, t try) (asked []string, err error) {
 	if _, err := tx.Exec(ctx, "DELETE FROM cluster_libraries WHERE cluster_id = $1 AND run <> $2 AND removed", t.id, t.run); err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE cluster_libraries l SET run = $2, present = false, status = CASE WHEN blamed THEN 'FAILED' ELSE 'PENDING' END, message = CASE WHEN blamed THEN message ELSE '' END
+	if _, err := tx.Exec(ctx, `UPDATE cluster_libraries l SET run = $2, present = false, refused = false, status = CASE WHEN blamed THEN 'FAILED' ELSE 'PENDING' END, message = CASE WHEN blamed THEN message ELSE '' END
 		FROM (SELECT name AS n, status = 'FAILED' AND asked <> worked AND bool_or(worked <> '') OVER () AS blamed FROM cluster_libraries WHERE cluster_id = $1) b
 		WHERE cluster_id = $1 AND run <> $2 AND name = n`, t.id, t.run); err != nil {
 		return nil, err
@@ -411,7 +411,7 @@ func begin(ctx context.Context, tx pgx.Tx, t try) (asked []string, err error) {
 		return nil, err
 	}
 	rows, err := tx.Query(ctx, `SELECT CASE WHEN status = 'FAILED' THEN worked ELSE asked END FROM cluster_libraries
-		WHERE cluster_id = $1 AND (status <> 'FAILED' OR worked <> '') ORDER BY name`, t.id)
+		WHERE cluster_id = $1 AND NOT refused AND (status <> 'FAILED' OR worked <> '') ORDER BY name`, t.id)
 	if err != nil {
 		return nil, err
 	}
@@ -425,7 +425,7 @@ func begin(ctx context.Context, tx pgx.Tx, t try) (asked []string, err error) {
 // noteFailure tells people why, and decides whether there is another try. Its error
 // is for the log.
 func (s *Service) noteFailure(ctx context.Context, t try, why error) error {
-	said := libraries.Refused("")
+	var said libraries.Refused
 	if !errors.As(why, &said) {
 		message := "The program that fetches libraries doesn't answer. DataWell tries again."
 		if errors.Is(why, packages.ErrFull) {
@@ -444,9 +444,27 @@ func (s *Service) noteFailure(ctx context.Context, t try, why error) error {
 		return errors.Join(why, err)
 	}
 	err := s.during(ctx, t, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `UPDATE cluster_libraries SET status = 'FAILED', message = $2 WHERE cluster_id = $1 AND status IN ('RESOLVING', 'INSTALLING')`, t.id, string(said))
+		// Those that the rules forbid fail alone, and the others are tried without them.
+		// What an environment has already stays until it ends.
+		forbidden, err := tx.Exec(ctx, "UPDATE cluster_libraries SET status = 'FAILED', refused = true, message = $3 WHERE cluster_id = $1 AND name = ANY ($2) AND NOT refused AND NOT present", t.id, said.Names, said.Message)
 		if err != nil {
 			return err
+		}
+		if forbidden.RowsAffected() > 0 {
+			if _, err := tx.Exec(ctx, "UPDATE cluster_libraries SET status = 'PENDING' WHERE cluster_id = $1 AND status IN ('RESOLVING', 'INSTALLING')", t.id); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, "UPDATE clusters SET library_next = now() WHERE cluster_id = $1", t.id)
+			return err
+		}
+		tag, err := tx.Exec(ctx, `UPDATE cluster_libraries SET status = 'FAILED', message = $2 WHERE cluster_id = $1 AND status IN ('RESOLVING', 'INSTALLING')`, t.id, said.Message)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 { // it was about what worked before
+			if _, err := tx.Exec(ctx, "UPDATE cluster_libraries SET message = $2 WHERE cluster_id = $1 AND status = 'FAILED' AND worked <> '' AND NOT refused", t.id, said.Message); err != nil {
+				return err
+			}
 		}
 		// What the environment has already stays. One that has nothing yet gets what
 		// worked before. If this was that, only a change helps, such as removing the one

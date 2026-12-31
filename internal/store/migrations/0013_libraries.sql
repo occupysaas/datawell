@@ -41,6 +41,7 @@ CREATE TABLE cluster_libraries (
     run        integer NOT NULL, -- the environment that status is about
     status     text NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'RESOLVING', 'INSTALLING', 'INSTALLED', 'FAILED')),
     message    text NOT NULL DEFAULT '',
+    refused    boolean NOT NULL DEFAULT false, -- the rules forbid it, so the others go on without it
     removed    boolean NOT NULL DEFAULT false, -- it goes when the cluster starts again
     PRIMARY KEY (cluster_id, name)
 );

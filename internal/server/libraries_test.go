@@ -366,7 +366,8 @@ func TestWhatAdministratorsAllow(t *testing.T) {
 	s.mei.want(200, "POST", libraryPath+"install", pypi(id, "Oil"))
 	s.mei.want(200, "POST", clusterPath+"restart", body(id))
 	s.fill()
-	s.want(id, "gpl-lamp FAILED, oil FAILED") // together, because one isn't approved
+	s.want(id, "gpl-lamp FAILED, oil INSTALLED")
+	s.has(environmentOf(s, id), "oil 1.0")
 	s.mei.want(200, "POST", libraryPath+"uninstall", pypi(id, "gpl-lamp"))
 	s.mei.want(200, "POST", libraryPath+"install", pypi(id, "oil"))
 	s.fill()
@@ -382,8 +383,7 @@ func TestWhatAdministratorsAllow(t *testing.T) {
 		t.Errorf("they came from %+v", s.f.from)
 	}
 	s.f.mu.Unlock()
-	environment := id + "-" + s.p.of(id)
-	s.has(environment, "oil 3.0")
+	s.has(environmentOf(s, id), "oil 3.0")
 	s.mei.want(200, "POST", libraryPath+"install", `{"cluster_id":"`+id+`","libraries":[{"pypi":{"package":"oil","repo":"https://mirror.example.com/simple/"}}]}`)
 }
 
@@ -504,13 +504,33 @@ func TestOneThatIsForbiddenLater(t *testing.T) {
 	s.set("UPDATE library_settings SET refuse_marked = true")
 	s.mei.want(200, "POST", clusterPath+"restart", body(id))
 	s.fill()
-	if said := s.want(id, "gpl-lamp FAILED, oil FAILED"); !strings.Contains(said, "gpl-lamp (GPL") {
+	if said := s.want(id, "gpl-lamp FAILED, oil INSTALLED"); !strings.Contains(said, "gpl-lamp (GPL") {
 		t.Errorf("it says %q", said)
 	}
+	s.has(id+"-2", "oil 1.0")
+	// Allowed again, it comes back with the next start.
+	s.set("INSERT INTO library_names (name, accepted) VALUES ('gpl-lamp', true)")
+	s.mei.want(200, "POST", clusterPath+"restart", body(id))
+	s.fill()
+	s.want(id, "gpl-lamp INSTALLED, oil INSTALLED")
 	s.mei.want(200, "POST", libraryPath+"uninstall", pypi(id, "gpl-lamp"))
 	s.fill()
-	s.want(id, "oil INSTALLED")
-	s.has(id+"-2", "oil 1.0")
+	s.want(id, "gpl-lamp UNINSTALL_ON_RESTART, oil INSTALLED")
+
+	// What worked stands in for a failed upgrade, and is then forbidden too.
+	other := s.mei.cluster("")
+	s.mei.want(200, "POST", libraryPath+"install", pypi(other, "lamp==1", "oil"))
+	s.fill()
+	s.mei.want(200, "POST", libraryPath+"install", pypi(other, "lamp==9"))
+	s.fill()
+	s.set("INSERT INTO library_names (name, approved) VALUES ('oil', true)")
+	s.set("UPDATE library_settings SET only_approved = true")
+	s.mei.want(200, "POST", clusterPath+"restart", body(other))
+	s.fill()
+	if said := s.want(other, "lamp==9 FAILED, oil INSTALLED"); !strings.Contains(said, "approve") {
+		t.Errorf("it says %q", said)
+	}
+	s.has(other+"-2", "oil 1.0")
 }
 
 func TestASourceWhosePasswordCantBeRead(t *testing.T) {
@@ -527,6 +547,8 @@ func TestASourceWhosePasswordCantBeRead(t *testing.T) {
 		t.Error("the source was asked without its password")
 	}
 }
+
+func environmentOf(s librarySite, id string) string { return id + "-" + s.p.of(id) }
 
 func TestALongListOfLibraries(t *testing.T) {
 	t.Parallel()

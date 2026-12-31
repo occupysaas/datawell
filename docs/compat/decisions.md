@@ -55,7 +55,7 @@ Where the [permitted sources](../../CLEAN_ROOM.md#permitted-sources) leave somet
 | Another person takes the cluster over | Its libraries are gone, for the same reason. |
 | Versions | The first time, the exact version of every package is written down. Later starts and other clusters with the same names get the same ones. |
 | Versions from PyPI | At least 7 days old, unless an administrator changes that. |
-| One that fails | `FAILED`, with the reason. Those that worked before stay, also after a restart, and so does an earlier version of the same one. Installing it again tries again. |
+| One that fails | `FAILED`, with the reason. Those that worked before stay, also after a restart, and so does an earlier version of the same one. Installing it again tries again. One that an administrator's rules forbid fails alone. A cluster that runs keeps what it has until it stops. |
 | A cluster that doesn't run | Its libraries are `PENDING`, and come with the next start. |
 | Removing one | `UNINSTALL_ON_RESTART` while the cluster runs, and gone at once if it doesn't. A name counts, whatever its version. |
 

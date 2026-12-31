@@ -45,9 +45,14 @@ type List struct {
 }
 
 // Refused says why packages can't be had, for the person who asked.
-type Refused string
+type Refused struct {
+	Message string
+	// Names are those that the rules forbid. Without them, the others may be fine.
+	// They can also be packages that nobody asked for, but that others need.
+	Names []string
+}
 
-func (e Refused) Error() string { return string(e) }
+func (e Refused) Error() string { return e.Message }
 
 type settings struct {
 	from           packages.Source
@@ -80,7 +85,7 @@ func (s *Service) settings(ctx context.Context) (c settings, err error) {
 	if err != nil {
 		// Trying again doesn't help, so it isn't like a source that doesn't answer.
 		slog.Error("the password of the package source can't be read", "error", err)
-		return c, Refused("The password of the package source can't be read. An administrator has to enter it again.")
+		return c, Refused{Message: "The password of the package source can't be read. An administrator has to enter it again."}
 	}
 	c.from.User, c.from.Password = in.User, in.Password
 	return c, nil
@@ -104,7 +109,7 @@ func (s *Service) open(c settings) (in signIn, err error) {
 func Read(ctx context.Context, db access.Querier, asked []string) ([]packages.Want, error) {
 	wants, err := packages.Read(asked)
 	if err != nil {
-		return nil, Refused(sentence(err.Error()))
+		return nil, Refused{Message: sentence(err.Error())}
 	}
 	names := make([]string, len(wants))
 	for i, w := range wants {
@@ -120,7 +125,7 @@ func Read(ctx context.Context, db access.Querier, asked []string) ([]packages.Wa
 		return nil, err
 	}
 	if len(missing) > 0 {
-		return nil, Refused("An administrator has to approve these packages first: " + some(missing) + ".")
+		return nil, Refused{"An administrator has to approve these packages first: " + some(missing) + ".", missing}
 	}
 	return wants, nil
 }
@@ -242,7 +247,7 @@ func (s *Service) licences(ctx context.Context, l List) error {
 	for _, n := range names {
 		accepted[n] = true
 	}
-	var wrong []string
+	var wrong, forbidden []string
 	for _, p := range l.Licences {
 		if !p.Kind.Marked() || accepted[p.Name] {
 			continue
@@ -251,17 +256,17 @@ func (s *Service) licences(ctx context.Context, l List) error {
 		if said == "" {
 			said = "not stated"
 		}
-		wrong = append(wrong, p.Name+" ("+said+")")
+		wrong, forbidden = append(wrong, p.Name+" ("+said+")"), append(forbidden, p.Name)
 	}
 	if wrong == nil {
 		return nil
 	}
-	return Refused("An administrator has to accept the licences of these packages first: " + some(wrong) + ".")
+	return Refused{"An administrator has to accept the licences of these packages first: " + some(wrong) + ".", forbidden}
 }
 
 func refused(err error) error {
 	if errors.Is(err, packages.ErrInvalid) {
-		return Refused(sentence(err.Error()))
+		return Refused{Message: sentence(err.Error())}
 	}
 	return err
 }
