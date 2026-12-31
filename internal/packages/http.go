@@ -30,6 +30,7 @@ type answer struct {
 	Packages []Package `json:"packages,omitempty"`
 	Licences []Licence `json:"licences,omitempty"`
 	Folder   string    `json:"folder,omitempty"`
+	Target   string    `json:"target,omitempty"`
 	Message  string    `json:"message,omitempty"`
 }
 
@@ -84,6 +85,7 @@ func (s *Store) Handler() http.Handler {
 		a.Folder, err = s.Give(ctx, c.Source, c.Packages, c.Environment)
 		return a, err
 	})
+	on("/target", func(context.Context, Call) (answer, error) { return answer{Target: s.Target}, nil })
 	return mux
 }
 
@@ -124,6 +126,16 @@ func (c Client) call(ctx context.Context, path string, body Call) (a answer, err
 		return a, ErrFull
 	}
 	return a, fmt.Errorf("the package service answered %d: %s", reply.StatusCode, a.Message)
+}
+
+// Target names the Python and the system that packages are fetched for. A list for
+// another one has to be made again.
+func (c Client) Target(ctx context.Context) (string, error) {
+	a, err := c.call(ctx, "/target", Call{})
+	if err == nil && a.Target == "" {
+		err = errors.New("the package service doesn't say what it fetches packages for")
+	}
+	return a.Target, err
 }
 
 // Resolve finds the exact versions. Those in before stay if they can.

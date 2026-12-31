@@ -23,6 +23,7 @@ import (
 	"github.com/occupysaas/datawell/internal/audit"
 	"github.com/occupysaas/datawell/internal/auth"
 	"github.com/occupysaas/datawell/internal/httpapi"
+	"github.com/occupysaas/datawell/internal/libraries"
 	"github.com/occupysaas/datawell/internal/runner"
 )
 
@@ -54,6 +55,8 @@ type Service struct {
 	Auth *auth.Service
 	// Runner is nil if running code isn't set up.
 	Runner Runner
+	// Libraries prepares Python packages. Nil means that it isn't set up.
+	Libraries *libraries.Service
 	Limits
 
 	once      sync.Once
@@ -101,6 +104,7 @@ func (s *Service) take(ctx context.Context, id string) (give func(), err error) 
 
 // Routes adds the operations.
 func (s *Service) Routes(mux *http.ServeMux) {
+	s.libraryRoutes(mux)
 	const base = "/api/2.1/clusters/"
 	mux.HandleFunc("POST "+base+"create", s.Auth.Require(s.create))
 	mux.HandleFunc("POST "+base+"edit", s.Auth.Require(s.edit))

@@ -82,6 +82,7 @@ This is the decision that the brief asks for.
 ### Decided while building
 
 - **Whoever runs the server names the hosts of a mirror** in `DATAWELL_PACKAGES_HOSTS`, besides setting it in the app. The gateway keeps to that list even if the downloader is taken over.
+- **Another person who takes over a cluster doesn't get its packages.** Whoever chose them could otherwise run code with that person's rights.
 - **One file is written down for each package,** not all that would fit. About one package in five has several for the same version. DataWell takes the one that is made most closely for this Python and system.
 - **Licences have five kinds:** open, shared (such as MPL and LGPL: only changes to the package itself have to be published), copyleft, restricted and unknown. The last three get the mark.
 - **`uv`'s messages are shown** without the part of an address that can hold a password.

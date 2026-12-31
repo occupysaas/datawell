@@ -26,9 +26,11 @@ import (
 	"github.com/occupysaas/datawell/internal/catalog"
 	"github.com/occupysaas/datawell/internal/compute"
 	"github.com/occupysaas/datawell/internal/files"
+	"github.com/occupysaas/datawell/internal/libraries"
 	"github.com/occupysaas/datawell/internal/mail"
 	"github.com/occupysaas/datawell/internal/notifications"
 	"github.com/occupysaas/datawell/internal/outbound"
+	"github.com/occupysaas/datawell/internal/packages"
 	"github.com/occupysaas/datawell/internal/runner"
 	"github.com/occupysaas/datawell/internal/s3"
 	"github.com/occupysaas/datawell/internal/sealed"
@@ -91,6 +93,8 @@ Settings, from the environment:
   DATAWELL_NOTIFICATION_NETWORKS  private networks that webhooks may reach, such as 10.1.0.0/16
   DATAWELL_RUNNER_SOCKET       socket file of the runner, which starts environments for people's code;
                                   without it no code runs. docs/user-code.md has the rules
+  DATAWELL_PACKAGES_SOCKET     socket file of the program that fetches Python packages; without it
+                                  nobody can install any
   DATAWELL_IDLE_MINUTES        after how many minutes an unused cluster stops, from 10 to 43200, or 0 for
                                   never (default 60); a cluster can have a number of its own
   DATAWELL_MAX_RUN_HOURS       how long one query or cell may run, from 1 to 720 hours (default 24)
@@ -256,6 +260,10 @@ func run(ctx context.Context, ready func(address string)) error {
 	if socket := os.Getenv("DATAWELL_RUNNER_SOCKET"); socket != "" {
 		environments = runner.Client{Socket: socket}
 	}
+	var pythonPackages *libraries.Service
+	if socket := os.Getenv("DATAWELL_PACKAGES_SOCKET"); socket != "" {
+		pythonPackages = &libraries.Service{DB: db, Fetcher: packages.Client{Socket: socket}, Key: key}
+	}
 	limits, err := clusterLimits()
 	if err != nil {
 		return err
@@ -274,7 +282,7 @@ func run(ctx context.Context, ready func(address string)) error {
 	}
 	messages := &notifications.Service{DB: db, Mail: sender, Key: key, Networks: private, URL: site}
 	handler, err := server.New(server.Config{
-		App: web.Dist(), DB: db, URL: site, Mail: sender, OIDC: providers, S3: bucket, Proxies: proxies, Runner: environments, Limits: limits, Notifications: messages, Catalog: catClient,
+		App: web.Dist(), DB: db, URL: site, Mail: sender, OIDC: providers, S3: bucket, Proxies: proxies, Runner: environments, Libraries: pythonPackages, Limits: limits, Notifications: messages, Catalog: catClient,
 	})
 	if err != nil {
 		return err
@@ -300,6 +308,9 @@ func run(ctx context.Context, ready func(address string)) error {
 	work.Go(func() { stored.Run(working) })
 	work.Go(func() { messages.Run(working) })
 	work.Go(func() { (&compute.Service{DB: db, Runner: environments, Limits: limits}).Run(working) })
+	work.Go(func() {
+		(&compute.Service{DB: db, Runner: environments, Libraries: pythonPackages}).RunLibraries(working)
+	})
 	work.Go(func() {
 		(&sql.Service{DB: db, Compute: &compute.Service{DB: db, Runner: environments, Limits: limits}}).Run(working)
 	})

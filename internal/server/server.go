@@ -17,6 +17,7 @@ import (
 	"github.com/occupysaas/datawell/internal/catalog"
 	"github.com/occupysaas/datawell/internal/compute"
 	"github.com/occupysaas/datawell/internal/httpapi"
+	"github.com/occupysaas/datawell/internal/libraries"
 	"github.com/occupysaas/datawell/internal/mail"
 	"github.com/occupysaas/datawell/internal/notifications"
 	"github.com/occupysaas/datawell/internal/people"
@@ -47,6 +48,8 @@ type Config struct {
 	Notifications *notifications.Service
 	// Runner starts environments. Nil means that running code isn't set up.
 	Runner compute.Runner
+	// Libraries prepares Python packages. Nil means that it isn't set up.
+	Libraries *libraries.Service
 	// Limits are those for clusters.
 	Limits compute.Limits
 	// Catalog talks to Unity Catalog. Nil means that the catalog isn't set up.
@@ -98,7 +101,7 @@ func New(c Config) (http.Handler, error) {
 	(&people.Service{DB: c.DB, Auth: accounts}).Routes(mux)
 	(&scim.Service{DB: c.DB, Auth: accounts}).Routes(mux)
 	(&access.Service{DB: c.DB, Auth: accounts}).Routes(mux)
-	environments := &compute.Service{DB: c.DB, Auth: accounts, Runner: c.Runner, Limits: c.Limits}
+	environments := &compute.Service{DB: c.DB, Auth: accounts, Runner: c.Runner, Libraries: c.Libraries, Limits: c.Limits}
 	environments.Routes(mux)
 	statements := &sql.Service{DB: c.DB, Auth: accounts, Compute: environments}
 	if c.Runner != nil {
