@@ -94,6 +94,17 @@ func run() error {
 			}
 		}
 	}()
+	go func() {
+		for ctx.Err() == nil {
+			if err := r.Empty(); err != nil {
+				slog.Error("removing old packages failed", "error", err)
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(5 * time.Second):
+			}
+		}
+	}()
 	slog.Info("the runner is ready", "socket", path)
 	if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
 		return err

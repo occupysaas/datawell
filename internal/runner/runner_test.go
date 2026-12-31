@@ -325,6 +325,17 @@ func TestAnEnvironmentSeesOnlyItsOwnPackages(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(own("ben"), "lamp.py")); err != nil {
 		t.Error("tidying took the packages of one that runs:", err)
 	}
+	if old, _ := os.ReadDir(filepath.Join(folder, "trash")); len(old) != 4 { // two of ada's
+		t.Errorf("moved aside: %v", old)
+	}
+	for range 2 {
+		if err := r.Empty(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if old, _ := os.ReadDir(filepath.Join(folder, "trash")); len(old) != 0 {
+		t.Errorf("emptying leaves %v", old)
+	}
 	if _, err := os.Stat(filepath.Join(outside, "kept")); err != nil {
 		t.Error("tidying followed a link:", err)
 	}

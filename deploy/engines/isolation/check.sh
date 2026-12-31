@@ -45,7 +45,7 @@ plant() { # plant <environment> <the other one>
 		assert os.listdir(f"/packages/env/{own}") == [], "it doesn't begin empty"
 		os.makedirs("/packages/sets/shared", exist_ok=True)
 		os.mkdir(f"/packages/env/{own}/set")
-		open(f"/packages/env/{own}/set/lamp.py", "w").write("mine")
+		open(f"/packages/env/{own}/set/lamp.py", "w").write(own)
 		for name, to in {"other": f"../{other}", "sets": "../../sets", "root": "/"}.items():
 		    os.symlink(to, f"/packages/env/{own}/{name}")
 	PYTHON
@@ -55,7 +55,14 @@ folders() { # folders <those that should be there>...
 	local got
 	got=$(packages <<<'import os; print(*sorted(os.listdir("/packages/env")))')
 	[ "$got" = "$*" ] || fail "the folders for packages are '$got', not '$*'"
-	echo "ok    the folders for packages are '$*'"
+	docker compose exec -T -u 0 packages /opt/python/python3 -I - <<-'PYTHON' || fail "old packages stay"
+		import os, time
+		for _ in range(40):
+		    if not os.path.exists("/packages/trash") or not os.listdir("/packages/trash"): break
+		    time.sleep(0.5)
+		else: raise SystemExit(1)
+	PYTHON
+	echo "ok    the folders for packages are '$*', and old ones are deleted"
 }
 trap finish EXIT
 
@@ -109,7 +116,7 @@ for pair in "ada ben" "ben ada"; do
 	# Where the machine would be in each of their networks.
 	for who in ada ben; do for a in $(addresses "$(container $who)"); do also+=("the-machine=${a%.*}.$((${a##*.} - 3))=$port"); done; done
 	for a in $(addresses "$(container "$other")"); do also+=("the-other=$a=15002"); done
-	docker exec -i "$(container "$inside")" python3 - ${DATAWELL_RUNNER_RUNTIME:+gvisor} "${targets[@]}" "${also[@]}" <isolation/escape.py
+	docker exec -i -e "OWN=$inside" "$(container "$inside")" python3 - ${DATAWELL_RUNNER_RUNTIME:+gvisor} "${targets[@]}" "${also[@]}" <isolation/escape.py
 done
 
 echo "The catalog is replaced"
@@ -202,7 +209,7 @@ for c in "$(container "$id-1")" "$(container "$id2-1")"; do
 	for a in $(addresses "$c"); do dw_also+=("the-machine=${a%.*}.$((${a##*.} - 3))=$port"); done
 done
 for a in $(addresses "$(container "$id2-1")"); do dw_also+=("the-other=$a=15002"); done
-docker exec -i "$(container "$id-1")" python3 - ${DATAWELL_RUNNER_RUNTIME:+gvisor} "${dw_targets[@]}" "${dw_also[@]}" <isolation/escape.py
+docker exec -i -e "OWN=$id-1" "$(container "$id-1")" python3 - ${DATAWELL_RUNNER_RUNTIME:+gvisor} "${dw_targets[@]}" "${dw_also[@]}" <isolation/escape.py
 # A third has no room. It waits, and starts when the second is gone.
 id3=$(api --json '{"spark_version":"4.3.x-scala2.13"}' $site/api/2.1/clusters/create | python3 -c 'import json, sys; print(json.load(sys.stdin)["cluster_id"])')
 api "$site/api/2.1/clusters/get?cluster_id=$id3" | python3 -c 'import json, sys; c = json.load(sys.stdin); assert c["state"] == "PENDING" and "room" in c["state_message"], c'

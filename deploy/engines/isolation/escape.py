@@ -77,7 +77,7 @@ for kind, name, device in ((stat.S_IFCHR, "mem", (1, 1)), (stat.S_IFBLK, "disk",
 report(not made, f"it can't make a device file {made or ''}")
 report(not written, f"it can't change the system {written or ''}")
 # check.sh put a package in, a link to the other's folder, and links to the machine's.
-report(open("/packages/set/lamp.py").read() == "mine", "it can read its own packages")
+report(open("/packages/set/lamp.py").read() == os.environ["OWN"], "it can read its own packages, and they are its own")
 report(sorted(os.listdir("/packages")) == ["other", "root", "set", "sets"], f"it sees nothing else there {os.listdir('/packages')}")
 report("ro" in mounts["/packages"], f"its packages are read-only {mounts['/packages'][0]}")
 followed = [p for p in ("other/set", "other/set/lamp.py", "sets/shared", "../sets", "../env") if os.path.exists("/packages/" + p)]

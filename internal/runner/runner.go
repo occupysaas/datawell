@@ -406,7 +406,6 @@ func (r *Runner) remove(ctx context.Context, id string) error {
 			}
 		}
 	}
-	// Last, because it can be large, and Tidy tries again.
 	if err := r.removeFolder(id); err != nil {
 		return err
 	}
@@ -435,11 +434,36 @@ func (r *Runner) makeFolder(id string) error {
 	return r.packages.Chmod(folderOf(id), 0o777)
 }
 
+// removeFolder only moves it aside, because it can be large and others wait. Empty
+// deletes it.
 func (r *Runner) removeFolder(id string) error {
 	if r.packages == nil {
 		return nil
 	}
-	return r.packages.RemoveAll(folderOf(id))
+	if err := r.packages.MkdirAll("trash", 0o700); err != nil {
+		return err
+	}
+	err := r.packages.Rename(folderOf(id), fmt.Sprintf("trash/%s-%d", id, time.Now().UnixNano()))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+// Empty deletes the packages of environments that are gone. Nothing waits for it.
+func (r *Runner) Empty() error {
+	if r.packages == nil {
+		return nil
+	}
+	old, err := fs.ReadDir(r.packages.FS(), "trash")
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	var wrong []error
+	for _, f := range old {
+		wrong = append(wrong, r.packages.RemoveAll("trash/"+f.Name()))
+	}
+	return errors.Join(wrong...)
 }
 
 // tidyFolders removes the folders of environments that are gone.
