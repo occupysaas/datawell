@@ -87,9 +87,9 @@ func groupNames(claim any) []string {
 	return names
 }
 
-// lockAdministration makes changes to accounts wait for each other. Take it
+// LockAdministration makes changes to accounts wait for each other. Take it
 // before any other lock.
-func lockAdministration(ctx context.Context, tx pgx.Tx) error {
+func LockAdministration(ctx context.Context, tx pgx.Tx) error {
 	_, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtext('account administration'))")
 	return err
 }
@@ -109,7 +109,7 @@ func (s *Service) begin(ctx context.Context, change func(pgx.Tx) error) error {
 
 // followGroups gives the person who is signing in through p the groups and the
 // administrator rights that p says, if p is the one that decides about them. It
-// returns how long the session may last. The caller holds lockAdministration and
+// returns how long the session may last. The caller holds LockAdministration and
 // the person's row.
 func (o *openID) followGroups(ctx context.Context, tx pgx.Tx, id int64, p *provider, person *identity) (time.Duration, error) {
 	var mapped bool
@@ -198,7 +198,7 @@ func (o *openID) administratorLeft(ctx context.Context, tx pgx.Tx, except int64)
 }
 
 // mapGroups saves the parts of the settings about groups that were sent.
-// The caller holds lockAdministration.
+// The caller holds LockAdministration.
 func (o *openID) mapGroups(ctx context.Context, tx pgx.Tx, in api.SignInChange) error {
 	if in.Groups != nil {
 		ids := []int64{}

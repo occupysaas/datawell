@@ -82,7 +82,7 @@ func (s *Service) Administer(ctx context.Context, u User, change func(pgx.Tx) er
 		if err := audit.Record(ctx, tx, u.ID, "api"); err != nil {
 			return err
 		}
-		if err := lockAdministration(ctx, tx); err != nil {
+		if err := LockAdministration(ctx, tx); err != nil {
 			return err
 		}
 		var allowed bool

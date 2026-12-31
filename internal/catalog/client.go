@@ -168,9 +168,9 @@ func (a accountRow) catalogEmail() (string, error) {
 	return strings.ToLower(a.Email), nil
 }
 
-func (c *Client) loadAccount(ctx context.Context, userID int64) (accountRow, bool, error) {
+func (c *Client) loadAccount(ctx context.Context, db querier, userID int64) (accountRow, bool, error) {
 	var a accountRow
-	err := c.DB.QueryRow(ctx, `SELECT user_id, coalesce(email::text, ''), coalesce(application_id::text, ''),
+	err := db.QueryRow(ctx, `SELECT user_id, coalesce(email::text, ''), coalesce(application_id::text, ''),
 		display_name, active, removed, administrator FROM users WHERE user_id = $1`, userID).
 		Scan(&a.ID, &a.Email, &a.ApplicationID, &a.DisplayName, &a.Active, &a.Removed, &a.Administrator)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -187,7 +187,7 @@ func (c *Client) loadAccount(ctx context.Context, userID int64) (accountRow, boo
 // matching external_id before exchanging, and caches the resulting UC token in
 // memory until shortly before expiry.
 func (c *Client) Token(ctx context.Context, userID int64) (string, error) {
-	acct, ok, err := c.loadAccount(ctx, userID)
+	acct, ok, err := c.loadAccount(ctx, c.DB, userID)
 	if err != nil {
 		return "", err
 	}
@@ -814,17 +814,6 @@ func (c *Client) catalogOwnerByID(ctx context.Context, id string) (string, error
 	return data.byID[id], nil
 }
 
-func (c *Client) catalogOwnerByName(ctx context.Context, name string) (string, error) {
-	if name == "" {
-		return "", nil
-	}
-	data, err := c.loadCatalogOwners(ctx)
-	if err != nil {
-		return "", err
-	}
-	return data.byName[name], nil
-}
-
 func (c *Client) loadSchemaOwners(ctx context.Context, catalogName string) (ownerMaps, error) {
 	now := c.now()
 	c.ownerMu.Lock()
@@ -871,17 +860,6 @@ func (c *Client) schemaOwnerByID(ctx context.Context, catalogName, schemaID stri
 	return data.byID[schemaID], nil
 }
 
-func (c *Client) schemaOwnerByName(ctx context.Context, catalogName, schemaName string) (string, error) {
-	if catalogName == "" || schemaName == "" {
-		return "", nil
-	}
-	data, err := c.loadSchemaOwners(ctx, catalogName)
-	if err != nil {
-		return "", err
-	}
-	return data.byName[schemaName], nil
-}
-
 // tableOwnerByID reads the owners of all finalized tables in (catalogName, schemaName)
 // in one list call as DataWell's own account and caches them for 5 seconds.
 // Returns ("", false, nil) for an unfinalized staging table not present in the
@@ -894,9 +872,11 @@ func (c *Client) tableOwnerByID(ctx context.Context, catalogName, schemaName, ta
 	key := catalogName + "\x00" + schemaName
 	c.ownerMu.Lock()
 	if entry, ok := c.tableOwners[key]; ok && now.Before(entry.expiresAt) {
-		owner, exists := entry.byID[tableID]
-		c.ownerMu.Unlock()
-		return owner, exists, nil
+		if owner, exists := entry.byID[tableID]; exists {
+			c.ownerMu.Unlock()
+			return owner, true, nil
+		}
+		// It may have been finished since, so ask again.
 	}
 	c.ownerMu.Unlock()
 

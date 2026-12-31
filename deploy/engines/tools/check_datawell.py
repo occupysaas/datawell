@@ -18,6 +18,7 @@ import jwt
 import pyarrow as pa
 import pyarrow.parquet as pq
 from botocore.config import Config
+from botocore.exceptions import ClientError
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from pyspark.sql import SparkSession
@@ -109,10 +110,17 @@ def spark_refused(fn, what):
         res = fn()
     except Exception as exc:
         text = str(exc)
-        if any(w in text for w in ("PERMISSION_DENIED", "Access denied", "403", "AccessDenied", "503", "UNAVAILABLE")):
+        if any(w in text for w in ("PERMISSION_DENIED", "Access denied", "403", "AccessDenied")):
             return ok(what)
         raise SystemExit(f"FAILED {what}: unexpected error:\n{text[:1000]}")
     raise SystemExit(f"FAILED {what}: succeeded with {res}")
+
+
+def share(tok, on, who, add=(), remove=(), want=200):
+    st, ans, _ = http_call(DATAWELL, "PATCH", f"{UC}/permissions/{on}", token=tok, body={
+        "changes": [{"principal": who, "add": list(add), "remove": list(remove)}],
+    })
+    expect(st == want, f"{on}, {who}: +{list(add)} -{list(remove)} gives {want}", (st, ans))
 
 
 def s3_client(creds):
@@ -156,12 +164,45 @@ def main():
         return
 
     if mode == "phase2":
-        # Ben has now been granted USE_SCHEMA on main.sales and SELECT on main.sales.managed_orders.
         with open("/tmp/state.json") as f:
             state = json.load(f)
         ben_tok = state["ben_tok"]
         ben_uc = state["ben_uc"]
         managed_id = state["managed_id"]
+        ada_tok = state["ada_tok"]
+        schema, table = "schema/main.sales", "table/main.sales.managed_orders"
+        orders = "SELECT * FROM main.sales.managed_orders ORDER BY id"
+
+        # C2: Ada owns the schema, so Ada shares. First with everyone, through their group.
+        share(ben_tok, table, "ben@example.com", ["SELECT"], want=404)
+        share(ada_tok, schema, "account users", ["USE_SCHEMA", "SELECT"])
+        sp_ben = spark_of(ben_uc)
+        rows = [tuple(r) for r in sp_ben.sql(orders).collect()]
+        expect(rows == [(1, 10), (2, 20)], "Ben reads through a group, with a right on the schema", rows)
+        share(ada_tok, schema, "account users", remove=["USE_SCHEMA", "SELECT"])
+        spark_refused(lambda: sp_ben.sql(orders).collect(), "without the right, Ben's running session is refused")
+
+        # A team that looks after a schema together makes tables there from Spark.
+        share(ada_tok, schema, "ben@example.com", ["CREATE_TABLE"], want=400)
+        share(ada_tok, schema, "ben@example.com", ["ALL_PRIVILEGES", "MANAGE"])
+        sp_ben.sql("CREATE TABLE main.sales.bens (id INT) USING delta TBLPROPERTIES ('delta.feature.catalogManaged' = 'supported')")
+        sp_ben.sql("INSERT INTO main.sales.bens VALUES (5)")
+        rows = [tuple(r) for r in sp_ben.sql("SELECT * FROM main.sales.bens").collect()]
+        expect(rows == [(5,)], "Ben makes a table in a schema that they manage", rows)
+        st, made, _ = http_call(DATAWELL, "GET", f"{UC}/tables/main.sales.bens", token=ada_tok)
+        expect(st == 200 and made.get("table_id"), "Ada sees Ben's table", (st, made))
+        maker_key = f"{UC}/delta/v1/staging-tables/{made['table_id']}/credentials"
+        st, _, _ = http_call(CATALOG, "GET", maker_key, token=ben_uc)
+        expect(st == 200, "the maker of a table gets a key for it", st)
+        share(ada_tok, schema, "ben@example.com", remove=["ALL_PRIVILEGES", "MANAGE"])
+        st, _, _ = http_call(CATALOG, "GET", maker_key, token=ben_uc)
+        expect(st == 403, "without the use of the schema, its maker gets no key", st)
+        spark_refused(lambda: sp_ben.sql(orders).collect(), "without MANAGE and the rest, Ben reads nothing of Ada's")
+
+        # Now this one table only, for reading.
+        share(ada_tok, schema, "ben@example.com", ["USE_SCHEMA"])
+        share(ada_tok, table, "ben@example.com", ["SELECT"])
+        share(ben_tok, table, "ben@example.com", ["MODIFY"], want=403)
         st, tbl, _ = http_call(DATAWELL, "GET", f"{UC}/tables/main.sales.managed_orders", token=ben_tok)
         expect(st == 200, "Ben sees main.sales.managed_orders after being given access", (st, tbl))
         st, creds, _ = http_call(DATAWELL, "POST", "/api/2.0/unity-catalog/temporary-table-credentials", token=ben_tok, body={
@@ -172,8 +213,33 @@ def main():
             "table_id": managed_id, "operation": "READ_WRITE",
         })
         expect(st == 403, "Ben still refused READ_WRITE key on read-only table", st)
-        rows = [tuple(r) for r in spark_of(ben_uc).sql("SELECT * FROM main.sales.managed_orders ORDER BY id").collect()]
+        rows = [tuple(r) for r in spark_of(ben_uc).sql(orders).collect()]
         expect(rows == [(1, 10), (2, 20)], "Ben reads Ada's managed table from Spark after grant", rows)
+        spark_refused(lambda: sp_ben.sql("INSERT INTO main.sales.managed_orders VALUES (3, 30)"), "Ben may read and not write")
+        spark_refused(lambda: sp_ben.sql("SELECT * FROM main.sales.ext_orders").collect(), "another table in the same schema stays closed")
+        # The key for one table opens that one and no other.
+        s3 = s3_client(creds)
+        own = state["managed_loc"].removeprefix("s3://datawell/") + "/"
+        first = s3.list_objects_v2(Bucket="datawell", Prefix=own)["Contents"][0]["Key"]
+        expect(s3.get_object(Bucket="datawell", Key=first)["Body"].read(), "the key reads a file of its own table")
+        for what, fn in (
+            ("list", lambda: s3.list_objects_v2(Bucket="datawell", Prefix="ext/orders/")),
+            ("read", lambda: s3.get_object(Bucket="datawell", Key="ext/orders/part-0.parquet")),
+        ):
+            try:
+                fn()
+            except ClientError as exc:
+                expect(exc.response["ResponseMetadata"]["HTTPStatusCode"] == 403, f"the key for one table doesn't {what} another", str(exc))
+            else:
+                raise SystemExit(f"FAILED the key for one table can {what} another")
+        # Ada may read this table, and its folder goes the same way for both. So a refusal
+        # for Ben is about the right and not about a broken path.
+        folder = "SELECT * FROM delta.`" + state["managed_loc"] + "`"
+        rows = [tuple(r) for r in spark_of(state["ada_uc"]).sql(folder + " ORDER BY id").collect()]
+        expect(rows == [(1, 10), (2, 20)], "Ada reads the table by its folder", rows)
+        share(ada_tok, table, "ben@example.com", remove=["SELECT"])
+        spark_refused(lambda: spark_of(ben_uc).sql(folder).collect(), "without the right, Ben can't read a table by its folder")
+        share(ada_tok, table, "ben@example.com", ["SELECT"])
 
         # Deactivate Ben -> immediate refusal on DataWell API AND on UC/Spark!
         adm_cookie = state["adm_cookie"]
@@ -390,10 +456,13 @@ def main():
     objs = s3_client(demote_creds).list_objects_v2(Bucket="datawell", Prefix=prefix + "/").get("Contents", [])
     expect(len(objs) > 0, "existing storage key still works until it expires", len(objs))
 
-    # Save state for phase2 (after shell grants Ben USE_SCHEMA + SELECT in catalog_grants).
+    # Save state for phase2, in which Ada shares.
     with open("/tmp/state.json", "w") as f:
         json.dump({
             "adm_cookie": adm_cookie,
+            "ada_tok": ada_tok,
+            "ada_uc": ada_uc,
+            "managed_loc": managed_loc,
             "ben_id": ben_id,
             "ben_tok": ben_tok,
             "ben_uc": ben_uc,

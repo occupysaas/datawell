@@ -79,7 +79,8 @@ The gateway is there because RustFS answers part of its administration to any ke
 - **A storage key works until it ends,** up to an hour, even if access is removed meanwhile. Spark asks the catalog again for each query, but a copied key doesn't.
 - **Spark Connect here has no sign-in.** Whoever reaches a Spark can use it and see its sessions. So every person needs a Spark on a network of their own (K1). Two people must never share one.
 - **The catalog has the storage's master key.** Whoever takes over the catalog's server can read every table.
-- **The catalog knows people, not groups** (C2).
+- **The catalog alone knows people, not groups.** With DataWell connected, groups work (C2).
+- **A managed table that was deleted keeps its files for a while,** usually 7 days. Until then, someone who may make tables in that schema could get a key for them if they know the table's ID.
 - **The gateway is what protects the storage's administration.** Never give anything that runs people's code a network to `storage`.
 - **People who may create tables can register one at a folder of the catalog's own container,** such as `file:///secrets`. Unity Catalog 0.8.0 accepts that for Delta tables, and no setting refuses it. No key comes with it, and Spark would look for the folder in its own container. C1 should refuse such addresses.
 - **The Spark that `compose.yaml` starts for everyone is only for trying the engines.** It can write to its own disk without a limit, and reach what listens on the machine. Environments that the runner starts can't.
