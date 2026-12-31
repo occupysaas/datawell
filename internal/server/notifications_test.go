@@ -149,5 +149,5 @@ func TestDestinationsThatAreRefused(t *testing.T) {
 	}
 	withWebhooks(s, netip.MustParsePrefix("10.1.0.0/16"))
 	ada = s.signIn("ada@example.com")
-	ada.want(200, "POST", destinationPath, `{"display_name":"x","config":{"generic_webhook":{"url":"http://whisperwell.internal/hook"}}}`)
+	ada.want(200, "POST", destinationPath, `{"display_name":"x","config":{"generic_webhook":{"url":"http://chat.internal/hook"}}}`)
 }

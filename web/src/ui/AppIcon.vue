@@ -10,6 +10,9 @@ const paths = {
   back: 'M20 12H4M10 6l-6 6 6 6',
   check: 'M4 13l5 5L20 6',
   trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13',
+  more: 'M12 5v.01M12 12v.01M12 19v.01',
+  folder: 'M3 6h6l2 3h10v10H3z',
+  notebook: 'M6 3h13v18H6zM10 3v18M3 8h3M3 12h3M3 16h3',
   arrow: 'M4 12h16M14 6l6 6-6 6',
 }
 export type IconName = keyof typeof paths

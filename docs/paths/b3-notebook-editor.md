@@ -12,7 +12,8 @@ Issue: [#23](https://github.com/occupysaas/datawell/issues/23)
 
 If this seems to need more, raise it on the issue rather than widening the item.
 
-- Edit, run and move cells, tables and charts in output, and keyboard use.
+- The page with folders and notebooks, and editing and moving cells, exist already.
+- Run cells, tables and charts in output, and keyboard use.
 
 ## Out of scope
 
@@ -24,7 +25,7 @@ If this seems to need more, raise it on the issue rather than widening the item.
 
 ## Decisions needed
 
-- Which open-source editor is the base.
+- None. The base is CodeMirror 6, as [the design of the first part](../superpowers/specs/2026-12-30-b3-notebooks-page-design.md) says.
 
 ## How to start
 
