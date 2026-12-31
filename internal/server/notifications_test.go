@@ -100,7 +100,12 @@ func TestNotificationDestinations(t *testing.T) {
 		c.want(403, "PATCH", destinationPath+"/"+ids["EMAIL"], `{"display_name":"x"}`)
 		c.want(403, "DELETE", destinationPath+"/"+ids["EMAIL"], "")
 	}
+	// Deleting a list also drops what waited only for it.
+	s.one(`WITH added AS (INSERT INTO notifications (address, direct, through, event, job_id, run_id, job_name, happened_at, run_path, job_path)
+		SELECT 'team@example.com', direct, ARRAY['` + ids["EMAIL"] + `']::uuid[], 'jobs.on_start', 1, 1, 'x', now(), '', '' FROM unnest(ARRAY[true, false]) direct RETURNING 1)
+		SELECT count(*)::text FROM added`)
 	ada.want(200, "DELETE", destinationPath+"/"+ids["EMAIL"], "")
+	equal(t, "waiting", s.one("SELECT string_agg(direct::text, ',') FROM notifications"), "true")
 	ada.want(404, "DELETE", destinationPath+"/"+ids["EMAIL"], "")
 	ada.want(404, "GET", destinationPath+"/"+ids["EMAIL"], "")
 

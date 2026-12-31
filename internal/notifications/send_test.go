@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -216,8 +217,8 @@ func TestTriesAndGivingUp(t *testing.T) {
 	s.queue(t, failure, To{Destinations: []string{id}})
 	r.answer(503)
 	schedule := []time.Duration{time.Minute, 5 * time.Minute, 30 * time.Minute, 2 * time.Hour, 6 * time.Hour}
-	if len(waits) != len(schedule) {
-		t.Fatalf("%d waits", len(waits))
+	if !slices.Equal(waits, schedule) {
+		t.Fatalf("waits = %v", waits)
 	}
 	earlier := time.Duration(0)
 	for n, want := range schedule {
@@ -393,6 +394,12 @@ func TestServersThatStopInTheMiddle(t *testing.T) {
 
 func TestListsThatChangeWhileAMessageWaits(t *testing.T) {
 	t.Parallel()
+	for _, deleted := range []string{"a", "b"} { // either one can be the last that a message remembers
+		t.Run(deleted, func(t *testing.T) { listChanges(t, deleted) })
+	}
+}
+
+func listChanges(t *testing.T, deleted string) {
 	s := newService(t)
 	smtp := mailtest.New(t)
 	var err error
@@ -407,9 +414,9 @@ func TestListsThatChangeWhileAMessageWaits(t *testing.T) {
 		}
 	}
 	run(`INSERT INTO notification_destinations (destination_id, name, type, addresses) VALUES
-		('` + a + `', 'a', 'EMAIL', '{both@example.com,onlya@example.com,named@example.com}'), ('` + b + `', 'b', 'EMAIL', '{both@example.com,removed@example.com,stays@example.com}')`)
+		('` + a + `', 'a', 'EMAIL', '{both@example.com,removed@example.com,stays@example.com,named@example.com}'), ('` + b + `', 'b', 'EMAIL', '{both@example.com,removed@example.com,stays@example.com}')`)
 	s.queue(t, failure, To{Emails: []string{"named@example.com"}, Destinations: []string{a, b}})
-	run("DELETE FROM notification_destinations WHERE name = 'a'")
+	run("DELETE FROM notification_destinations WHERE name = '" + deleted + "'")
 	run("UPDATE notification_destinations SET addresses = '{both@example.com,stays@example.com}'")
 	s.once(t)
 	got := map[string]int{}

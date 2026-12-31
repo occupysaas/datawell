@@ -361,9 +361,15 @@ func (s *Service) remove(w http.ResponseWriter, r *http.Request, u auth.User) er
 	ctx := r.Context()
 	err = s.Auth.Administer(ctx, u, func(tx pgx.Tx) error {
 		done, err := tx.Exec(ctx, "DELETE FROM notification_destinations WHERE destination_id = $1", id)
-		if err == nil && done.RowsAffected() == 0 {
-			err = missing
+		if err != nil {
+			return err
 		}
+		if done.RowsAffected() == 0 {
+			return missing
+		}
+		// Emails that only this list asked for would take up room in the queue.
+		_, err = tx.Exec(ctx, `DELETE FROM notifications n WHERE done_at IS NULL AND NOT direct AND $1 = ANY(through)
+			AND NOT EXISTS (SELECT FROM notification_destinations d WHERE d.destination_id = ANY(n.through))`, id)
 		return err
 	})
 	if err != nil {
