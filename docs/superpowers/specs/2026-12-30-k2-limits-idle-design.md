@@ -21,7 +21,7 @@ How DataWell knows that an environment is idle:
 ### Stopping when idle
 
 - **Idle** means that no query or cell runs, and the last one ended, or the environment started, that long ago.
-- **After 60 minutes by default.** `autotermination_minutes` changes it for one cluster, from 10 to 10,000. `0` means never.
+- **After 60 minutes by default.** `autotermination_minutes` changes it for one cluster, from 10 to 43,200 (30 days), as the client library says. `0` means never.
 - **This differs from Databricks:** its client library says that a cluster without this field never stops. Here it stops after the default, because one forgotten cluster can fill a small server. The answer names the real number, and `docs/compat/decisions.md` says so. `DATAWELL_IDLE_MINUTES` changes the default, and `0` there gives Databricks' behavior.
 - **What is lost:** variables and temporary tables. Notebooks, tables and saved results stay. The state says that it stopped because nobody used it.
 
