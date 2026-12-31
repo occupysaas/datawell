@@ -266,7 +266,7 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request, u auth.User) er
 	}); err != nil {
 		return err
 	}
-	if err := s.admit(ctx, id); err != nil {
+	if err := s.admit(ctx, environment(id, 1)); err != nil {
 		if undo := s.alone(ctx, id, func(ctx context.Context, db *pgxpool.Conn) error { return forget(ctx, db, u.ID, id) }); undo != nil {
 			slog.Error("could not forget a cluster that didn't start", "cluster", id, "error", undo)
 		}
@@ -566,6 +566,7 @@ func change(ctx context.Context, db *pgxpool.Conn, u auth.User, id string, level
 
 // run starts a cluster. again is for one that runs already.
 func (s *Service) run(ctx context.Context, u auth.User, id string, again bool) error {
+	next := ""
 	if err := s.alone(ctx, id, func(ctx context.Context, db *pgxpool.Conn) error {
 		states := s.states(ctx)
 		if err := change(ctx, db, u, id, restart, func(tx pgx.Tx, c cluster) error {
@@ -586,6 +587,7 @@ func (s *Service) run(ctx context.Context, u auth.User, id string, again bool) e
 			if again {
 				kind = "RESTARTING"
 			}
+			next = environment(id, c.Run+1)
 			if _, err := tx.Exec(ctx, "UPDATE clusters SET run = run + 1, "+enqueue+" WHERE cluster_id = $1", id, again); err != nil {
 				return err
 			}
@@ -597,7 +599,7 @@ func (s *Service) run(ctx context.Context, u auth.User, id string, again bool) e
 	}); err != nil {
 		return err
 	}
-	return s.admit(ctx, id)
+	return s.admit(ctx, next)
 }
 
 // vacate stops the earlier environment of a cluster that starts again. Call it in alone.
@@ -609,7 +611,9 @@ func (s *Service) vacate(ctx context.Context, db *pgxpool.Conn, id string) error
 	ctx, done := afterwards(ctx)
 	defer done()
 	if _, undo := db.Exec(ctx, "UPDATE clusters SET wanted = false, stopped_at = now(), waiting_since = NULL, waits_first = false WHERE cluster_id = $1", id); undo != nil {
+		// So it still waits, and will start.
 		slog.Error("could not note that a cluster didn't start", "cluster", id, "error", undo)
+		return nil
 	}
 	return err
 }
@@ -753,7 +757,7 @@ func (s *Service) update(w http.ResponseWriter, r *http.Request, u auth.User) er
 
 // alter changes the settings of a cluster. One that runs starts again if it has to.
 func (s *Service) alter(w http.ResponseWriter, r *http.Request, u auth.User, id string, next func(now spec) (spec, error)) error {
-	again := false
+	again, started := false, ""
 	if err := s.alone(r.Context(), id, func(ctx context.Context, db *pgxpool.Conn) error {
 		if err := change(ctx, db, u, id, manage, func(tx pgx.Tx, c cluster) error {
 			changed, err := next(c.Spec)
@@ -797,6 +801,7 @@ func (s *Service) alter(w http.ResponseWriter, r *http.Request, u auth.User, id 
 				return err
 			}
 			if again {
+				started = environment(id, c.Run+1)
 				if _, err := tx.Exec(ctx, "UPDATE clusters SET run = run + 1, "+enqueue+" WHERE cluster_id = $1", id, true); err != nil {
 					return err
 				}
@@ -810,7 +815,7 @@ func (s *Service) alter(w http.ResponseWriter, r *http.Request, u auth.User, id 
 		return err
 	}
 	if again {
-		if err := s.admit(r.Context(), id); err != nil {
+		if err := s.admit(r.Context(), started); err != nil {
 			return err
 		}
 	}

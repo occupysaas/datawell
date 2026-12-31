@@ -60,10 +60,16 @@ type notStarted struct{ error }
 
 func (e notStarted) Unwrap() error { return e.error }
 
+// stillWaits is one about a cluster that will be tried again.
+type stillWaits struct{ error }
+
+func (e stillWaits) Unwrap() error { return e.error }
+
 // admit starts the clusters that wait, in order, until no more fit. One server does
-// it at a time. The error is about the cluster named own, which the one who asks
+// it at a time. The error is about the environment named own, which the one who asks
 // wants to start: the runner failed, and it doesn't wait any more. After any other
-// error it goes on waiting, and Tidy tries again.
+// error it goes on waiting, and Tidy tries again. One that the runner fails to start
+// doesn't hold up those behind it.
 //
 // All of it uses one connection, so it can't wait for one that it holds itself.
 func (s *Service) admit(ctx context.Context, own string) error {
@@ -77,24 +83,25 @@ func (s *Service) admit(ctx context.Context, own string) error {
 		return nil
 	}
 	var mine error
+	refusedNow, wrong := []string{}, []error{}
 	err := s.locked(ctx, "queue", func(ctx context.Context, db *pgxpool.Conn) error {
 		for {
 			var id string
 			var since time.Time
-			err := db.QueryRow(ctx, `SELECT cluster_id, waiting_since FROM clusters WHERE wanted AND waiting_since IS NOT NULL
-				ORDER BY waits_first DESC, waiting_since, cluster_id LIMIT 1`).Scan(&id, &since)
+			err := db.QueryRow(ctx, `SELECT cluster_id, waiting_since FROM clusters WHERE wanted AND waiting_since IS NOT NULL AND cluster_id <> ALL ($1)
+				ORDER BY waits_first DESC, waiting_since, cluster_id LIMIT 1`, refusedNow).Scan(&id, &since)
 			if errors.Is(err, pgx.ErrNoRows) {
-				return nil
+				return errors.Join(wrong...)
 			}
 			if err != nil {
 				return err
 			}
 			err = hold(ctx, db, "cluster "+id, func(ctx context.Context, db *pgxpool.Conn) error {
-				return s.open(ctx, db, id, since, id == own)
+				return s.open(ctx, db, id, since, own)
 			})
 			if errors.Is(err, runner.ErrFull) {
-				if made, err := s.makeRoom(ctx, db, id); err != nil || !made {
-					return err
+				if made, err := s.makeRoom(ctx, db, id, since); err != nil || !made {
+					return errors.Join(append(wrong, err)...)
 				}
 				continue
 			}
@@ -102,8 +109,12 @@ func (s *Service) admit(ctx context.Context, own string) error {
 				mine = failure.error
 				continue
 			}
+			if refused := (stillWaits{}); errors.As(err, &refused) && len(refusedNow) < 3 {
+				refusedNow, wrong = append(refusedNow, id), append(wrong, refused.error)
+				continue
+			}
 			if err != nil {
-				return err
+				return errors.Join(append(wrong, err)...)
 			}
 		}
 	})
@@ -115,7 +126,7 @@ func (s *Service) admit(ctx context.Context, own string) error {
 
 // open starts an environment for a cluster that waits since then. It never goes on
 // with an old one, in which someone else's code may have run. Call it in hold.
-func (s *Service) open(ctx context.Context, db *pgxpool.Conn, id string, since time.Time, own bool) error {
+func (s *Service) open(ctx context.Context, db *pgxpool.Conn, id string, since time.Time, own string) error {
 	// If it was stopped and started again in between, it has another place now.
 	found, err := read(ctx, db, "c.cluster_id = $1 AND c.wanted AND c.waiting_since = $2", id, since)
 	if err != nil || len(found) == 0 {
@@ -153,8 +164,8 @@ func (s *Service) open(ctx context.Context, db *pgxpool.Conn, id string, since t
 		return err
 	}
 	err = failed(err)
-	if !own {
-		return err
+	if environment(id, c.Run) != own {
+		return stillWaits{err}
 	}
 	// Whoever asked is told, so it doesn't wait any longer.
 	ctx, done := afterwards(ctx)
@@ -171,7 +182,7 @@ const idle = "waiting_since IS NULL AND coalesce(idle_minutes, $3) > 0"
 
 // makeRoom stops the cluster that was idle for longest, if it was for long enough and
 // the other one still waits.
-func (s *Service) makeRoom(ctx context.Context, db *pgxpool.Conn, waits string) (made bool, err error) {
+func (s *Service) makeRoom(ctx context.Context, db *pgxpool.Conn, waits string, since time.Time) (made bool, err error) {
 	var id string
 	err = db.QueryRow(ctx, `SELECT cluster_id FROM clusters WHERE wanted AND waiting_since IS NULL AND coalesce(idle_minutes, $1) > 0
 		AND used_at < now() - `+makesRoom+" ORDER BY used_at, cluster_id LIMIT 1", s.IdleMinutes).Scan(&id)
@@ -183,7 +194,7 @@ func (s *Service) makeRoom(ctx context.Context, db *pgxpool.Conn, waits string) 
 	}
 	return true, hold(ctx, db, "cluster "+id, func(ctx context.Context, db *pgxpool.Conn) error {
 		closed, err := s.close(ctx, db, id, "room",
-			idle+" AND used_at < now() - "+makesRoom+" AND EXISTS (SELECT FROM clusters w WHERE w.cluster_id = $4 AND w.wanted AND w.waiting_since IS NOT NULL)", waits)
+			idle+" AND used_at < now() - "+makesRoom+" AND EXISTS (SELECT FROM clusters w WHERE w.cluster_id = $4 AND w.wanted AND w.waiting_since = $5 AND w.waiting_since > now() - "+longestWait+")", waits, since)
 		if err != nil || !closed { // one of the two has changed, so look again
 			return err
 		}

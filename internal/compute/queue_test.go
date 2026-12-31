@@ -252,7 +252,7 @@ func TestTheQueueNeedsOneConnection(t *testing.T) {
 	ctx, stop := context.WithTimeout(t.Context(), 20*time.Second)
 	defer stop()
 	ended := make(chan error, 1)
-	go func() { ended <- (&Service{DB: small, Runner: p, Limits: Limits{IdleMinutes: 60}}).admit(ctx, "b") }()
+	go func() { ended <- (&Service{DB: small, Runner: p, Limits: Limits{IdleMinutes: 60}}).admit(ctx, "b-1") }()
 	select {
 	case err := <-ended:
 		if err != nil {
@@ -265,20 +265,58 @@ func TestTheQueueNeedsOneConnection(t *testing.T) {
 	is(t, db, "cluster_id = 'a' AND ended = 'room'")
 }
 
-func TestNobodyMakesRoomForACancelledStart(t *testing.T) {
+// While the runner says that it's full, the one that waits is cancelled, asks again
+// and is behind another now, or has waited for too long.
+func TestNobodyMakesRoomForAStartThatIsOver(t *testing.T) {
 	t.Parallel()
-	db, _, _ := used(t, "20 minutes")
-	another(t, db, "b", "1 minute")
-	p := &pretend{start: func(string) error {
-		if _, err := db.Exec(context.Background(), "UPDATE clusters SET wanted = false, waiting_since = NULL WHERE cluster_id = 'b'"); err != nil {
-			return err
+	for _, change := range []string{
+		"wanted = false, waiting_since = NULL",
+		"waiting_since = now()",
+		"waiting_since = now() - interval '31 minutes'",
+	} {
+		db, _, _ := used(t, "20 minutes")
+		another(t, db, "b", "2 minutes")
+		another(t, db, "c", "1 minute")
+		p := &pretend{}
+		p.start = func(id string) error {
+			if id != "b-1" || len(p.asked) > 1 {
+				return nil // the other one fits
+			}
+			if _, err := db.Exec(context.Background(), "UPDATE clusters SET "+change+" WHERE cluster_id = 'b'"); err != nil {
+				return err
+			}
+			return runner.ErrFull
 		}
-		return runner.ErrFull
-	}}
-	if err := (&Service{DB: db, Runner: p, Limits: Limits{IdleMinutes: 60}}).admit(t.Context(), ""); err != nil {
-		t.Fatal(err)
+		if err := (&Service{DB: db, Runner: p, Limits: Limits{IdleMinutes: 60}}).admit(t.Context(), ""); err != nil {
+			t.Fatal(err)
+		}
+		is(t, db, "cluster_id = 'a' AND wanted")
+		is(t, db, "cluster_id = 'c' AND wanted AND waiting_since IS NULL")
 	}
-	is(t, db, "cluster_id = 'a' AND wanted")
+}
+
+func TestOneThatCantStartDoesntHoldUpOthers(t *testing.T) {
+	t.Parallel()
+	db, _, _ := used(t, "0")
+	another(t, db, "b", "2 minutes")
+	another(t, db, "c", "1 minute")
+	p := &pretend{start: func(id string) error {
+		if id == "b-1" {
+			return errors.New("broken")
+		}
+		return nil
+	}}
+	s := &Service{DB: db, Runner: p}
+	// Someone who asked for an earlier start of b isn't told about this one.
+	if err := s.admit(t.Context(), "b-0"); err != nil {
+		t.Errorf("the wrong one is told: %v", err)
+	}
+	is(t, db, "cluster_id = 'b' AND wanted AND waiting_since IS NOT NULL")
+	is(t, db, "cluster_id = 'c' AND wanted AND waiting_since IS NULL")
+	if err := s.admit(t.Context(), "b-1"); err == nil {
+		t.Error("whoever asked isn't told that it failed")
+	}
+	is(t, db, "cluster_id = 'b' AND NOT wanted")
 }
 
 func TestAPlaceInTheQueueIsForOneWait(t *testing.T) {
@@ -292,7 +330,7 @@ func TestAPlaceInTheQueueIsForOneWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Release()
-	if err := s.open(t.Context(), conn, "b", time.Now().Add(-time.Hour), false); err != nil {
+	if err := s.open(t.Context(), conn, "b", time.Now().Add(-time.Hour), ""); err != nil {
 		t.Fatal(err)
 	}
 	is(t, db, "cluster_id = 'b' AND wanted AND waiting_since IS NOT NULL")
@@ -316,7 +354,7 @@ func TestADatabaseErrorDoesntLoseAStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	// It will start later, so whoever asked isn't told that it failed.
-	if err := s.admit(t.Context(), "b"); err != nil || len(p.asked) != 0 {
+	if err := s.admit(t.Context(), "b-1"); err != nil || len(p.asked) != 0 {
 		t.Errorf("error %v, asked for %v", err, p.asked)
 	}
 	if _, err := db.Exec(t.Context(), "ALTER TABLE away RENAME TO users"); err != nil {
