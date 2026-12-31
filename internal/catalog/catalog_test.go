@@ -264,14 +264,24 @@ func TestClientTokenExternalIDCheckAndPolicyCache(t *testing.T) {
 			mu.Unlock()
 			httpapi.JSON(w, 201, u)
 		case r.Method == http.MethodGet && r.URL.Path == ucPrefix+"/catalogs":
-			httpapi.JSON(w, 200, map[string]any{"catalogs": []map[string]any{{"name": "main", "owner": "admin"}}})
+			httpapi.JSON(w, 200, map[string]any{"catalogs": []map[string]any{
+				{"id": "cat-main", "name": "main", "owner": "admin"},
+				{"id": "cat-MAIN", "name": "MAIN", "owner": "admin"},
+			}})
 		case r.Method == http.MethodGet && r.URL.Path == ucPrefix+"/schemas":
 			httpapi.JSON(w, 200, map[string]any{"schemas": []map[string]any{
-				{"name": "sales", "catalog_name": "main", "owner": "ada@example.com"},
-				{"name": "shared", "catalog_name": "main", "owner": "admin"},
+				{"schema_id": "sch-sales", "name": "sales", "catalog_name": "main", "owner": "ada@example.com"},
+				{"schema_id": "sch-Sales", "name": "Sales", "catalog_name": "main", "owner": strings.ToLower(appID) + ServiceEmailSuffix},
+				{"schema_id": "sch-shared", "name": "shared", "catalog_name": "main", "owner": "admin"},
 			}})
 		case r.Method == http.MethodGet && r.URL.Path == ucPrefix+"/tables":
 			tableListCalls.Add(1)
+			if r.URL.Query().Get("schema_name") == "sales" {
+				httpapi.JSON(w, 200, map[string]any{"tables": []map[string]any{
+					{"table_id": "tbl-ada-sales", "name": "orders", "schema_name": "sales", "owner": "ada@example.com"},
+				}})
+				return
+			}
 			tables := make([]map[string]any, 100)
 			for i := range 100 {
 				tables[i] = map[string]any{
@@ -369,8 +379,43 @@ func TestClientTokenExternalIDCheckAndPolicyCache(t *testing.T) {
 		t.Fatalf("expected 0 table lookups for datawell/admin, got %d", tableListCalls.Load())
 	}
 
-	// Schema-wide 5-second owner cache: 100 table questions for svcID in main.shared -> ONLY 1 GET /tables call!
+	// Case-sensitivity checks:
+	// - "MAIN" is NOT "main" -> ordinary user denied USE_CATALOG on MAIN.
 	svcEmail := strings.ToLower(appID) + ServiceEmailSuffix
+	if askPolicy(opaRequest{Input: opaInput{
+		Principal: opaPrincipal{Email: svcEmail, ExternalID: strconv.FormatInt(svcID, 10)},
+		Privilege: "USE_CATALOG",
+		Resource:  opaResource{ID: "cat-MAIN", Type: "CATALOG", Name: "MAIN"},
+	}}) {
+		t.Fatal("USE_CATALOG on uppercase MAIN must be denied")
+	}
+	if !askPolicy(opaRequest{Input: opaInput{
+		Principal: opaPrincipal{Email: svcEmail, ExternalID: strconv.FormatInt(svcID, 10)},
+		Privilege: "USE_CATALOG",
+		Resource:  opaResource{ID: "cat-main", Type: "CATALOG", Name: "main"},
+	}}) {
+		t.Fatal("USE_CATALOG on lowercase main should be allowed")
+	}
+	// - svcID owns main.Sales (sch-Sales) ONLY, NOT main.sales (sch-sales) -> MUST be denied SELECT on Ada's table in main.sales!
+	if askPolicy(opaRequest{Input: opaInput{
+		Principal: opaPrincipal{Email: svcEmail, ExternalID: strconv.FormatInt(svcID, 10)},
+		Privilege: "SELECT",
+		Resource: opaResource{
+			ID:   "tbl-ada-sales",
+			Type: "TABLE",
+			Name: "orders",
+			Parents: []opaResource{
+				{ID: "sch-sales", Type: "SCHEMA", Name: "sales"},
+				{ID: "cat-main", Type: "CATALOG", Name: "main"},
+			},
+		},
+	}}) {
+		t.Fatal("owner of main.Sales must NOT be allowed on table in main.sales")
+	}
+	// Reset tableListCalls after the main.sales lookup above before counting main.shared's 100 checks.
+	tableListCalls.Store(0)
+
+	// Schema-wide 5-second owner cache: 100 table questions for svcID in main.shared -> ONLY 1 GET /tables call!
 	for i := range 100 {
 		if !askPolicy(opaRequest{Input: opaInput{
 			Principal: opaPrincipal{Email: svcEmail, ExternalID: strconv.FormatInt(svcID, 10)},
@@ -392,25 +437,31 @@ func TestClientTokenExternalIDCheckAndPolicyCache(t *testing.T) {
 		t.Fatalf("100 table owner checks caused %d UC list calls, want 1", got)
 	}
 
-	// Unfinished staging table in main.shared (owned by admin, NOT svcID) -> MUST be denied even with CREATE_TABLE grant!
+	// Unfinished staging table in main.shared (owned by admin, NOT svcID) -> MUST be denied
+	// for OWNER, SELECT, AND MODIFY even with schema-level SELECT/MODIFY/CREATE_TABLE/ALL_PRIVILEGES grants!
 	if _, err := db.Exec(t.Context(), `INSERT INTO catalog_grants (securable_type, securable_id, privilege, user_id)
-		VALUES ('schema', 'sch-shared', 'CREATE_TABLE', $1), ('schema', 'sch-shared', 'ALL_PRIVILEGES', $1)`, svcID); err != nil {
+		VALUES ('schema', 'sch-shared', 'SELECT', $1),
+		       ('schema', 'sch-shared', 'MODIFY', $1),
+		       ('schema', 'sch-shared', 'CREATE_TABLE', $1),
+		       ('schema', 'sch-shared', 'ALL_PRIVILEGES', $1)`, svcID); err != nil {
 		t.Fatal(err)
 	}
-	if askPolicy(opaRequest{Input: opaInput{
-		Principal: opaPrincipal{Email: svcEmail, ExternalID: strconv.FormatInt(svcID, 10)},
-		Privilege: "OWNER",
-		Resource: opaResource{
-			ID:   "staging-uuid-unfinalized",
-			Type: "TABLE",
-			Name: "staged_tbl",
-			Parents: []opaResource{
-				{ID: "sch-shared", Type: "SCHEMA", Name: "shared"},
-				{ID: "cat-main", Type: "CATALOG", Name: "main"},
+	for _, priv := range []string{"OWNER", "SELECT", "MODIFY"} {
+		if askPolicy(opaRequest{Input: opaInput{
+			Principal: opaPrincipal{Email: svcEmail, ExternalID: strconv.FormatInt(svcID, 10)},
+			Privilege: priv,
+			Resource: opaResource{
+				ID:   "staging-uuid-unfinalized",
+				Type: "TABLE",
+				Name: "staged_tbl",
+				Parents: []opaResource{
+					{ID: "sch-shared", Type: "SCHEMA", Name: "shared"},
+					{ID: "cat-main", Type: "CATALOG", Name: "main"},
+				},
 			},
-		},
-	}}) {
-		t.Fatal("unfinalized staging table in non-owned schema MUST be denied")
+		}}) {
+			t.Fatalf("unfinalized staging table in non-owned schema MUST be denied for %s despite schema grants", priv)
+		}
 	}
 
 	// Advancing clock past 5s triggers a fresh list call (check OWNER so it bypasses catalog_grants).
@@ -458,6 +509,8 @@ func TestOwnerCacheInvalidationRaceAndSingleflight(t *testing.T) {
 		releaseFist = make(chan struct{})
 		listCalls   atomic.Int32
 		repeatLoop  atomic.Bool
+		endlessPage atomic.Bool
+		pageSeq     atomic.Int32
 	)
 	uc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -468,6 +521,11 @@ func TestOwnerCacheInvalidationRaceAndSingleflight(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == ucPrefix+"/tables":
 			if repeatLoop.Load() {
 				httpapi.JSON(w, 200, map[string]any{"tables": []any{}, "next_page_token": "loop-forever"})
+				return
+			}
+			if endlessPage.Load() {
+				tok := "p-" + strconv.Itoa(int(pageSeq.Add(1)))
+				httpapi.JSON(w, 200, map[string]any{"tables": []any{}, "next_page_token": tok})
 				return
 			}
 			n := listCalls.Add(1)
@@ -493,19 +551,31 @@ func TestOwnerCacheInvalidationRaceAndSingleflight(t *testing.T) {
 
 	client := NewClient(uc.URL, "http://datawell:8080", DefaultAudience, ks, db)
 
-	// 1. Start leader fetch (blocks in UC) AND a coalesced waiter whose context cancels!
-	leaderDone := make(chan struct{})
+	// 1. Start leader fetch (blocks in UC) AND a coalesced waiter that stays waiting,
+	//    PLUS a second waiter whose context cancels immediately.
+	type res struct {
+		owner  string
+		exists bool
+		err    error
+	}
+	leaderRes := make(chan res, 1)
 	go func() {
-		defer close(leaderDone)
-		_, _ = client.tableOwnerByID(t.Context(), "main", "sales", "t1")
+		own, ex, err := client.tableOwnerByID(t.Context(), "main", "sales", "t1")
+		leaderRes <- res{own, ex, err}
 	}()
 	<-firstEnter
+
+	waiterRes := make(chan res, 1)
+	go func() {
+		own, ex, err := client.tableOwnerByID(t.Context(), "main", "sales", "t1")
+		waiterRes <- res{own, ex, err}
+	}()
 
 	// Waiter cancels while leader is in flight -> must return context.Canceled immediately
 	// without failing the leader or blocking until releaseFist.
 	cancelCtx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := client.tableOwnerByID(cancelCtx, "main", "sales", "t1"); !errors.Is(err, context.Canceled) {
+	if _, _, err := client.tableOwnerByID(cancelCtx, "main", "sales", "t1"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled waiter err = %v, want context.Canceled", err)
 	}
 
@@ -515,17 +585,22 @@ func TestOwnerCacheInvalidationRaceAndSingleflight(t *testing.T) {
 	mu.Unlock()
 	client.InvalidateOwners()
 
-	// Release the stale in-flight fetch and wait for it to finish.
+	// Release the stale in-flight fetch; BOTH leader and waiting goroutine MUST re-read
+	// and observe "new@example.com" instead of stale "old@example.com"!
 	close(releaseFist)
-	<-leaderDone
-
-	// 3. The next lookup MUST NOT see stale "old@example.com"; it must see "new@example.com" immediately!
-	got, err := client.tableOwnerByID(t.Context(), "main", "sales", "t1")
-	if err != nil {
-		t.Fatalf("post-invalidation lookup failed: %v", err)
+	lr := <-leaderRes
+	wr := <-waiterRes
+	if lr.err != nil || !lr.exists || lr.owner != "new@example.com" {
+		t.Fatalf("leader got (%q, %v, %v), want (\"new@example.com\", true, nil)", lr.owner, lr.exists, lr.err)
 	}
-	if got != "new@example.com" {
-		t.Fatalf("post-invalidation owner = %q, want %q (stale fetch overwrote cache!)", got, "new@example.com")
+	if wr.err != nil || !wr.exists || wr.owner != "new@example.com" {
+		t.Fatalf("coalesced waiter got (%q, %v, %v), want (\"new@example.com\", true, nil)", wr.owner, wr.exists, wr.err)
+	}
+
+	// 3. The next lookup MUST also see "new@example.com" from cache!
+	got, exists, err := client.tableOwnerByID(t.Context(), "main", "sales", "t1")
+	if err != nil || !exists || got != "new@example.com" {
+		t.Fatalf("post-invalidation lookup = (%q, %v, %v), want (\"new@example.com\", true, nil)", got, exists, err)
 	}
 
 	// 4. Repeated next_page_token fails cleanly instead of looping infinitely.
@@ -533,6 +608,16 @@ func TestOwnerCacheInvalidationRaceAndSingleflight(t *testing.T) {
 	repeatLoop.Store(true)
 	if _, err := client.listAllTablesAsDataWell(t.Context(), "main", "sales"); err == nil {
 		t.Fatal("repeated next_page_token should return an error")
+	}
+
+	// 5. Exceeding maxPages (1000 distinct tokens) fails cleanly with an error.
+	repeatLoop.Store(false)
+	endlessPage.Store(true)
+	if _, err := client.listAllTablesAsDataWell(t.Context(), "main", "sales"); err == nil {
+		t.Fatal("exceeding maxPages should return an error")
+	}
+	if gotPages := pageSeq.Load(); gotPages != maxPages {
+		t.Fatalf("stopped after %d pages, want %d", gotPages, maxPages)
 	}
 }
 

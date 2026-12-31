@@ -113,10 +113,8 @@ func readCheckedBody[T any](w http.ResponseWriter, r *http.Request, allowed map[
 		return zero, httpapi.Fail(http.StatusBadRequest, "The request body is not valid JSON for this operation.")
 	}
 	var unknown []string
-	for k, v := range fields {
+	for k := range fields {
 		if !allowed[k] {
-			// Ignore explicit JSON null for unsupported optional fields? No: refuse any named unsupported field cleanly.
-			_ = v
 			unknown = append(unknown, k)
 		}
 	}
@@ -156,7 +154,7 @@ func (s *Service) authorizeOwnerChange(ctx context.Context, u auth.User, tok, ki
 		return err
 	}
 	if status == http.StatusForbidden || status == http.StatusNotFound {
-		return &httpapi.Error{Status: http.StatusNotFound, Code: "RESOURCE_DOES_NOT_EXIST", Message: "The " + kind + " was not found."}
+		return errObjectNotFound
 	}
 	if status != http.StatusOK {
 		return s.Client.translateError(kind+".Update", status, raw)
@@ -187,7 +185,7 @@ func (s *Service) authorizeOwnerChange(ctx context.Context, u auth.User, tok, ki
 		return nil
 	}
 	if obj.CatalogName != "" {
-		owner, err := s.Client.catalogOwner(ctx, obj.CatalogName)
+		owner, err := s.Client.catalogOwnerByName(ctx, obj.CatalogName)
 		if err != nil {
 			return err
 		}
@@ -196,7 +194,7 @@ func (s *Service) authorizeOwnerChange(ctx context.Context, u auth.User, tok, ki
 		}
 	}
 	if kind == "table" && obj.CatalogName != "" && obj.SchemaName != "" {
-		owner, err := s.Client.schemaOwner(ctx, obj.CatalogName, obj.SchemaName)
+		owner, err := s.Client.schemaOwnerByName(ctx, obj.CatalogName, obj.SchemaName)
 		if err != nil {
 			return err
 		}
@@ -251,7 +249,7 @@ func (s *Service) canSee(ctx context.Context, tok, path string) (bool, error) {
 	}
 }
 
-func (s *Service) forbiddenOrNotFound(ctx context.Context, tok, visiblePath, kind string) error {
+func (s *Service) forbiddenOrNotFound(ctx context.Context, tok, visiblePath string) error {
 	visible, err := s.canSee(ctx, tok, visiblePath)
 	if err != nil {
 		return err
@@ -259,7 +257,7 @@ func (s *Service) forbiddenOrNotFound(ctx context.Context, tok, visiblePath, kin
 	if visible {
 		return &httpapi.Error{Status: http.StatusForbidden, Code: "PERMISSION_DENIED", Message: "You do not have permission for this operation."}
 	}
-	return &httpapi.Error{Status: http.StatusNotFound, Code: "RESOURCE_DOES_NOT_EXIST", Message: "The " + kind + " was not found."}
+	return errObjectNotFound
 }
 
 // --- Metastores ---
@@ -419,7 +417,7 @@ func (s *Service) getCatalog(w http.ResponseWriter, r *http.Request, u auth.User
 		return err
 	}
 	if status == http.StatusForbidden {
-		return &httpapi.Error{Status: http.StatusNotFound, Code: "RESOURCE_DOES_NOT_EXIST", Message: "The catalog was not found."}
+		return errObjectNotFound
 	}
 	if status != http.StatusOK {
 		return s.Client.translateError("catalogs.Get", status, raw)
@@ -484,7 +482,7 @@ func (s *Service) updateCatalog(w http.ResponseWriter, r *http.Request, u auth.U
 		return err
 	}
 	if status == http.StatusForbidden {
-		return s.forbiddenOrNotFound(r.Context(), tok, path, "catalog")
+		return s.forbiddenOrNotFound(r.Context(), tok, path)
 	}
 	if status != http.StatusOK {
 		return s.Client.translateError("catalogs.Update", status, raw)
@@ -521,7 +519,7 @@ func (s *Service) deleteCatalog(w http.ResponseWriter, r *http.Request, u auth.U
 		return err
 	}
 	if status == http.StatusForbidden {
-		return s.forbiddenOrNotFound(r.Context(), tok, basePath, "catalog")
+		return s.forbiddenOrNotFound(r.Context(), tok, basePath)
 	}
 	if status != http.StatusOK && status != http.StatusNoContent {
 		return s.Client.translateError("catalogs.Delete", status, raw)
@@ -553,7 +551,7 @@ func (s *Service) listSchemas(w http.ResponseWriter, r *http.Request, u auth.Use
 		return err
 	}
 	if !visible {
-		return &httpapi.Error{Status: http.StatusNotFound, Code: "RESOURCE_DOES_NOT_EXIST", Message: "The catalog was not found."}
+		return errObjectNotFound
 	}
 	ucq := url.Values{"catalog_name": {catName}}
 	if maxResults > 0 {
@@ -629,7 +627,7 @@ func (s *Service) createSchema(w http.ResponseWriter, r *http.Request, u auth.Us
 		return err
 	}
 	if status == http.StatusForbidden {
-		return s.forbiddenOrNotFound(r.Context(), tok, ucPrefix+"/catalogs/"+url.PathEscape(in.CatalogName), "catalog")
+		return s.forbiddenOrNotFound(r.Context(), tok, ucPrefix+"/catalogs/"+url.PathEscape(in.CatalogName))
 	}
 	if status != http.StatusOK {
 		return s.Client.translateError("schemas.Create", status, raw)
@@ -657,7 +655,7 @@ func (s *Service) getSchema(w http.ResponseWriter, r *http.Request, u auth.User)
 		return err
 	}
 	if status == http.StatusForbidden {
-		return &httpapi.Error{Status: http.StatusNotFound, Code: "RESOURCE_DOES_NOT_EXIST", Message: "The schema was not found."}
+		return errObjectNotFound
 	}
 	if status != http.StatusOK {
 		return s.Client.translateError("schemas.Get", status, raw)
@@ -722,7 +720,7 @@ func (s *Service) updateSchema(w http.ResponseWriter, r *http.Request, u auth.Us
 		return err
 	}
 	if status == http.StatusForbidden {
-		return s.forbiddenOrNotFound(r.Context(), tok, path, "schema")
+		return s.forbiddenOrNotFound(r.Context(), tok, path)
 	}
 	if status != http.StatusOK {
 		return s.Client.translateError("schemas.Update", status, raw)
@@ -759,7 +757,7 @@ func (s *Service) deleteSchema(w http.ResponseWriter, r *http.Request, u auth.Us
 		return err
 	}
 	if status == http.StatusForbidden {
-		return s.forbiddenOrNotFound(r.Context(), tok, basePath, "schema")
+		return s.forbiddenOrNotFound(r.Context(), tok, basePath)
 	}
 	if status != http.StatusOK && status != http.StatusNoContent {
 		return s.Client.translateError("schemas.Delete", status, raw)
@@ -807,7 +805,7 @@ func (s *Service) listTables(w http.ResponseWriter, r *http.Request, u auth.User
 		return err
 	}
 	if !visible {
-		return &httpapi.Error{Status: http.StatusNotFound, Code: "RESOURCE_DOES_NOT_EXIST", Message: "The schema was not found."}
+		return errObjectNotFound
 	}
 	ucq := url.Values{"catalog_name": {catName}, "schema_name": {schName}}
 	if maxResults > 0 {
@@ -919,7 +917,7 @@ func (s *Service) createTable(w http.ResponseWriter, r *http.Request, u auth.Use
 		return err
 	}
 	if status == http.StatusForbidden {
-		return s.forbiddenOrNotFound(r.Context(), tok, ucPrefix+"/schemas/"+url.PathEscape(in.CatalogName+"."+in.SchemaName), "schema")
+		return s.forbiddenOrNotFound(r.Context(), tok, ucPrefix+"/schemas/"+url.PathEscape(in.CatalogName+"."+in.SchemaName))
 	}
 	if status != http.StatusOK {
 		return s.Client.translateError("tables.Create", status, raw)
@@ -947,7 +945,7 @@ func (s *Service) getTable(w http.ResponseWriter, r *http.Request, u auth.User) 
 		return err
 	}
 	if status == http.StatusForbidden {
-		return &httpapi.Error{Status: http.StatusNotFound, Code: "RESOURCE_DOES_NOT_EXIST", Message: "The table was not found."}
+		return errObjectNotFound
 	}
 	if status != http.StatusOK {
 		return s.Client.translateError("tables.Get", status, raw)
@@ -993,7 +991,7 @@ func (s *Service) updateTable(w http.ResponseWriter, r *http.Request, u auth.Use
 		return err
 	}
 	if status == http.StatusForbidden {
-		return s.forbiddenOrNotFound(r.Context(), tok, path, "table")
+		return s.forbiddenOrNotFound(r.Context(), tok, path)
 	}
 	if status != http.StatusOK {
 		return s.Client.translateError("tables.Update", status, raw)
@@ -1019,7 +1017,7 @@ func (s *Service) deleteTable(w http.ResponseWriter, r *http.Request, u auth.Use
 		return err
 	}
 	if status == http.StatusForbidden {
-		return s.forbiddenOrNotFound(r.Context(), tok, path, "table")
+		return s.forbiddenOrNotFound(r.Context(), tok, path)
 	}
 	if status != http.StatusOK && status != http.StatusNoContent {
 		return s.Client.translateError("tables.Delete", status, raw)
@@ -1056,8 +1054,10 @@ func (s *Service) tableExists(w http.ResponseWriter, r *http.Request, u auth.Use
 }
 
 type summaryCursor struct {
-	Schema string `json:"s"`
-	Table  string `json:"t"`
+	Schema    string `json:"s"`
+	PageToken string `json:"p,omitempty"`
+	After     string `json:"a,omitempty"` // last returned table name when split mid-page
+	Done      bool   `json:"d,omitempty"` // true when schema is finished; resume at next schema
 }
 
 func encodeSummaryCursor(c summaryCursor) string {
@@ -1108,14 +1108,17 @@ func (s *Service) listTableSummaries(w http.ResponseWriter, r *http.Request, u a
 		return err
 	}
 	if !visible {
-		return &httpapi.Error{Status: http.StatusNotFound, Code: "RESOURCE_DOES_NOT_EXIST", Message: "The catalog was not found."}
+		return errObjectNotFound
 	}
 
 	// List all visible schemas in catalog_name as the caller.
 	var schemaNames []string
 	schPageToken := ""
 	seenSchTokens := map[string]bool{}
-	for {
+	for pages := 0; ; pages++ {
+		if pages >= maxPages {
+			return &httpapi.Error{Status: http.StatusBadGateway, Code: "INTERNAL_ERROR", Message: "The catalog returned too many pages."}
+		}
 		ucq := url.Values{"catalog_name": {catName}, "max_results": {"100"}}
 		if schPageToken != "" {
 			ucq.Set("page_token", schPageToken)
@@ -1153,23 +1156,39 @@ func (s *Service) listTableSummaries(w http.ResponseWriter, r *http.Request, u a
 	}
 	slices.Sort(schemaNames)
 
-	type item struct {
-		schema  string
-		name    string
-		summary compatible.CatalogTableSummary
-	}
-	var collected []item
-	hasMore := false
+	var summaries []compatible.CatalogTableSummary
+	var nextCursor *summaryCursor
 
-	for _, sch := range schemaNames {
-		if cursor != nil && sch < cursor.Schema {
-			continue
+	for schIdx, sch := range schemaNames {
+		if cursor != nil {
+			if sch < cursor.Schema || (cursor.Done && sch == cursor.Schema) {
+				continue
+			}
 		}
-		var schTables []item
 		tblPageToken := ""
+		afterTable := ""
+		if cursor != nil && sch == cursor.Schema {
+			tblPageToken = cursor.PageToken
+			afterTable = cursor.After
+		}
 		seenTblTokens := map[string]bool{}
-		for {
-			ucq := url.Values{"catalog_name": {catName}, "schema_name": {sch}, "max_results": {"100"}}
+		for pages := 0; ; pages++ {
+			if pages >= maxPages {
+				return &httpapi.Error{Status: http.StatusBadGateway, Code: "INTERNAL_ERROR", Message: "The catalog returned too many pages."}
+			}
+			// Request only what remains when unfiltered and not resuming mid-page,
+			// so the catalog's own page_token advances directly without re-reading.
+			reqLimit := 100
+			if tablePattern == "" && afterTable == "" {
+				if rem := maxResults - len(summaries); rem < reqLimit {
+					reqLimit = rem
+				}
+			}
+			ucq := url.Values{
+				"catalog_name": {catName},
+				"schema_name":  {sch},
+				"max_results":  {strconv.Itoa(reqLimit)},
+			}
 			if tblPageToken != "" {
 				ucq.Set("page_token", tblPageToken)
 			}
@@ -1179,7 +1198,6 @@ func (s *Service) listTableSummaries(w http.ResponseWriter, r *http.Request, u a
 			}
 			if status == http.StatusForbidden || status == http.StatusNotFound {
 				// Schema disappeared or became invisible concurrently; skip it.
-				schTables = nil
 				break
 			}
 			if status != http.StatusOK {
@@ -1189,63 +1207,73 @@ func (s *Service) listTableSummaries(w http.ResponseWriter, r *http.Request, u a
 			if err := json.Unmarshal(raw, &page); err != nil {
 				return err
 			}
+			ucNext := ""
+			if page.NextPageToken != nil {
+				ucNext = *page.NextPageToken
+			}
+			var tables []compatible.CatalogTableInfo
 			if page.Tables != nil {
-				for _, t := range *page.Tables {
-					if t.Name == nil {
-						continue
+				tables = *page.Tables
+			}
+			midPageSplit := false
+			for i, t := range tables {
+				if t.Name == nil {
+					continue
+				}
+				if afterTable != "" && *t.Name <= afterTable {
+					continue
+				}
+				if tablePattern != "" && !MatchLIKE(tablePattern, *t.Name) {
+					continue
+				}
+				fn := catName + "." + sch + "." + *t.Name
+				if t.FullName != nil && *t.FullName != "" {
+					fn = *t.FullName
+				}
+				summaries = append(summaries, compatible.CatalogTableSummary{
+					FullName:  &fn,
+					TableType: t.TableType,
+				})
+				if len(summaries) >= maxResults {
+					// If more items remain on this UC page, resume on this page after *t.Name;
+					// otherwise carry UC's own next_page_token directly!
+					if i+1 < len(tables) {
+						nextCursor = &summaryCursor{Schema: sch, PageToken: tblPageToken, After: *t.Name}
+						midPageSplit = true
+					} else if ucNext != "" {
+						nextCursor = &summaryCursor{Schema: sch, PageToken: ucNext}
+						midPageSplit = true
+					} else if schIdx+1 < len(schemaNames) {
+						nextCursor = &summaryCursor{Schema: sch, Done: true}
+						midPageSplit = true
 					}
-					if tablePattern != "" && !MatchLIKE(tablePattern, *t.Name) {
-						continue
-					}
-					fn := catName + "." + sch + "." + *t.Name
-					if t.FullName != nil && *t.FullName != "" {
-						fn = *t.FullName
-					}
-					schTables = append(schTables, item{
-						schema: sch,
-						name:   *t.Name,
-						summary: compatible.CatalogTableSummary{
-							FullName:  &fn,
-							TableType: t.TableType,
-						},
-					})
+					break
 				}
 			}
-			if page.NextPageToken == nil || *page.NextPageToken == "" {
+			afterTable = ""
+			if midPageSplit || len(summaries) >= maxResults {
 				break
 			}
-			if seenTblTokens[*page.NextPageToken] {
+			if ucNext == "" {
+				break
+			}
+			if seenTblTokens[ucNext] {
 				return &httpapi.Error{Status: http.StatusBadGateway, Code: "INTERNAL_ERROR", Message: "The catalog returned a repeated page token."}
 			}
-			seenTblTokens[*page.NextPageToken] = true
-			tblPageToken = *page.NextPageToken
+			seenTblTokens[ucNext] = true
+			tblPageToken = ucNext
 		}
-		slices.SortFunc(schTables, func(a, b item) int {
-			return strings.Compare(a.name, b.name)
-		})
-		for _, it := range schTables {
-			if cursor != nil && it.schema == cursor.Schema && it.name <= cursor.Table {
-				continue
-			}
-			if len(collected) >= maxResults {
-				hasMore = true
-				break
-			}
-			collected = append(collected, it)
-		}
-		if hasMore {
+		if len(summaries) >= maxResults {
 			break
 		}
 	}
 
-	summaries := make([]compatible.CatalogTableSummary, len(collected))
-	for i, it := range collected {
-		summaries[i] = it.summary
+	if summaries == nil {
+		summaries = []compatible.CatalogTableSummary{}
 	}
 	out := compatible.CatalogListTableSummariesResponse{Tables: &summaries}
-	if hasMore && len(collected) > 0 {
-		last := collected[len(collected)-1]
-		next := encodeSummaryCursor(summaryCursor{Schema: last.schema, Table: last.name})
+	if nextCursor != nil {
+		next := encodeSummaryCursor(*nextCursor)
 		out.NextPageToken = &next
 	}
 	httpapi.JSON(w, http.StatusOK, out)
@@ -1291,7 +1319,7 @@ func (s *Service) temporaryTableCredentials(w http.ResponseWriter, r *http.Reque
 		if visible {
 			return &httpapi.Error{Status: http.StatusForbidden, Code: "PERMISSION_DENIED", Message: "You do not have permission for this operation."}
 		}
-		return &httpapi.Error{Status: http.StatusNotFound, Code: "RESOURCE_DOES_NOT_EXIST", Message: "The table was not found."}
+		return errObjectNotFound
 	}
 	if status != http.StatusOK {
 		return s.Client.translateError("temporaryTableCredentials.GenerateTemporaryTableCredentials", status, raw)

@@ -116,13 +116,20 @@ func (c *Client) Allow(ctx context.Context, in opaInput) (bool, error) {
 		return false, nil
 	}
 
-	// 5. Everyone may use the default catalog "main" (but sees nothing inside
-	// unless shared or owned).
-	if resType == "catalog" && strings.EqualFold(in.Resource.Name, "main") && priv == "USE_CATALOG" {
+	// 5. Everyone may use the default catalog "main" (case-sensitive; sees
+	// nothing inside unless shared or owned).
+	if resType == "catalog" && in.Resource.Name == "main" && priv == "USE_CATALOG" {
 		return true, nil
 	}
 
-	// 6. Grants in catalog_grants on this object or any ancestor (for user or group).
+	// 6. Tables have a special rule for unfinalized staging tables: only an
+	// owner of the catalog or schema above may touch an unfinished table. If
+	// the table is not present in the schema's list, skip catalog_grants too.
+	if resType == "table" {
+		return c.allowTable(ctx, acct.ID, expectedEmail, in.Resource, priv)
+	}
+
+	// 7. Grants in catalog_grants on this object or any ancestor (for user or group).
 	// OWNER is never granted via catalog_grants (only ownership determines OWNER).
 	if priv != "OWNER" {
 		granted, err := c.hasGrant(ctx, acct.ID, in.Resource, priv)
@@ -134,7 +141,7 @@ func (c *Client) Allow(ctx context.Context, in opaInput) (bool, error) {
 		}
 	}
 
-	// 7. Owner rule: the owner of a thing may do everything with it and what is inside.
+	// 8. Owner rule: the owner of a thing may do everything with it and what is inside.
 	return c.isOwnerOfOrAbove(ctx, expectedEmail, in.Resource)
 }
 
@@ -187,29 +194,27 @@ func (c *Client) hasGrant(ctx context.Context, userID int64, res opaResource, pr
 	return granted, err
 }
 
-func (c *Client) isOwnerOfOrAbove(ctx context.Context, personEmail string, res opaResource) (bool, error) {
-	resType := strings.ToLower(strings.TrimSpace(res.Type))
-	var catalogName, schemaName string
+func resourceLineage(res opaResource) (catalogID, catalogName, schemaID, schemaName string) {
 	for _, p := range res.Parents {
 		switch strings.ToLower(strings.TrimSpace(p.Type)) {
 		case "catalog":
-			catalogName = p.Name
+			catalogID, catalogName = p.ID, p.Name
 		case "schema":
-			schemaName = p.Name
+			schemaID, schemaName = p.ID, p.Name
 		}
 	}
-	switch resType {
+	switch strings.ToLower(strings.TrimSpace(res.Type)) {
 	case "catalog":
-		catalogName = res.Name
+		catalogID, catalogName = res.ID, res.Name
 	case "schema":
-		schemaName = res.Name
+		schemaID, schemaName = res.ID, res.Name
 	}
+	return catalogID, catalogName, schemaID, schemaName
+}
 
-	// Check ancestor ownership top-down first (catalog, then schema). For an
-	// unfinished staging table in a schema the caller owns, this allows access
-	// immediately without any table lookup.
-	if catalogName != "" {
-		owner, err := c.catalogOwner(ctx, catalogName)
+func (c *Client) ownsCatalogOrSchema(ctx context.Context, personEmail, catalogID, catalogName, schemaID string) (bool, error) {
+	if catalogID != "" {
+		owner, err := c.catalogOwnerByID(ctx, catalogID)
 		if err != nil {
 			return false, err
 		}
@@ -217,33 +222,59 @@ func (c *Client) isOwnerOfOrAbove(ctx context.Context, personEmail string, res o
 			return true, nil
 		}
 	}
-	if catalogName != "" && schemaName != "" {
-		owner, err := c.schemaOwner(ctx, catalogName, schemaName)
+	if catalogName != "" && schemaID != "" {
+		owner, err := c.schemaOwnerByID(ctx, catalogName, schemaID)
 		if err != nil {
 			return false, err
 		}
 		if owner != "" && strings.EqualFold(owner, personEmail) {
 			return true, nil
 		}
+	}
+	return false, nil
+}
+
+func (c *Client) allowTable(ctx context.Context, userID int64, personEmail string, res opaResource, priv string) (bool, error) {
+	catalogID, catalogName, schemaID, schemaName := resourceLineage(res)
+	// Ancestor owner (catalog or schema) may do everything, including unfinished
+	// staging tables, without listing tables.
+	ownsAncestor, err := c.ownsCatalogOrSchema(ctx, personEmail, catalogID, catalogName, schemaID)
+	if err != nil || ownsAncestor {
+		return ownsAncestor, err
+	}
+	if catalogName == "" || schemaName == "" || res.ID == "" {
+		return false, nil
+	}
+	// Check whether the table is finalized in the schema's list. If it is not
+	// listed (unfinished staging table), refuse without consulting grants.
+	owner, exists, err := c.tableOwnerByID(ctx, catalogName, schemaName, res.ID)
+	if err != nil || !exists {
+		return false, err
+	}
+	if owner != "" && strings.EqualFold(owner, personEmail) {
+		return true, nil
+	}
+	if priv == "OWNER" {
+		return false, nil
+	}
+	return c.hasGrant(ctx, userID, res, priv)
+}
+
+func (c *Client) isOwnerOfOrAbove(ctx context.Context, personEmail string, res opaResource) (bool, error) {
+	resType := strings.ToLower(strings.TrimSpace(res.Type))
+	catalogID, catalogName, schemaID, _ := resourceLineage(res)
+
+	ownsAncestor, err := c.ownsCatalogOrSchema(ctx, personEmail, catalogID, catalogName, schemaID)
+	if err != nil || ownsAncestor {
+		return ownsAncestor, err
 	}
 
 	switch resType {
-	case "table":
-		if catalogName == "" || schemaName == "" || res.ID == "" {
-			return false, nil
-		}
-		// One schema-wide list cached for 5 seconds. Unfinalized staging tables
-		// are not in the tables list and return "" -> false.
-		owner, err := c.tableOwnerByID(ctx, catalogName, schemaName, res.ID)
-		if err != nil {
-			return false, err
-		}
-		return owner != "" && strings.EqualFold(owner, personEmail), nil
 	case "external_location":
-		if res.Name == "" {
+		if res.ID == "" {
 			return false, nil
 		}
-		owner, err := c.externalLocationOwner(ctx, res.Name)
+		owner, err := c.externalLocationOwnerByID(ctx, res.ID)
 		if err != nil {
 			return false, err
 		}

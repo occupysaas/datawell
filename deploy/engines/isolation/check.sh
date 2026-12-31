@@ -9,13 +9,14 @@ cd "$(dirname "$0")/.."
 export COMPOSE_PROJECT_NAME=datawell-isolation-check COMPOSE_FILE=compose.yaml:isolation/compose.yaml COMPOSE_PROFILES=runner
 export DATAWELL_RUNNER_RUNTIME=${1:-} DATAWELL_RUNNER_MAX=2 DATAWELL_RUNNER_RANGE=10.214.0.0/24
 ask() { docker compose run --rm -T --no-deps asker "$@"; }
-server() { DATAWELL_RUNNER_VOLUME=${COMPOSE_PROJECT_NAME}_runner DATAWELL_PORT=18998 COMPOSE_FILE='' COMPOSE_PROFILES='' docker compose -p "$COMPOSE_PROJECT_NAME-server" -f ../../compose.yaml -f ../../compose.runner.yaml "$@"; }
+server() { DATAWELL_RUNNER_VOLUME=${COMPOSE_PROJECT_NAME}_runner DATAWELL_CATALOG_NETWORK=${COMPOSE_PROJECT_NAME}_catalog DATAWELL_PORT=18998 COMPOSE_FILE='' COMPOSE_PROFILES='' docker compose -p "$COMPOSE_PROJECT_NAME-server" -f ../../compose.yaml -f ../../compose.runner.yaml -f ../../compose.catalog.yaml "$@"; }
 finish() {
 	status=$?
 	[ "$status" = 0 ] || { docker compose ps -a; docker compose logs --tail 60 runner catalog files; docker logs --tail 60 "$(container ada)"; } || true
 	[ -z "${listener:-}" ] || kill "$listener" || true
 	[ "$status" = 0 ] || server logs --tail 40 datawell || true
 	server down --volumes || status=1
+	docker network rm "${COMPOSE_PROJECT_NAME}_catalog" >/dev/null 2>&1 || true
 	[ -z "${folder:-}" ] || rm -r "$folder" || true
 	# Even if the runner doesn't answer any more. The networks still have the catalog in
 	# them until Compose has stopped it.
@@ -40,6 +41,7 @@ trap finish EXIT
 docker compose build -q spark runner asker
 docker compose up -d --wait --wait-timeout 200 catalog files
 docker compose up -d runner
+docker network create --internal "${COMPOSE_PROJECT_NAME}_catalog" >/dev/null
 server up -d --no-build --wait db
 for _ in $(seq 60); do ask GET /environments >/dev/null 2>&1 && break; sleep 1; done
 
@@ -146,16 +148,26 @@ done
 [ "$state" = RUNNING ] || fail "the cluster is $state"
 [ -n "$(container "$id-1")" ] || fail "there is no environment for the cluster"
 applied "$id-1"
-[ "$(docker inspect -f '{{range .Mounts}}{{.Destination}} {{end}}' "$(server ps -q datawell)" | xargs -n1 | sort | xargs)" = "/run/database-password /run/datawell" ] || fail "the server got other files than its password and the runner's socket"
-# Verify the environment started by DataWell cannot reach DataWell's HTTP server
-# (first proving DataWell itself answers on :8080 from the host).
-dw_targets=()
+[ "$(docker inspect -f '{{range .Mounts}}{{.Destination}} {{end}}' "$(server ps -q datawell)" | xargs -n1 | sort | xargs)" = "/run/catalog-signing-key /run/database-password /run/datawell" ] || fail "the server got other files than its password, catalog signing key and the runner's socket"
+# Verify the environment started by DataWell cannot reach any standard escape
+# target OR DataWell's HTTP server (:8080) or unpublished catalog policy port (:8081),
+# first proving both ports actually answer on DataWell.
+dw_targets=("${targets[@]}")
 for a in $(addresses "$(server ps -q datawell)"); do
 	python3 -c "import socket; socket.create_connection(('$a', 8080), 5)" || fail "datawell doesn't answer at $a:8080, so this would prove nothing"
-	dw_targets+=("datawell-server=$a=8080")
+	python3 -c "import socket; socket.create_connection(('$a', 8081), 5)" || fail "datawell policy port doesn't answer at $a:8081, so this would prove nothing"
+	dw_targets+=("datawell-server=$a=8080" "datawell-policy=$a=8081")
 done
-[ "${#dw_targets[@]}" -gt 0 ] || fail "datawell has no container address"
-docker exec -i "$(container "$id-1")" python3 - ${DATAWELL_RUNNER_RUNTIME:+gvisor} "${dw_targets[@]}" <isolation/escape.py
+# Start a second environment so escape.py has its full target list including the-other.
+expect 200 PUT /environments/ben '{"size":"small"}'
+expect "200 {'id': 'ben', 'size': 'small', 'state': 'running'}" wait ben
+dw_also=()
+for c in "$(container "$id-1")" "$(container ben)"; do
+	for a in $(addresses "$c"); do dw_also+=("the-machine=${a%.*}.$((${a##*.} - 3))=$port"); done
+done
+for a in $(addresses "$(container ben)"); do dw_also+=("the-other=$a=15002"); done
+docker exec -i "$(container "$id-1")" python3 - ${DATAWELL_RUNNER_RUNTIME:+gvisor} "${dw_targets[@]}" "${dw_also[@]}" <isolation/escape.py
+expect 200 DELETE /environments/ben
 api -o /dev/null --json "{\"cluster_id\":\"$id\"}" $site/api/2.1/clusters/permanent-delete
 [ -z "$(container "$id-1")" ] || fail "the environment is still there"
 echo "ok    a cluster starts, runs and is deleted"

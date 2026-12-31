@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -291,6 +293,52 @@ func (p *pretendUC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.mu.Unlock()
 		httpapi.JSON(w, 201, map[string]any{"id": nu.ID, "userName": nu.Email, "externalId": nu.ExternalID, "active": true})
 
+	case strings.HasPrefix(r.URL.Path, scim+"/") && r.Method == http.MethodPut:
+		if !p.askOPA(u, "OWNER", ms) {
+			ucErr(w, 403, "PERMISSION_DENIED", "Access denied.")
+			return
+		}
+		id, _ := url.PathUnescape(strings.TrimPrefix(r.URL.Path, scim+"/"))
+		var in struct {
+			ID          string `json:"id"`
+			DisplayName string `json:"displayName"`
+			ExternalID  string `json:"externalId"`
+			Active      *bool  `json:"active"`
+			Emails      []struct {
+				Value string `json:"value"`
+			} `json:"emails"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		if in.ID != id {
+			ucErr(w, 409, "ALREADY_EXISTS", "User id mismatch")
+			return
+		}
+		p.mu.Lock()
+		var target *ucUser
+		for _, usr := range p.users {
+			if usr.ID == id {
+				target = usr
+				break
+			}
+		}
+		if target == nil {
+			p.mu.Unlock()
+			ucErr(w, 404, "NOT_FOUND", "not found")
+			return
+		}
+		if in.DisplayName != "" {
+			target.DisplayName = in.DisplayName
+		}
+		if in.ExternalID != "" {
+			target.ExternalID = in.ExternalID
+		}
+		if in.Active != nil {
+			target.Active = *in.Active
+		}
+		resp := map[string]any{"id": target.ID, "userName": target.Email, "displayName": target.DisplayName, "externalId": target.ExternalID, "active": target.Active}
+		p.mu.Unlock()
+		httpapi.JSON(w, 200, resp)
+
 	case r.URL.Path == uc+"/metastore_summary" && r.Method == http.MethodGet:
 		httpapi.JSON(w, 200, map[string]any{"metastore_id": p.metastoreID})
 
@@ -417,7 +465,8 @@ func (p *pretendUC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			ucErr(w, 404, "CATALOG_NOT_FOUND", "not found")
 			return
 		}
-		slices.SortFunc(schs, func(a, b *ucSch) int { return strings.Compare(a.Name, b.Name) })
+		// Return schemas in reverse order so tests verify DataWell's own schema sorting.
+		slices.SortFunc(schs, func(a, b *ucSch) int { return strings.Compare(b.Name, a.Name) })
 		out := []map[string]any{}
 		for _, s := range schs {
 			if p.canReadSchema(u, c, s) {
@@ -545,13 +594,33 @@ func (p *pretendUC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		slices.SortFunc(tbls, func(a, b *ucTbl) int { return strings.Compare(a.Name, b.Name) })
-		out := []map[string]any{}
+		visible := []map[string]any{}
 		for _, t := range tbls {
 			if p.canReadTable(u, c, s, t) {
-				out = append(out, p.tblJSON(t))
+				visible = append(visible, p.tblJSON(t))
 			}
 		}
-		httpapi.JSON(w, 200, map[string]any{"tables": out})
+		start := 0
+		if pt := r.URL.Query().Get("page_token"); pt != "" {
+			if idx, err := strconv.Atoi(pt); err == nil && idx >= 0 && idx <= len(visible) {
+				start = idx
+			}
+		}
+		limit := len(visible)
+		if mr := r.URL.Query().Get("max_results"); mr != "" {
+			if n, err := strconv.Atoi(mr); err == nil && n > 0 && n < limit {
+				limit = n
+			}
+		}
+		end := start + limit
+		if end > len(visible) {
+			end = len(visible)
+		}
+		resp := map[string]any{"tables": visible[start:end]}
+		if end < len(visible) {
+			resp["next_page_token"] = strconv.Itoa(end)
+		}
+		httpapi.JSON(w, 200, resp)
 
 	case r.URL.Path == uc+"/tables" && r.Method == http.MethodPost:
 		var in struct {
@@ -1175,6 +1244,97 @@ func TestCatalogSecurityRegressions(t *testing.T) {
 	}
 	uc.mu.Unlock()
 	mei.want(503, "POST", "/api/2.0/unity-catalog/temporary-table-credentials", fmt.Sprintf(`{"table_id":%q,"operation":"READ_WRITE"}`, ordersID))
+	uc.mu.Lock()
+	uc.override = nil
+	uc.mu.Unlock()
+
+	// Point #3: Hidden and missing objects MUST return identical 404 JSON bodies
+	// across catalogs, schemas, tables, and temporary table credentials!
+	same404 := func(what string, hidden, missing reply) {
+		t.Helper()
+		if !reflect.DeepEqual(hidden.body, missing.body) {
+			t.Errorf("%s: hidden 404 = %v, missing 404 = %v (must be identical!)", what, hidden.body, missing.body)
+		}
+	}
+	ada.want(200, "POST", ucAPI+"/schemas", `{"catalog_name":"main","name":"secret"}`)
+	secretTbl := ada.want(200, "POST", ucAPI+"/tables", `{"catalog_name":"main","schema_name":"secret","name":"payroll","table_type":"EXTERNAL","data_source_format":"DELTA","storage_location":"s3://datawell/ext/payroll"}`)
+	secretTblID := secretTbl.at("table_id").(string)
+	// Catalog hidden vs missing
+	same404("GET catalog", mei.want(404, "GET", ucAPI+"/catalogs/finance", ""), mei.want(404, "GET", ucAPI+"/catalogs/no_such_cat", ""))
+	same404("PATCH catalog", mei.want(404, "PATCH", ucAPI+"/catalogs/finance", `{"comment":"x"}`), mei.want(404, "PATCH", ucAPI+"/catalogs/no_such_cat", `{"comment":"x"}`))
+	same404("DELETE catalog", mei.want(404, "DELETE", ucAPI+"/catalogs/finance", ""), mei.want(404, "DELETE", ucAPI+"/catalogs/no_such_cat", ""))
+	same404("listSchemas", mei.want(404, "GET", ucAPI+"/schemas?catalog_name=finance", ""), mei.want(404, "GET", ucAPI+"/schemas?catalog_name=no_such_cat", ""))
+	// Schema hidden vs missing
+	same404("GET schema", mei.want(404, "GET", ucAPI+"/schemas/main.secret", ""), mei.want(404, "GET", ucAPI+"/schemas/main.no_such_sch", ""))
+	same404("PATCH schema", mei.want(404, "PATCH", ucAPI+"/schemas/main.secret", `{"comment":"x"}`), mei.want(404, "PATCH", ucAPI+"/schemas/main.no_such_sch", `{"comment":"x"}`))
+	same404("DELETE schema", mei.want(404, "DELETE", ucAPI+"/schemas/main.secret", ""), mei.want(404, "DELETE", ucAPI+"/schemas/main.no_such_sch", ""))
+	same404("listTables", mei.want(404, "GET", ucAPI+"/tables?catalog_name=main&schema_name=secret", ""), mei.want(404, "GET", ucAPI+"/tables?catalog_name=main&schema_name=no_such_sch", ""))
+	// Table hidden vs missing
+	same404("GET table", mei.want(404, "GET", ucAPI+"/tables/main.secret.payroll", ""), mei.want(404, "GET", ucAPI+"/tables/main.secret.no_such_tbl", ""))
+	same404("PATCH table", mei.want(404, "PATCH", ucAPI+"/tables/main.secret.payroll", `{"owner":"mei@example.com"}`), mei.want(404, "PATCH", ucAPI+"/tables/main.secret.no_such_tbl", `{"owner":"mei@example.com"}`))
+	same404("DELETE table", mei.want(404, "DELETE", ucAPI+"/tables/main.secret.payroll", ""), mei.want(404, "DELETE", ucAPI+"/tables/main.secret.no_such_tbl", ""))
+	// Temporary table credentials hidden vs missing
+	same404("temp creds",
+		mei.want(404, "POST", "/api/2.0/unity-catalog/temporary-table-credentials", fmt.Sprintf(`{"table_id":%q,"operation":"READ"}`, secretTblID)),
+		mei.want(404, "POST", "/api/2.0/unity-catalog/temporary-table-credentials", `{"table_id":"no-such-table-id","operation":"READ"}`),
+	)
+
+	// Point #5: Deactivated UC SCIM user is reactivated via PUT scim2/Users/{id} with matching id in body!
+	reactID := s.addUser("react@example.com", "React User", false)
+	reactClient := s.signIn("react@example.com")
+	uc.mu.Lock()
+	uc.users["react@example.com"] = &ucUser{
+		ID: "u-react", Email: "react@example.com", DisplayName: "React User",
+		ExternalID: reactID, Active: false,
+	}
+	uc.mu.Unlock()
+	reactClient.want(200, "GET", ucAPI+"/catalogs", "")
+	uc.mu.Lock()
+	reactActive := uc.users["react@example.com"].Active
+	uc.mu.Unlock()
+	if !reactActive {
+		t.Fatal("deactivated UC SCIM user was not reactivated")
+	}
+
+	// Point #1 (case sensitivity end-to-end): Mei owns main.Secret (capital S) ONLY,
+	// so Mei must NOT see Ada's table in main.secret (lowercase s)!
+	ada.want(200, "POST", ucAPI+"/schemas", `{"catalog_name":"main","name":"Secret"}`)
+	ada.want(200, "PATCH", ucAPI+"/schemas/main.Secret", `{"owner":"mei@example.com"}`)
+	mei.want(200, "GET", ucAPI+"/schemas/main.Secret", "")
+	mei.want(404, "GET", ucAPI+"/tables/main.secret.payroll", "")
+
+	// Smaller #2: table-summaries carries UC's own page_token without re-reading page 1 of a schema!
+	ada.want(200, "POST", ucAPI+"/schemas", `{"catalog_name":"main","name":"paged"}`)
+	for i := range 5 {
+		ada.want(200, "POST", ucAPI+"/tables", fmt.Sprintf(
+			`{"catalog_name":"main","schema_name":"paged","name":"t%d","table_type":"EXTERNAL","data_source_format":"DELTA","storage_location":"s3://datawell/ext/paged_t%d"}`, i, i))
+	}
+	var seenPageTokens []string
+	uc.mu.Lock()
+	uc.override = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodGet && r.URL.Path == ucAPI+"/tables" && r.URL.Query().Get("schema_name") == "paged" {
+			seenPageTokens = append(seenPageTokens, r.URL.Query().Get("page_token"))
+		}
+		return false
+	}
+	uc.mu.Unlock()
+	pg1 := ada.want(200, "GET", ucAPI+"/table-summaries?catalog_name=main&schema_name_pattern=paged&max_results=2", "")
+	if pg1.texts(pg1.at("tables"), "full_name") != "main.paged.t0, main.paged.t1" {
+		t.Fatalf("paged page 1 = %v", pg1.body)
+	}
+	pt1, _ := pg1.at("next_page_token").(string)
+	pg2 := ada.want(200, "GET", ucAPI+"/table-summaries?catalog_name=main&schema_name_pattern=paged&max_results=2&page_token="+url.QueryEscape(pt1), "")
+	if pg2.texts(pg2.at("tables"), "full_name") != "main.paged.t2, main.paged.t3" {
+		t.Fatalf("paged page 2 = %v", pg2.body)
+	}
+	pt2, _ := pg2.at("next_page_token").(string)
+	pg3 := ada.want(200, "GET", ucAPI+"/table-summaries?catalog_name=main&schema_name_pattern=paged&max_results=2&page_token="+url.QueryEscape(pt2), "")
+	if pg3.texts(pg3.at("tables"), "full_name") != "main.paged.t4" || pg3.at("next_page_token") != nil {
+		t.Fatalf("paged page 3 = %v", pg3.body)
+	}
+	if !reflect.DeepEqual(seenPageTokens, []string{"", "2", "4"}) {
+		t.Fatalf("UC page_tokens sent = %v, want [\"\" \"2\" \"4\"] (re-read earlier page!)", seenPageTokens)
+	}
 	uc.mu.Lock()
 	uc.override = nil
 	uc.mu.Unlock()

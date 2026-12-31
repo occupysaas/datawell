@@ -38,7 +38,14 @@ const (
 
 	ownerCacheTTL = 5 * time.Second
 	maxUCBody     = 8 << 20
+	maxPages      = 1000
 )
+
+var errObjectNotFound = &httpapi.Error{
+	Status:  http.StatusNotFound,
+	Code:    "RESOURCE_DOES_NOT_EXIST",
+	Message: "The requested catalog object was not found.",
+}
 
 // Client talks to Unity Catalog on behalf of DataWell's users and answers its
 // permission questions.
@@ -68,20 +75,26 @@ type cachedToken struct {
 	expiresAt   time.Time
 }
 
+type ownerMaps struct {
+	byID   map[string]string // exact resource ID -> lower(owner)
+	byName map[string]string // exact case-sensitive name -> lower(owner)
+}
+
 type ownerCacheEntry struct {
-	owners    map[string]string // lower(name) -> lower(owner)
+	data      ownerMaps
 	expiresAt time.Time
 }
 
 type tableOwnerEntry struct {
-	byID      map[string]string // lower(table_id) -> lower(owner)
+	byID      map[string]string // exact table_id -> lower(owner)
 	expiresAt time.Time
 }
 
 type inflightCall struct {
-	done   chan struct{}
-	owners map[string]string
-	err    error
+	done chan struct{}
+	gen  uint64
+	data ownerMaps
+	err  error
 }
 
 // NewClient creates a catalog Client with a non-redirecting HTTP client.
@@ -381,6 +394,7 @@ func (c *Client) verifyAndReactivateSCIMUser(ctx context.Context, dwTok string, 
 			displayName = email
 		}
 		body := map[string]any{
+			"id":          found.ID,
 			"displayName": displayName,
 			"externalId":  wantExt,
 			"active":      true,
@@ -480,7 +494,7 @@ func (c *Client) translateError(op string, status int, raw []byte) error {
 	case status == http.StatusForbidden || parsed.ErrorCode == "PERMISSION_DENIED":
 		return &httpapi.Error{Status: http.StatusForbidden, Code: "PERMISSION_DENIED", Message: "You do not have permission for this operation."}
 	case status == http.StatusNotFound || strings.HasSuffix(parsed.ErrorCode, "_NOT_FOUND") || parsed.ErrorCode == "NOT_FOUND":
-		return &httpapi.Error{Status: http.StatusNotFound, Code: "RESOURCE_DOES_NOT_EXIST", Message: "The requested catalog object was not found."}
+		return errObjectNotFound
 	case status == http.StatusConflict || strings.HasSuffix(parsed.ErrorCode, "_ALREADY_EXISTS") || parsed.ErrorCode == "ALREADY_EXISTS":
 		return &httpapi.Error{Status: http.StatusConflict, Code: "RESOURCE_ALREADY_EXISTS", Message: "An object with that name already exists."}
 	case status == http.StatusServiceUnavailable || parsed.ErrorCode == "UNAVAILABLE":
@@ -535,7 +549,7 @@ func (c *Client) listExternalLocationsAsDataWell(ctx context.Context) ([]ucExter
 	var all []ucExternalLocation
 	pageToken := ""
 	seen := map[string]bool{}
-	for {
+	for pages := 0; pages < maxPages; pages++ {
 		q := url.Values{"max_results": {"100"}}
 		if pageToken != "" {
 			q.Set("page_token", pageToken)
@@ -556,7 +570,7 @@ func (c *Client) listExternalLocationsAsDataWell(ctx context.Context) ([]ucExter
 		}
 		all = append(all, page.Locations...)
 		if page.NextPageToken == "" {
-			break
+			return all, nil
 		}
 		if seen[page.NextPageToken] {
 			return nil, &httpapi.Error{Status: http.StatusBadGateway, Code: "INTERNAL_ERROR", Message: "The catalog returned a repeated page token."}
@@ -564,7 +578,7 @@ func (c *Client) listExternalLocationsAsDataWell(ctx context.Context) ([]ucExter
 		seen[page.NextPageToken] = true
 		pageToken = page.NextPageToken
 	}
-	return all, nil
+	return nil, &httpapi.Error{Status: http.StatusBadGateway, Code: "INTERNAL_ERROR", Message: "The catalog returned too many pages."}
 }
 
 func (c *Client) listAllCatalogsAsDataWell(ctx context.Context) ([]ucCatalogSummary, error) {
@@ -575,7 +589,7 @@ func (c *Client) listAllCatalogsAsDataWell(ctx context.Context) ([]ucCatalogSumm
 	var all []ucCatalogSummary
 	pageToken := ""
 	seen := map[string]bool{}
-	for {
+	for pages := 0; pages < maxPages; pages++ {
 		q := url.Values{"max_results": {"100"}}
 		if pageToken != "" {
 			q.Set("page_token", pageToken)
@@ -596,7 +610,7 @@ func (c *Client) listAllCatalogsAsDataWell(ctx context.Context) ([]ucCatalogSumm
 		}
 		all = append(all, page.Catalogs...)
 		if page.NextPageToken == "" {
-			break
+			return all, nil
 		}
 		if seen[page.NextPageToken] {
 			return nil, &httpapi.Error{Status: http.StatusBadGateway, Code: "INTERNAL_ERROR", Message: "The catalog returned a repeated page token."}
@@ -604,7 +618,7 @@ func (c *Client) listAllCatalogsAsDataWell(ctx context.Context) ([]ucCatalogSumm
 		seen[page.NextPageToken] = true
 		pageToken = page.NextPageToken
 	}
-	return all, nil
+	return nil, &httpapi.Error{Status: http.StatusBadGateway, Code: "INTERNAL_ERROR", Message: "The catalog returned too many pages."}
 }
 
 func (c *Client) listAllSchemasAsDataWell(ctx context.Context, catalogName string) ([]ucSchemaSummary, error) {
@@ -615,7 +629,7 @@ func (c *Client) listAllSchemasAsDataWell(ctx context.Context, catalogName strin
 	var all []ucSchemaSummary
 	pageToken := ""
 	seen := map[string]bool{}
-	for {
+	for pages := 0; pages < maxPages; pages++ {
 		q := url.Values{"catalog_name": {catalogName}, "max_results": {"100"}}
 		if pageToken != "" {
 			q.Set("page_token", pageToken)
@@ -639,7 +653,7 @@ func (c *Client) listAllSchemasAsDataWell(ctx context.Context, catalogName strin
 		}
 		all = append(all, page.Schemas...)
 		if page.NextPageToken == "" {
-			break
+			return all, nil
 		}
 		if seen[page.NextPageToken] {
 			return nil, &httpapi.Error{Status: http.StatusBadGateway, Code: "INTERNAL_ERROR", Message: "The catalog returned a repeated page token."}
@@ -647,7 +661,7 @@ func (c *Client) listAllSchemasAsDataWell(ctx context.Context, catalogName strin
 		seen[page.NextPageToken] = true
 		pageToken = page.NextPageToken
 	}
-	return all, nil
+	return nil, &httpapi.Error{Status: http.StatusBadGateway, Code: "INTERNAL_ERROR", Message: "The catalog returned too many pages."}
 }
 
 func (c *Client) listAllTablesAsDataWell(ctx context.Context, catalogName, schemaName string) ([]ucTableSummary, error) {
@@ -658,7 +672,7 @@ func (c *Client) listAllTablesAsDataWell(ctx context.Context, catalogName, schem
 	var all []ucTableSummary
 	pageToken := ""
 	seen := map[string]bool{}
-	for {
+	for pages := 0; pages < maxPages; pages++ {
 		q := url.Values{"catalog_name": {catalogName}, "schema_name": {schemaName}, "max_results": {"100"}}
 		if pageToken != "" {
 			q.Set("page_token", pageToken)
@@ -682,7 +696,7 @@ func (c *Client) listAllTablesAsDataWell(ctx context.Context, catalogName, schem
 		}
 		all = append(all, page.Tables...)
 		if page.NextPageToken == "" {
-			break
+			return all, nil
 		}
 		if seen[page.NextPageToken] {
 			return nil, &httpapi.Error{Status: http.StatusBadGateway, Code: "INTERNAL_ERROR", Message: "The catalog returned a repeated page token."}
@@ -690,192 +704,257 @@ func (c *Client) listAllTablesAsDataWell(ctx context.Context, catalogName, schem
 		seen[page.NextPageToken] = true
 		pageToken = page.NextPageToken
 	}
-	return all, nil
+	return nil, &httpapi.Error{Status: http.StatusBadGateway, Code: "INTERNAL_ERROR", Message: "The catalog returned too many pages."}
 }
 
 // runSingleflight coalesces concurrent cache-fill calls for the same key.
 // Waiters honor ctx.Done(), while the shared fetch runs detached from the
 // leader's cancellation with a 4-second timeout so one canceled request cannot
-// fail other waiters. Stale results from before InvalidateOwners() are never
-// written into the cache.
+// fail other waiters. If InvalidateOwners() runs while a request is waiting,
+// the stale pre-invalidation result is neither cached nor returned; the waiter
+// re-reads fresh ownership immediately.
 func (c *Client) runSingleflight(
 	ctx context.Context,
 	key string,
-	fetch func(context.Context) (map[string]string, error),
-	store func(map[string]string),
-) (map[string]string, error) {
-	c.ownerMu.Lock()
-	if c.inflight == nil {
-		c.inflight = map[string]*inflightCall{}
-	}
-	if existing, ok := c.inflight[key]; ok {
-		c.ownerMu.Unlock()
-		select {
-		case <-existing.done:
-			return existing.owners, existing.err
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	}
-	gen := c.ownerGen
-	call := &inflightCall{done: make(chan struct{})}
-	c.inflight[key] = call
-	c.ownerMu.Unlock()
-
-	go func() {
-		fillCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 4*time.Second)
-		defer cancel()
-		owners, err := fetch(fillCtx)
+	fetch func(context.Context) (ownerMaps, error),
+	store func(ownerMaps),
+) (ownerMaps, error) {
+	for range 3 {
 		c.ownerMu.Lock()
-		if err == nil && c.ownerGen == gen {
-			store(owners)
+		if c.inflight == nil {
+			c.inflight = map[string]*inflightCall{}
 		}
-		call.owners = owners
-		call.err = err
-		close(call.done)
-		if c.inflight[key] == call {
-			delete(c.inflight, key)
-		}
-		c.ownerMu.Unlock()
-	}()
+		gen := c.ownerGen
+		call, joined := c.inflight[key]
+		if !joined {
+			call = &inflightCall{done: make(chan struct{}), gen: gen}
+			c.inflight[key] = call
+			c.ownerMu.Unlock()
 
-	select {
-	case <-call.done:
-		return call.owners, call.err
-	case <-ctx.Done():
-		return nil, ctx.Err()
+			go func() {
+				fillCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 4*time.Second)
+				defer cancel()
+				data, err := fetch(fillCtx)
+				c.ownerMu.Lock()
+				if err == nil && c.ownerGen == gen {
+					store(data)
+				}
+				call.data = data
+				call.err = err
+				close(call.done)
+				if c.inflight[key] == call {
+					delete(c.inflight, key)
+				}
+				c.ownerMu.Unlock()
+			}()
+		} else {
+			c.ownerMu.Unlock()
+		}
+
+		select {
+		case <-call.done:
+			if call.err != nil {
+				return ownerMaps{}, call.err
+			}
+			c.ownerMu.Lock()
+			currentGen := c.ownerGen
+			c.ownerMu.Unlock()
+			if currentGen != call.gen {
+				// Ownership was invalidated while waiting; re-read fresh data.
+				continue
+			}
+			return call.data, nil
+		case <-ctx.Done():
+			return ownerMaps{}, ctx.Err()
+		}
 	}
+	return ownerMaps{}, &httpapi.Error{Status: http.StatusServiceUnavailable, Code: "TEMPORARILY_UNAVAILABLE", Message: "The catalog ownership changed while checking permissions."}
 }
 
-func (c *Client) catalogOwner(ctx context.Context, name string) (string, error) {
+func (c *Client) loadCatalogOwners(ctx context.Context) (ownerMaps, error) {
 	now := c.now()
-	key := strings.ToLower(name)
 	c.ownerMu.Lock()
 	if now.Before(c.catalogOwners.expiresAt) {
-		owner := c.catalogOwners.owners[key]
+		data := c.catalogOwners.data
 		c.ownerMu.Unlock()
-		return owner, nil
+		return data, nil
 	}
 	c.ownerMu.Unlock()
 
-	owners, err := c.runSingleflight(ctx, "cat", func(fillCtx context.Context) (map[string]string, error) {
+	return c.runSingleflight(ctx, "cat", func(fillCtx context.Context) (ownerMaps, error) {
 		cats, err := c.listAllCatalogsAsDataWell(fillCtx)
 		if err != nil {
-			return nil, err
+			return ownerMaps{}, err
 		}
-		m := make(map[string]string, len(cats))
+		byID := make(map[string]string, len(cats))
+		byName := make(map[string]string, len(cats))
 		for _, cat := range cats {
-			m[strings.ToLower(cat.Name)] = strings.ToLower(cat.Owner)
+			own := strings.ToLower(cat.Owner)
+			if cat.ID != "" {
+				byID[cat.ID] = own
+			}
+			if cat.Name != "" {
+				byName[cat.Name] = own
+			}
 		}
-		return m, nil
-	}, func(m map[string]string) {
-		c.catalogOwners = ownerCacheEntry{owners: m, expiresAt: c.now().Add(ownerCacheTTL)}
+		return ownerMaps{byID: byID, byName: byName}, nil
+	}, func(data ownerMaps) {
+		c.catalogOwners = ownerCacheEntry{data: data, expiresAt: c.now().Add(ownerCacheTTL)}
 	})
+}
+
+func (c *Client) catalogOwnerByID(ctx context.Context, id string) (string, error) {
+	if id == "" {
+		return "", nil
+	}
+	data, err := c.loadCatalogOwners(ctx)
 	if err != nil {
 		return "", err
 	}
-	return owners[key], nil
+	return data.byID[id], nil
 }
 
-func (c *Client) schemaOwner(ctx context.Context, catalogName, schemaName string) (string, error) {
+func (c *Client) catalogOwnerByName(ctx context.Context, name string) (string, error) {
+	if name == "" {
+		return "", nil
+	}
+	data, err := c.loadCatalogOwners(ctx)
+	if err != nil {
+		return "", err
+	}
+	return data.byName[name], nil
+}
+
+func (c *Client) loadSchemaOwners(ctx context.Context, catalogName string) (ownerMaps, error) {
 	now := c.now()
-	catKey := strings.ToLower(catalogName)
-	schKey := strings.ToLower(schemaName)
 	c.ownerMu.Lock()
-	if entry, ok := c.schemaOwners[catKey]; ok && now.Before(entry.expiresAt) {
-		owner := entry.owners[schKey]
+	if entry, ok := c.schemaOwners[catalogName]; ok && now.Before(entry.expiresAt) {
+		data := entry.data
 		c.ownerMu.Unlock()
-		return owner, nil
+		return data, nil
 	}
 	c.ownerMu.Unlock()
 
-	owners, err := c.runSingleflight(ctx, "sch:"+catKey, func(fillCtx context.Context) (map[string]string, error) {
+	return c.runSingleflight(ctx, "sch:"+catalogName, func(fillCtx context.Context) (ownerMaps, error) {
 		schemas, err := c.listAllSchemasAsDataWell(fillCtx, catalogName)
 		if err != nil {
-			return nil, err
+			return ownerMaps{}, err
 		}
-		m := make(map[string]string, len(schemas))
+		byID := make(map[string]string, len(schemas))
+		byName := make(map[string]string, len(schemas))
 		for _, s := range schemas {
-			m[strings.ToLower(s.Name)] = strings.ToLower(s.Owner)
+			own := strings.ToLower(s.Owner)
+			if s.SchemaID != "" {
+				byID[s.SchemaID] = own
+			}
+			if s.Name != "" {
+				byName[s.Name] = own
+			}
 		}
-		return m, nil
-	}, func(m map[string]string) {
+		return ownerMaps{byID: byID, byName: byName}, nil
+	}, func(data ownerMaps) {
 		if c.schemaOwners == nil {
 			c.schemaOwners = map[string]ownerCacheEntry{}
 		}
-		c.schemaOwners[catKey] = ownerCacheEntry{owners: m, expiresAt: c.now().Add(ownerCacheTTL)}
+		c.schemaOwners[catalogName] = ownerCacheEntry{data: data, expiresAt: c.now().Add(ownerCacheTTL)}
 	})
+}
+
+func (c *Client) schemaOwnerByID(ctx context.Context, catalogName, schemaID string) (string, error) {
+	if catalogName == "" || schemaID == "" {
+		return "", nil
+	}
+	data, err := c.loadSchemaOwners(ctx, catalogName)
 	if err != nil {
 		return "", err
 	}
-	return owners[schKey], nil
+	return data.byID[schemaID], nil
 }
 
-// tableOwnerByID reads the owners of all tables in (catalogName, schemaName) in
-// one list call as DataWell's own account and caches them for 5 seconds.
-// Returns "" for an unfinalized staging table not present in the tables list.
-func (c *Client) tableOwnerByID(ctx context.Context, catalogName, schemaName, tableID string) (string, error) {
+func (c *Client) schemaOwnerByName(ctx context.Context, catalogName, schemaName string) (string, error) {
+	if catalogName == "" || schemaName == "" {
+		return "", nil
+	}
+	data, err := c.loadSchemaOwners(ctx, catalogName)
+	if err != nil {
+		return "", err
+	}
+	return data.byName[schemaName], nil
+}
+
+// tableOwnerByID reads the owners of all finalized tables in (catalogName, schemaName)
+// in one list call as DataWell's own account and caches them for 5 seconds.
+// Returns ("", false, nil) for an unfinalized staging table not present in the
+// schema's tables list.
+func (c *Client) tableOwnerByID(ctx context.Context, catalogName, schemaName, tableID string) (string, bool, error) {
+	if catalogName == "" || schemaName == "" || tableID == "" {
+		return "", false, nil
+	}
 	now := c.now()
-	key := strings.ToLower(catalogName) + "." + strings.ToLower(schemaName)
-	idKey := strings.ToLower(tableID)
+	key := catalogName + "\x00" + schemaName
 	c.ownerMu.Lock()
 	if entry, ok := c.tableOwners[key]; ok && now.Before(entry.expiresAt) {
-		owner := entry.byID[idKey]
+		owner, exists := entry.byID[tableID]
 		c.ownerMu.Unlock()
-		return owner, nil
+		return owner, exists, nil
 	}
 	c.ownerMu.Unlock()
 
-	owners, err := c.runSingleflight(ctx, "tbl:"+key, func(fillCtx context.Context) (map[string]string, error) {
+	data, err := c.runSingleflight(ctx, "tbl:"+key, func(fillCtx context.Context) (ownerMaps, error) {
 		tables, err := c.listAllTablesAsDataWell(fillCtx, catalogName, schemaName)
 		if err != nil {
-			return nil, err
+			return ownerMaps{}, err
 		}
-		m := make(map[string]string, len(tables))
+		byID := make(map[string]string, len(tables))
 		for _, t := range tables {
 			if t.TableID != "" {
-				m[strings.ToLower(t.TableID)] = strings.ToLower(t.Owner)
+				byID[t.TableID] = strings.ToLower(t.Owner)
 			}
 		}
-		return m, nil
-	}, func(m map[string]string) {
+		return ownerMaps{byID: byID}, nil
+	}, func(data ownerMaps) {
 		if c.tableOwners == nil {
 			c.tableOwners = map[string]tableOwnerEntry{}
 		}
-		c.tableOwners[key] = tableOwnerEntry{byID: m, expiresAt: c.now().Add(ownerCacheTTL)}
+		c.tableOwners[key] = tableOwnerEntry{byID: data.byID, expiresAt: c.now().Add(ownerCacheTTL)}
 	})
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	return owners[idKey], nil
+	owner, exists := data.byID[tableID]
+	return owner, exists, nil
 }
 
-func (c *Client) externalLocationOwner(ctx context.Context, name string) (string, error) {
+func (c *Client) externalLocationOwnerByID(ctx context.Context, id string) (string, error) {
+	if id == "" {
+		return "", nil
+	}
 	now := c.now()
-	key := strings.ToLower(name)
 	c.ownerMu.Lock()
 	if now.Before(c.extLocOwners.expiresAt) {
-		owner := c.extLocOwners.owners[key]
+		owner := c.extLocOwners.data.byID[id]
 		c.ownerMu.Unlock()
 		return owner, nil
 	}
 	c.ownerMu.Unlock()
 
-	owners, err := c.runSingleflight(ctx, "ext", func(fillCtx context.Context) (map[string]string, error) {
+	data, err := c.runSingleflight(ctx, "ext", func(fillCtx context.Context) (ownerMaps, error) {
 		locs, err := c.listExternalLocationsAsDataWell(fillCtx)
 		if err != nil {
-			return nil, err
+			return ownerMaps{}, err
 		}
-		m := make(map[string]string, len(locs))
+		byID := make(map[string]string, len(locs))
 		for _, l := range locs {
-			m[strings.ToLower(l.Name)] = strings.ToLower(l.Owner)
+			if l.ID != "" {
+				byID[l.ID] = strings.ToLower(l.Owner)
+			}
 		}
-		return m, nil
-	}, func(m map[string]string) {
-		c.extLocOwners = ownerCacheEntry{owners: m, expiresAt: c.now().Add(ownerCacheTTL)}
+		return ownerMaps{byID: byID}, nil
+	}, func(data ownerMaps) {
+		c.extLocOwners = ownerCacheEntry{data: data, expiresAt: c.now().Add(ownerCacheTTL)}
 	})
 	if err != nil {
 		return "", err
 	}
-	return owners[key], nil
+	return data.byID[id], nil
 }

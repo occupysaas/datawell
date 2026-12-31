@@ -10,11 +10,15 @@ uc() { bin/uc --server "$server" --auth_token "$token" --output json "$@" 2>&1; 
 # In the DataWell-attached setup (provider=opa), DataWell may still be starting
 # when the engines start. Retry 503 UNAVAILABLE for up to two minutes so either
 # startup order works; the standalone engines setup fails fast as before.
+# Only inspect error responses (never match "503" inside a successful JSON ID or
+# timestamp).
 call_uc() {
-	local deadline=$((SECONDS + 120)) answer
+	local deadline=$((SECONDS + 120)) answer rc
 	while true; do
-		answer=$(uc "$@") || true
+		rc=0
+		answer=$(uc "$@") || rc=$?
 		if [ "${DATAWELL_WAIT_503:-0}" = "1" ] \
+			&& { [ "$rc" -ne 0 ] || grep -qE 'ApiException|"error_code"' <<<"$answer"; } \
 			&& grep -qE '503|UNAVAILABLE' <<<"$answer" \
 			&& [ "$SECONDS" -lt "$deadline" ]; then
 			sleep 2
@@ -44,10 +48,17 @@ ensure() { # ensure <kind> <name> <options to create it>
 
 ensure_datawell_user() {
 	local email=datawell@service.invalid answer
-	answer=$(call_uc user list)
-	if grep -q "\"email\":\"$email\"" <<<"$answer"; then return; fi
-	answer=$(call_uc user create --name DataWell --email "$email" --external_id datawell)
+	answer=$(call_uc user list --filter "userName eq \"$email\"")
 	if grep -q "\"email\":\"$email\"" <<<"$answer"; then
+		if grep -q '"external_id":"datawell"' <<<"$answer"; then
+			return
+		fi
+		echo "Existing user $email does not have external_id \"datawell\":" >&2
+		head -n 5 <<<"$answer" >&2
+		exit 1
+	fi
+	answer=$(call_uc user create --name DataWell --email "$email" --external_id datawell)
+	if grep -q "\"email\":\"$email\"" <<<"$answer" && grep -q '"external_id":"datawell"' <<<"$answer"; then
 		echo "created user $email"
 		return
 	fi

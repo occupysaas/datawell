@@ -325,18 +325,32 @@ def main():
         "table_type": "EXTERNAL", "data_source_format": "DELTA",
         "storage_location": "file:///secrets", "columns": [],
     })
-    if st == 200 and file_tbl.get("table_id"):
-        st_k, ans_k, _ = http_call(CATALOG, "POST", f"{UC}/temporary-table-credentials", token=ada_uc, body={
-            "table_id": file_tbl["table_id"], "operation": "READ",
-        })
-        has_key = any(ans_k.get(f) for f in ("aws_temp_credentials", "azure_user_delegation_sas", "gcp_oauth_token", "r2_temp_credentials"))
-        expect(st_k != 200 or not has_key, "direct file:///secrets table yields no storage credentials", (st_k, ans_k))
-        try:
-            got = sp_ada.sql("SELECT * FROM main.sales.direct_file").collect()
-            raise SystemExit(f"FAILED direct file:///secrets returned rows: {got}")
-        except Exception:
-            ok("direct file:///secrets table yields no content from Spark")
-        http_call(CATALOG, "DELETE", f"{UC}/tables/main.sales.direct_file", token=ada_uc)
+    expect(st == 200 and file_tbl.get("table_id"), "Ada registers direct file:///secrets table at UC", (st, file_tbl))
+    st_k, ans_k, _ = http_call(CATALOG, "POST", f"{UC}/temporary-table-credentials", token=ada_uc, body={
+        "table_id": file_tbl["table_id"], "operation": "READ",
+    })
+    has_key = any(ans_k.get(f) for f in ("aws_temp_credentials", "azure_user_delegation_sas", "gcp_oauth_token", "r2_temp_credentials"))
+    expect(not has_key, "direct file:///secrets table yields no storage credentials", (st_k, ans_k))
+    try:
+        got = sp_ada.sql("SELECT * FROM main.sales.direct_file").collect()
+        raise SystemExit(f"FAILED direct file:///secrets returned rows: {got}")
+    except Exception as exc:
+        msg = str(exc)
+        missing_markers = (
+            "PATH_NOT_FOUND",
+            "DELTA_TABLE_NOT_FOUND",
+            "TABLE_OR_VIEW_NOT_FOUND",
+            "FileNotFoundException",
+            "NoSuchFileException",
+            "does not exist",
+            "is not a Delta table",
+        )
+        expect(
+            any(m in msg for m in missing_markers),
+            "direct file:///secrets fails in Spark only because folder or table is missing",
+            msg[:500],
+        )
+    http_call(CATALOG, "DELETE", f"{UC}/tables/main.sales.direct_file", token=ada_uc)
     # Ben tries to register a table pointing inside Ada's managed_orders folder straight at UC (even if Ben owned another schema!).
     st_bs, _, _ = http_call(DATAWELL, "POST", f"{UC}/schemas", token=adm_tok, body={"catalog_name": "main", "name": "bens_own"})
     expect(st_bs == 200, "admin creates main.bens_own", st_bs)
