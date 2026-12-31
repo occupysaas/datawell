@@ -95,8 +95,8 @@ async function remove() {
     const { response } = await api.DELETE(`${PATH}/{tokenId}`, { params: { path: { tokenId: chosen.value.id } } })
     // 404: it was deleted somewhere else, which is just as good.
     if (response.ok || response.status === 404) {
-      removing.value = false
       await load()
+      removing.value = false
       // The button that asked is gone with its token.
       void catchFocus(() => section.value?.querySelector('button'))
     } else actionFailed.value = true
@@ -127,7 +127,7 @@ async function remove() {
       </li>
     </ul>
 
-    <AppDialog v-model:open="creating" :title="created ? t('tokens.new') : t('tokens.create')" :dirty="!created && name !== ''">
+    <AppDialog v-model:open="creating" :busy="busy" :title="created ? t('tokens.new') : t('tokens.create')" :dirty="!created && name !== ''">
       <div v-if="created" ref="result">
         <FormRow>
           <FormField :label="t('tokens.token')" :hint="t('tokens.newHint')"><TextInput :model-value="created" readonly dir="ltr" /></FormField>
@@ -138,21 +138,21 @@ async function remove() {
         <FormField :label="t('tokens.name')" :hint="t('tokens.nameHint')" :error="nameError"><TextInput v-model="name" autocomplete="off" /></FormField>
       </form>
       <div role="alert"><p v-if="actionFailed" class="font-bold text-accent">{{ t('error.connection') }}</p></div>
-      <template #footer>
-        <AppButton v-if="created" variant="primary" @click="creating = false">{{ t('action.close') }}</AppButton>
+      <template #footer="{ close }">
+        <AppButton v-if="created" variant="primary" @click="close">{{ t('action.close') }}</AppButton>
         <template v-else>
-          <AppButton @click="creating = false">{{ t('action.cancel') }}</AppButton>
-          <AppButton type="submit" form="create-token" variant="primary">{{ t('tokens.create') }}</AppButton>
+          <AppButton @click="close">{{ t('action.cancel') }}</AppButton>
+          <AppButton type="submit" form="create-token" variant="primary" :busy="busy">{{ t('tokens.create') }}</AppButton>
         </template>
       </template>
     </AppDialog>
 
-    <AppDialog v-model:open="removing" :title="t('tokens.deleteTitle')">
+    <AppDialog v-model:open="removing" :busy="busy" :title="t('tokens.deleteTitle')">
       <p class="wrap-anywhere">{{ t('tokens.deleteText', { name: chosen?.name ?? '' }) }}</p>
       <div role="alert"><p v-if="actionFailed" class="mt-3 font-bold text-accent">{{ t('error.connection') }}</p></div>
-      <template #footer>
-        <AppButton @click="removing = false">{{ t('action.cancel') }}</AppButton>
-        <AppButton variant="danger" @click="remove">{{ t('action.delete') }}</AppButton>
+      <template #footer="{ close }">
+        <AppButton @click="close">{{ t('action.cancel') }}</AppButton>
+        <AppButton variant="danger" :busy="busy" @click="remove">{{ t('action.delete') }}</AppButton>
       </template>
     </AppDialog>
   </section>

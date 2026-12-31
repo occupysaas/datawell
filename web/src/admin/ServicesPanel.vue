@@ -106,7 +106,7 @@ async function save() {
     <AppPager v-model:start="start" :total="page.total" :size="size" />
   </template>
   <ServiceDialog v-if="chosen?.id" :key="chosen.id" v-model:open="tokens" :account="chosen" />
-  <AppDialog v-model:open="open" :title="chosen ? t('services.deleteTitle') : t('services.add')" :dirty="!chosen && name !== ''">
+  <AppDialog v-model:open="open" :busy="busy" :title="chosen ? t('services.deleteTitle') : t('services.add')" :dirty="!chosen && name !== ''">
     <form id="service" novalidate @submit.prevent="save">
       <template v-if="chosen">
         <p class="mb-3 wrap-anywhere"><bdi class="font-bold">{{ chosen.displayName }}</bdi></p>

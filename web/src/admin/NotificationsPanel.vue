@@ -151,7 +151,7 @@ async function test(destination: Destination) {
     <AppPager v-model:start="start" :total="page.total" :size="size" />
   </template>
   <DestinationDialog v-if="form" :key="form" v-model:open="editing" :destination="chosen" :webhooks="page?.webhooks ?? false" @saved="saved" />
-  <AppDialog v-model:open="deleting" :title="t('destinations.deleteTitle')">
+  <AppDialog v-model:open="deleting" :busy="removing" :title="t('destinations.deleteTitle')">
     <p class="mb-3 wrap-anywhere"><bdi class="font-bold">{{ chosen?.name }}</bdi></p>
     <p>{{ t('destinations.deleteText') }}</p>
     <p role="alert" class="font-bold text-accent">{{ actionFailed ? t('error.save') : '' }}</p>

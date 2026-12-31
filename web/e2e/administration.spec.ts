@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { checkPage, open } from './helpers'
 
 const unique = () => Math.random().toString(36).slice(2, 10)
@@ -183,4 +183,110 @@ test('a destination for messages about jobs can be added, tested, changed and de
   await row.getByRole('button', { name: 'Delete' }).click()
   await page.getByRole('dialog', { name: 'Delete destination' }).getByRole('button', { name: 'Delete' }).click()
   await expect(row).toBeHidden()
+})
+
+/** Holds back what removes something, so that a test can look at the page meanwhile. */
+async function holdDeletes(page: Page, url: string) {
+  let go = () => {}
+  const wait = new Promise<void>((resolve) => (go = resolve))
+  await page.route(url, async (route) => {
+    if (route.request().method() === 'DELETE') await wait
+    await route.continue()
+  })
+  return go
+}
+
+test('while someone is taken out of a group, no other click is lost', async ({ page }) => {
+  const id = unique()
+  await open(page, '/')
+  const send = async (path: string, data: object) => {
+    const reply = await page.request.post(`/datawell/1/${path}`, { data })
+    expect(reply.ok()).toBe(true)
+  }
+  await send('group', { name: `Two ${id}` })
+  for (const name of ['Ana', 'Ben']) await send('people', { name: `${name} ${id}`, email: `${name}-${id}@example.com`, administrator: false })
+  await open(page, '/administration/groups')
+  await page.getByRole('listitem').filter({ hasText: `Two ${id}` }).getByRole('button', { name: 'Members' }).click()
+  const group = page.getByRole('dialog', { name: `Two ${id}` })
+  const row = (name: string) => group.getByRole('listitem').filter({ hasText: `${name} ${id}` })
+  for (const name of ['Ana', 'Ben']) {
+    await group.getByRole('combobox').fill(`${name} ${id}`)
+    await group.getByRole('option', { name: `${name} ${id}` }).click()
+    await group.getByRole('button', { name: 'Add to group' }).click()
+    await expect(row(name)).toBeVisible()
+  }
+  const go = await holdDeletes(page, '**/datawell/1/group/*/member/*')
+  await row('Ana').getByRole('button', { name: 'Remove from group' }).click()
+  await expect(row('Ben').getByRole('button', { name: 'Remove from group' })).toBeDisabled()
+  await expect(group.getByRole('button', { name: 'Add to group' })).toBeDisabled()
+  go()
+  await row('Ben').getByRole('button', { name: 'Remove from group' }).click()
+  await expect(group.getByText('Nobody is in this group yet')).toBeVisible()
+})
+
+test('while a token is deleted, no other click is lost', async ({ page }) => {
+  const id = unique()
+  await open(page, '/administration/services')
+  await page.getByRole('button', { name: 'Add service account' }).click()
+  const add = page.getByRole('dialog', { name: 'Add service account' })
+  await add.getByLabel('Name').fill(`Robot ${id}`)
+  await add.getByRole('button', { name: 'Add service account' }).click()
+  await page.getByRole('listitem').filter({ hasText: `Robot ${id}` }).getByRole('button', { name: 'API tokens' }).click()
+  const tokens = page.getByRole('dialog', { name: `Robot ${id}` })
+  const row = (name: string) => tokens.getByRole('listitem').filter({ hasText: name })
+  for (const name of ['first', 'second']) {
+    await tokens.getByLabel('Name').fill(name)
+    await tokens.getByRole('button', { name: 'Create API token' }).click()
+    await expect(row(name)).toBeVisible()
+  }
+  const go = await holdDeletes(page, '**/api/2.0/token-management/tokens/*')
+  await row('first').getByRole('button', { name: 'Delete' }).click()
+  await expect(row('second').getByRole('button', { name: 'Delete' })).toBeDisabled()
+  await expect(tokens.getByRole('button', { name: 'Create API token' })).toBeDisabled()
+  go()
+  await row('second').getByRole('button', { name: 'Delete' }).click()
+  await expect(tokens.getByRole('listitem')).toHaveCount(0)
+})
+
+test('a dialog stays open until its action has ended', async ({ page }) => {
+  const id = unique()
+  await open(page, '/')
+  for (const name of ['One', 'Two']) expect((await page.request.post('/datawell/1/group', { data: { name: `${name} ${id}` } })).ok()).toBe(true)
+  await open(page, '/administration/groups')
+  const row = (name: string) => page.getByRole('listitem').filter({ hasText: `${name} ${id}` })
+  const go = await holdDeletes(page, '**/datawell/1/group/*')
+  await row('One').getByRole('button', { name: 'Delete' }).click()
+  const small = page.getByRole('dialog', { name: 'Delete group' })
+  await small.getByRole('button', { name: 'Delete' }).click()
+  await expect(small.getByRole('button', { name: 'Close' })).toHaveAttribute('aria-disabled', 'true')
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('Escape') // Browsers let a page refuse only the first one.
+  await small.getByRole('button', { name: 'Cancel' }).click()
+  await expect(small).toBeVisible()
+  go()
+  await expect(small).toBeHidden()
+  await expect(row('One')).toHaveCount(0)
+  await row('Two').getByRole('button', { name: 'Delete' }).click()
+  await small.getByRole('button', { name: 'Delete' }).click()
+  await expect(row('Two')).toHaveCount(0)
+})
+
+test('deleting a token of your own can only be left when it has ended', async ({ page }) => {
+  const id = unique()
+  await open(page, '/')
+  for (const name of ['One', 'Two']) expect((await page.request.post('/datawell/1/tokens', { data: { name: `${name} ${id}` } })).ok()).toBe(true)
+  await open(page, '/account')
+  await page.getByRole('tab', { name: 'API tokens' }).click()
+  const row = (name: string) => page.getByRole('listitem').filter({ hasText: `${name} ${id}` })
+  const go = await holdDeletes(page, '**/datawell/1/tokens/*')
+  await row('One').getByRole('button', { name: 'Delete' }).click()
+  const small = page.locator('dialog[open]').last()
+  await small.getByRole('button', { name: 'Delete' }).click()
+  await small.getByRole('button', { name: 'Cancel' }).click()
+  await expect(small.getByText(`One ${id}`)).toBeVisible()
+  go()
+  await expect(row('One')).toHaveCount(0)
+  await row('Two').getByRole('button', { name: 'Delete' }).click()
+  await page.locator('dialog[open]').last().getByRole('button', { name: 'Delete' }).click()
+  await expect(row('Two')).toHaveCount(0)
 })

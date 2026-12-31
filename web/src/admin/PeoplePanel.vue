@@ -193,7 +193,7 @@ const fieldErrors = ['people.nameError', 'people.emailError']
     </li>
   </ul>
   <AppPager v-if="found && !failed" v-model:start="start" :total="found.total" :size="size" />
-  <AppDialog v-model:open="open" :title="link ? t('people.link') : t(action)" :dirty="dirty">
+  <AppDialog v-model:open="open" :busy="busy" :title="link ? t('people.link') : t(action)" :dirty="dirty">
     <template v-if="link">
       <FormField :label="t('people.link')" :hint="t('people.linkHint')"><TextInput data-password-link :model-value="link" readonly dir="ltr" @focus="($event.target as HTMLInputElement).select()" /></FormField>
       <SendEmail v-if="session.email" class="mt-3" :address :token="link.split('#')[1]!" />

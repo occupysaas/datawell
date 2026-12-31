@@ -97,7 +97,7 @@ async function change(userId: number, who: string, add: boolean) {
         <FormField :label="t('field.person')" :error="error === 'groups.choose' ? t(error) : ''">
           <SearchInput v-model="person" people clearable :search="people" @choose="name = $event.name ?? ''" />
         </FormField>
-        <FormActions><AppButton type="submit" variant="primary" :busy="busy === 0">{{ t('groups.addPerson') }}</AppButton></FormActions>
+        <FormActions><AppButton type="submit" variant="primary" :busy="busy === 0" :disabled="!!busy">{{ t('groups.addPerson') }}</AppButton></FormActions>
       </FormRow>
     </form>
     <p role="status" class="font-bold wrap-anywhere">{{ message }}</p>
@@ -109,7 +109,7 @@ async function change(userId: number, who: string, add: boolean) {
     <ul v-else>
       <li v-for="{ user } in page.values" :key="user.userId" class="flex flex-wrap items-center gap-2 border-t border-hair py-2 wrap-anywhere">
         <p class="min-w-0 grow"><bdi :id="`member-${user.userId}`">{{ user.displayName }}</bdi> · <bdi>{{ user.emailAddress }}</bdi><template v-if="!user.active"> · {{ t('people.inactive') }}</template></p>
-        <AppButton v-if="!group.builtIn && !group.managed" :busy="busy === user.userId" :aria-describedby="`member-${user.userId}`" @click="change(user.userId, user.displayName, false)">{{ t('groups.removePerson') }}</AppButton>
+        <AppButton v-if="!group.builtIn && !group.managed" :busy="busy === user.userId" :disabled="busy !== undefined && busy !== user.userId" :aria-describedby="`member-${user.userId}`" @click="change(user.userId, user.displayName, false)">{{ t('groups.removePerson') }}</AppButton>
       </li>
     </ul>
     <AppPager v-if="page && status === 'ready'" v-model:start="start" :total="page.total" :size="size" />

@@ -9,14 +9,15 @@ import TabList from './TabList.vue'
 import { useTabs, type Tab } from './tabs'
 
 // The one dialog. Only the X, Escape and its own buttons close it: a click
-// outside does nothing. With `dirty`, the X and Escape ask first. `side` makes
+// outside does nothing. While `busy`, nothing but the page itself closes it, so that
+// nobody goes on to something else before they know how it ended. With `dirty`, the X and Escape ask first. `side` makes
 // it a full-height panel at the start edge. `wide` is for long forms. The footer
 // gets `close`, which asks first like the X.
 // `large` is for many settings. It fills the window of a phone, and elsewhere
 // keeps its height whatever the tab. `tabs` stay in view above the content,
 // which has a TabPanel for each. Another dialog can stand in the content,
 // after a form and not inside it.
-const props = defineProps<{ title: string; dirty?: boolean; side?: boolean; wide?: boolean; large?: boolean; tabs?: readonly Tab[] }>()
+const props = defineProps<{ title: string; dirty?: boolean; busy?: boolean; side?: boolean; wide?: boolean; large?: boolean; tabs?: readonly Tab[] }>()
 const open = defineModel<boolean>('open', { required: true })
 /** The key of the open tab. It goes back to the first one when the dialog closes. */
 const tab = defineModel<string>('tab', { default: '' })
@@ -56,6 +57,7 @@ onMounted(sync)
 
 let before: Element | null = null
 async function requestClose() {
+  if (props.busy) return
   if (!dirty.value) open.value = false
   else if (!asking.value) {
     before = document.activeElement
@@ -81,7 +83,7 @@ watch(dirty, dirty => {
 // dialog inside this one, which takes care of them itself.
 function onEscape(event: KeyboardEvent) {
   if ((event.target as Element).closest('dialog') !== dialog.value) return
-  if (!dirty.value || event.isComposing || event.defaultPrevented) return
+  if ((!dirty.value && !props.busy) || event.isComposing || event.defaultPrevented) return
   event.preventDefault()
   void requestClose()
 }
@@ -107,7 +109,7 @@ const sizes = () => props.large
   >
     <header class="flex items-center gap-4 p-4">
       <h2 :id="id" class="min-w-0 grow text-lg"><slot name="title">{{ title }}</slot></h2>
-      <IconButton icon="close" :label="t('action.close')" @click="requestClose" />
+      <IconButton icon="close" :label="t('action.close')" :aria-disabled="busy || undefined" class="aria-disabled:cursor-not-allowed aria-disabled:text-muted" @click="requestClose" />
     </header>
     <TabList v-if="tabs?.length" :label="title" class="px-4" />
     <!-- In a very low window, such as at 400% zoom, the whole dialog scrolls. So it
@@ -117,7 +119,7 @@ const sizes = () => props.large
     <footer v-if="asking" class="flex flex-wrap items-center justify-end gap-2 border-t border-rule bg-accent-soft p-4">
       <p role="alert" class="grow font-bold">{{ t('dialog.discardQuestion') }}</p>
       <AppButton data-keep @click="keepEditing">{{ t('dialog.keepEditing') }}</AppButton>
-      <AppButton variant="danger" @click="open = false">{{ t('dialog.discard') }}</AppButton>
+      <AppButton variant="danger" :disabled="busy" @click="open = false">{{ t('dialog.discard') }}</AppButton>
     </footer>
     <footer v-else-if="$slots.footer" class="flex flex-wrap items-center justify-end gap-2 border-t border-rule p-4"><slot name="footer" :close="requestClose" /></footer>
   </dialog>

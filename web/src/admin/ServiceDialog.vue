@@ -97,7 +97,7 @@ const day = (millis?: number) => formatDay(new Date(millis ?? 0).toISOString())
         <FormField :label="t('services.ends')">
           <SelectInput v-model="days" :options="lives" />
         </FormField>
-        <FormActions><AppButton type="submit" variant="primary" :busy="busy === ''">{{ t('tokens.create') }}</AppButton></FormActions>
+        <FormActions><AppButton type="submit" variant="primary" :busy="busy === ''" :disabled="!!busy">{{ t('tokens.create') }}</AppButton></FormActions>
       </FormRow>
     </form>
     <div v-if="created" ref="result" class="mb-4"><FormField :label="t('tokens.new')" :hint="t('tokens.newHint')"><TextInput :model-value="created" readonly dir="ltr" /></FormField></div>
@@ -111,7 +111,7 @@ const day = (millis?: number) => formatDay(new Date(millis ?? 0).toISOString())
           <p :id="`service-token-${token.token_id}`" class="font-bold"><bdi>{{ token.comment }}</bdi></p>
           <p class="text-sm text-muted">{{ t('tokens.created', { date: day(token.creation_time) }) }} · {{ (token.expiry_time ?? -1) < 0 ? t('services.noEnd') : t('services.until', { date: day(token.expiry_time) }) }}</p>
         </div>
-        <AppButton variant="danger" :busy="busy === token.token_id" :aria-describedby="`service-token-${token.token_id}`" @click="remove(token.token_id ?? '')">{{ t('action.delete') }}</AppButton>
+        <AppButton variant="danger" :busy="busy === token.token_id" :disabled="busy !== undefined && busy !== token.token_id" :aria-describedby="`service-token-${token.token_id}`" @click="remove(token.token_id ?? '')">{{ t('action.delete') }}</AppButton>
       </li>
     </ul>
   </AppDialog>
