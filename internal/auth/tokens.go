@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/occupysaas/datawell/internal/api/compatible"
 	"github.com/occupysaas/datawell/internal/httpapi"
 )
@@ -238,4 +239,30 @@ func (s *Service) deleteAny(w http.ResponseWriter, r *http.Request, u User) erro
 		return allTokens
 	}
 	return s.removeToken(w, r, r.PathValue("token_id"), 0)
+}
+
+// ShortToken lets a command on the server act as an administrator for a while, through the
+// API. forget deletes the token.
+func ShortToken(ctx context.Context, db *pgxpool.Pool, email, name string, lasts time.Duration) (secret string, forget func(), err error) {
+	if lasts < time.Second {
+		return "", nil, errors.New("the token has to last for a second or more") // 0 would be for ever
+	}
+	s := &Service{DB: db}
+	var id int64
+	err = db.QueryRow(ctx, "SELECT user_id FROM users WHERE email_matches(email, $1) AND active AND NOT removed AND administrator", email).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil, errors.New("no administrator has this email address")
+	}
+	if err != nil {
+		return "", nil, err
+	}
+	made, secret, err := s.makeToken(ctx, db, User{ID: id}, id, name, int64(lasts/time.Second))
+	if err != nil {
+		return "", nil, err
+	}
+	return secret, func() {
+		ctx, done := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer done()
+		_, _ = db.Exec(ctx, "DELETE FROM api_tokens WHERE id = $1", made.id) // it ends by itself too
+	}, nil
 }

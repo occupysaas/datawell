@@ -105,6 +105,7 @@ router.afterEach(async (to, from, failure) => {
         <ChoiceMenu v-if="signedIn" icon="account" :label="t('account.title')" :text="session.user?.displayName" :options="accountOptions" @choose="useAccount" />
       </div>
     </header>
+    <aside class="border-b border-hair bg-accent-soft px-4 py-2 text-sm font-bold sm:px-8">{{ t('preview.warning') }}</aside>
     <p v-if="locale.failed" role="alert" class="p-4 font-bold text-accent">{{ t('language.failed') }}</p>
     <p v-if="signOutFailed" role="alert" class="p-4 font-bold text-accent">{{ t('error.connection') }}</p>
     <div class="flex grow">

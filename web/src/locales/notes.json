@@ -45,6 +45,7 @@
   "picker.more": "Shown under the first results of a search that found more.",
   "picker.nobody": "A search for people found nobody. It must not say whether someone exists whom the reader can’t see.",
   "picker.none": "A search in a list of things, such as projects or groups, found nothing.",
+  "preview.warning": "Shown at the top of every page while DataWell is a preview.",
   "rights.compute": "A right of a group: to start servers that run code. They cost memory and processor time.",
   "services.ends": "Label of a list of times after which an API token stops working, for example 90 days.",
   "services.never": "Choice in the list “Ends after”: the token keeps working until someone deletes it.",

@@ -18,4 +18,4 @@ DataWell runs other people's code, so a way out of an isolated environment, or a
 
 ## Supported versions
 
-Nothing has been released yet. Until 0.1.0, fixes go to `main` only.
+Until 0.1.0, fixes go to `main` and the next preview only. Previews aren't ready for production.

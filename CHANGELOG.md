@@ -1,9 +1,10 @@
 # Changelog
 
-Nothing has been released yet.
+## 0.1.0-rc.1
 
-## Unreleased
+The first preview: browse tables and run SQL on made-up data. **It is not ready for production.** Notebooks can't be run yet, and there are no jobs.
 
+- Start all of it with one script, with the tables of a made-up bike shop.
 - Sign in with a password or an OpenID Connect provider, and manage people and groups.
 - Give groups rights, and add service accounts for programs, with tokens that end. The compatible API can do the same.
 - Start and stop environments for people's code over the compatible API, where the runner is set up. Off by default. Unused ones stop after an hour, and when the server is full, new ones wait their turn.
