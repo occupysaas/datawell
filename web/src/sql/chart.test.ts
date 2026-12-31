@@ -6,7 +6,8 @@ const shops = result(['shop', 'bikes', 'note', 'share'], ['Kyoto', '3', '1', '-0
 
 test('only columns with nothing but numbers can be drawn', () => {
   expect(columnsOf(shops)).toEqual({ all: ['shop', 'bikes', 'note', 'share'], numbers: ['bikes', 'share'] })
-  expect(columnsOf(result(['a', 'a'], ['1', 'x']))).toEqual({ all: ['a'], numbers: ['a'] })
+  expect(columnsOf(result(['a', 'a'], ['1', 'x']))).toEqual({ all: ['a', 'a (2)'], numbers: ['a'] })
+  expect(columnsOf(result(['a', 'a', 'a (2)'], ['1', '2', '3'])).all).toEqual(['a', 'a (2)', 'a (2) (2)'])
   expect(columnsOf(result(['a'], [null]))).toEqual({ all: ['a'], numbers: [] })
   expect(columnsOf(result(['a']))).toEqual({ all: ['a'], numbers: [] })
   expect([toNumber(''), toNumber('0x10'), toNumber('1e999'), toNumber(' 1'), toNumber('-1.5E3')]).toEqual([null, null, null, null, -1500])
@@ -23,10 +24,11 @@ test('the axis has round steps around all values', () => {
   expect(ticks(0, 97)).toEqual([0, 20, 40, 60, 80, 100])
   expect(ticks(-3, 4)).toEqual([-4, -2, 0, 2, 4])
   expect(ticks(0, 0.3)).toEqual([0, 0.1, 0.2, 0.3])
-  for (const [low, high] of [[-1.7e308, 1.7e308], [0, 5e-324], [1e15, 1e15 + 1], [0, 9007199254740993]] as const) {
+  for (const [low, high] of [[-1.7e308, 1.7e308], [0, 5e-324], [1e15, 1e15 + 1], [1e12, 1e12 + 1], [0, 9007199254740993]] as const) {
     const steps = ticks(low, high)
     expect(steps.length).toBeGreaterThan(1)
     expect(steps.every(Number.isFinite)).toBe(true)
+    expect(new Set(steps).size).toBe(steps.length)
   }
 })
 test('bars start at zero, and one value is enough', () => {

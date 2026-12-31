@@ -193,3 +193,26 @@ test('a result is drawn, and the chart is saved with the query', async ({ page }
   await expect(page.getByText('There are no numbers to draw')).toBeVisible()
   await checkPage(page)
 })
+
+test('a late answer never shows up under another query', async ({ page }) => {
+  await pretend(page)
+  const made = await page.request.post('/api/2.0/sql/queries', { data: { query: { display_name: 'Other', query_text: 'other' } } })
+  const { id } = await made.json() as { id: string }
+  await open(page, `/sql/${id}`)
+  await page.getByRole('button', { name: 'New query' }).click()
+  await write(page, 'many')
+  let go = () => {}
+  const wait = new Promise<void>((resolve) => (go = resolve))
+  const last = page.waitForRequest(/chunks\/1/)
+  await page.route('**/chunks/1', async (route) => { await wait; await route.fulfill({ json: { data_array: [['last', 'part']] } }) })
+  await page.getByRole('button', { name: 'Run' }).click()
+  await last
+  await page.goBack()
+  await expect(page.getByRole('heading', { level: 1, name: 'Other' })).toBeVisible()
+  const answered = page.waitForResponse(/chunks\/1/)
+  go()
+  await answered
+  await expect(page.getByRole('button', { name: 'Run' })).toBeEnabled()
+  await expect(page.getByRole('table')).toHaveCount(0)
+  await expect(page.getByText('Stopped')).toHaveCount(0)
+})

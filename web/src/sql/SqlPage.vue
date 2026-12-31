@@ -93,8 +93,12 @@ async function run() {
   start.value = 0
   ran.value = { text: text.value, warehouse: place.value }
   try {
-    got.value = await runStatement(ran.value.text, mine.signal, { warehouse: ran.value.warehouse || undefined, limit: most, onState: (now) => (state.value = now) })
+    const rows = await runStatement(ran.value.text, mine.signal, { warehouse: ran.value.warehouse || undefined, limit: most, onState: (now) => (state.value = now) })
+    // The last answer can arrive after someone stopped it, or opened another query.
+    mine.signal.throwIfAborted()
+    got.value = rows
   } catch (error) {
+    if (running.value !== mine) return
     if (mine.signal.aborted) stopped.value = true
     else problem.value = error instanceof StatementError ? error : new StatementError('catalog.noAnswer')
   }
@@ -140,6 +144,7 @@ watch(asked, (id) => {
   naming.value = sharing.value = deleting.value = exporting.value = false
   if (id && opened.value?.id === id) return // It was just saved, and its result stays.
   stop()
+  running.value = undefined // Whatever it still answers isn't for this query.
   got.value = problem.value = undefined
   stopped.value = false
   text.value = id ? '' : draft()

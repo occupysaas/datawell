@@ -101,6 +101,7 @@ func (s *Service) queryRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PATCH "+base+"/{id}", s.maySQL(s.updateQuery))
 	mux.HandleFunc("DELETE "+base+"/{id}", s.maySQL(s.trashQuery))
 	mux.HandleFunc("GET "+own, s.maySQL(s.findQueries))
+	mux.HandleFunc("POST "+own, s.maySQL(s.newQuery))
 	mux.HandleFunc("GET "+own+"/{id}", s.maySQL(s.openQuery))
 	mux.HandleFunc("PUT "+own+"/{id}", s.maySQL(s.saveQuery))
 	mux.HandleFunc("POST "+own+"/{id}/restore", s.maySQL(s.restoreQuery))
@@ -236,8 +237,21 @@ func (s *Service) createQuery(w http.ResponseWriter, r *http.Request, u auth.Use
 	if raw, ok := in.Query["parent_path"]; ok && json.Unmarshal(raw, &folder) != nil {
 		return bad("parent_path has the wrong type.")
 	}
-	ctx := r.Context()
-	if err := pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+	if made, err = s.addQuery(r.Context(), u, func(tx pgx.Tx, home string) (query, error) {
+		if at := strings.TrimSuffix(strings.TrimPrefix(folder, "/Workspace"), "/"); folder != "" && !strings.EqualFold(at, "/Users/"+home) {
+			return made, bad("DataWell keeps saved queries in your own folder only. Leave out parent_path, or use /Users/%s.", home)
+		}
+		return made, nil
+	}); err != nil {
+		return err
+	}
+	httpapi.JSON(w, http.StatusOK, answerQuery(made, true))
+	return nil
+}
+
+// addQuery saves what do returns as a new query, which only its maker can see.
+func (s *Service) addQuery(ctx context.Context, u auth.User, do func(tx pgx.Tx, home string) (query, error)) (made query, err error) {
+	err = pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
 		if err := audit.Record(ctx, tx, u.ID, "api"); err != nil {
 			return err
 		}
@@ -247,15 +261,15 @@ func (s *Service) createQuery(w http.ResponseWriter, r *http.Request, u auth.Use
 		} else if err != nil {
 			return err
 		}
-		if at := strings.TrimSuffix(strings.TrimPrefix(folder, "/Workspace"), "/"); folder != "" && !strings.EqualFold(at, "/Users/"+home) {
-			return bad("DataWell keeps saved queries in your own folder only. Leave out parent_path, or use /Users/%s.", home)
+		if made, err = do(tx, home); err != nil {
+			return err
 		}
 		if err := mayUse(ctx, tx, u.ID, made.Warehouse); err != nil {
 			return err
 		}
-		if err := tx.QueryRow(ctx, `INSERT INTO queries (name, description, sql, warehouse_id, catalog, schema, auto_limit, tags, parameters, owner, modifier)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10) RETURNING query_id`, made.Name, made.Description, made.Text, made.Warehouse, made.Catalog, made.Schema,
-			made.AutoLimit, made.Tags, made.Parameters, u.ID).Scan(&made.ID); err != nil {
+		if err := tx.QueryRow(ctx, `INSERT INTO queries (name, description, sql, warehouse_id, catalog, schema, auto_limit, tags, parameters, chart, owner, modifier)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11) RETURNING query_id`, made.Name, made.Description, made.Text, made.Warehouse, made.Catalog, made.Schema,
+			made.AutoLimit, made.Tags, made.Parameters, made.Chart, u.ID).Scan(&made.ID); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, "INSERT INTO objects (kind, id) VALUES ($1, $2)", queries, made.ID); err != nil {
@@ -266,10 +280,39 @@ func (s *Service) createQuery(w http.ResponseWriter, r *http.Request, u auth.Use
 		}
 		made, err = oneQuery(ctx, tx, u.ID, made.ID, canRead)
 		return err
-	}); err != nil {
+	})
+	return made, err
+}
+
+// newQuery saves what is on the page. A copy also takes over what the page doesn't show,
+// such as parameters, but only from the version that the person saw.
+func (s *Service) newQuery(w http.ResponseWriter, r *http.Request, u auth.User) error {
+	in, err := httpapi.Read[api.NewSavedQuery](w, r)
+	if err != nil {
 		return err
 	}
-	httpapi.JSON(w, http.StatusOK, answerQuery(made, true))
+	ctx := r.Context()
+	made, err := s.addQuery(ctx, u, func(tx pgx.Tx, _ string) (q query, err error) {
+		q = query{Tags: []string{}, Parameters: json.RawMessage("[]")}
+		if in.CopyOf != nil {
+			if q, err = oneQuery(ctx, tx, u.ID, in.CopyOf.Id, canRead); err != nil {
+				return q, err
+			}
+			if q.Version != in.CopyOf.Version {
+				return q, changedSince
+			}
+		}
+		q.Name, q.Description, q.Text, q.Warehouse = strings.TrimSpace(in.Name), in.Description, in.Text, in.WarehouseId
+		if q.Chart, err = chartOf(in.Chart); err != nil {
+			return q, err
+		}
+		_, err = (fields{}).intoQuery(&q, nil)
+		return q, err
+	})
+	if err != nil {
+		return err
+	}
+	httpapi.JSON(w, http.StatusOK, ownAnswer(made))
 	return nil
 }
 
@@ -452,6 +495,8 @@ func (s *Service) restoreQuery(w http.ResponseWriter, r *http.Request, u auth.Us
 	return nil
 }
 
+var changedSince = httpapi.Fail(http.StatusConflict, "Someone changed this query since you opened it.")
+
 // ownAnswer is a query as DataWell's page needs it.
 func ownAnswer(q query) api.SavedQuery {
 	var parameters []json.RawMessage
@@ -518,7 +563,11 @@ func chartOf(c *api.QueryChart) (json.RawMessage, error) {
 		return nil, bad("The kind of a chart must be bar or line.")
 	case len(c.Y) == 0 || len(c.Y) > 5:
 		return nil, bad("A chart has 1 to 5 columns of values.")
-	case slices.ContainsFunc(names, func(name string) bool { return utf8.RuneCountInString(name) > 1000 || strings.Contains(name, "\x00") }):
+	case len(slices.Compact(slices.Sorted(slices.Values(c.Y)))) != len(c.Y):
+		return nil, bad("A chart can have each column of values once.")
+	case slices.ContainsFunc(names, func(name string) bool {
+		return name == "" || utf8.RuneCountInString(name) > 1000 || strings.Contains(name, "\x00")
+	}):
 		return nil, bad("A column in a chart has a name that can't be saved.")
 	}
 	return json.Marshal(c)
@@ -537,7 +586,7 @@ func (s *Service) saveQuery(w http.ResponseWriter, r *http.Request, u auth.User)
 			return inTrash
 		}
 		if q.Version != in.Version {
-			return httpapi.Fail(http.StatusConflict, "Someone changed this query since you opened it.")
+			return changedSince
 		}
 		if in.WarehouseId != q.Warehouse {
 			if err := mayUse(ctx, tx, u.ID, in.WarehouseId); err != nil {

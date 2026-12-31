@@ -5,7 +5,7 @@ import EmptyState from '../ui/EmptyState.vue'
 import FormField from '../ui/FormField.vue'
 import FormRow from '../ui/FormRow.vue'
 import SelectInput from '../ui/SelectInput.vue'
-import { columnsOf, fitting, mostSeries, parts, pointsOf, range, type Chart } from './chart'
+import { columnsOf, fitting, mostSeries, parts, pointsOf, range, type Chart, type Point } from './chart'
 import type { Rows } from './statement'
 
 // Bars or lines for the rows on the page. The table beside it has the same values, also
@@ -52,11 +52,16 @@ const [height, top, bottom] = [320, 12, 32]
 const points = computed(() => (chart.value ? pointsOf(props.result, chart.value) : []))
 const axis = computed(() => range(points.value, chart.value?.kind ?? 'bar'))
 const number = computed(() => {
-  const most = Math.max(...axis.value.steps.map(Math.abs))
+  const { steps } = axis.value
+  const most = Math.max(...steps.map(Math.abs))
   // Very large and very small numbers would take too much room.
-  const exact = new Intl.NumberFormat(locale.value, most >= 1e15 || (most > 0 && most < 1e-6) ? { notation: 'scientific', maximumSignificantDigits: 4 }
-    : most >= 10_000 ? { notation: 'compact', maximumSignificantDigits: 6 } : { maximumSignificantDigits: 6 })
-  return (n: number) => exact.format(n)
+  const look: Intl.NumberFormatOptions = most >= 1e15 || (most > 0 && most < 1e-6) ? { notation: 'scientific' } : most >= 10_000 ? { notation: 'compact' } : {}
+  // As few digits as tell the steps apart.
+  for (const maximumSignificantDigits of [4, 6, 9, 12, 15, 17]) {
+    const format = new Intl.NumberFormat(locale.value, { ...look, maximumSignificantDigits })
+    if (maximumSignificantDigits === 17 || new Set(steps.map((n) => format.format(n))).size === steps.length) return (n: number) => format.format(n)
+  }
+  return String
 })
 const start = computed(() => 16 + 7 * Math.max(...axis.value.steps.map((n) => number.value(n).length)))
 /** Bars need room of their own, so many of them scroll. */
@@ -112,9 +117,16 @@ const active = ref(-1)
 watch(chart, () => (active.value = -1))
 const now = computed(() => points.value[active.value])
 function point(event: PointerEvent) {
-  const left = event.clientX - (event.currentTarget as Element).getBoundingClientRect().left
+  const area = (event.currentTarget as Element).getBoundingClientRect()
+  const [left, down] = [event.clientX - area.left, event.clientY - area.top]
+  // The nearest place along the axis. If several points share it, the one that is nearest there.
+  const away = (p: Point) => [Math.abs(x(p.at) - left), Math.min(...p.values.map((v) => (v === null ? Infinity : Math.abs(y(v) - down))))] as const
   let best = -1
-  points.value.forEach((p, i) => { if (best < 0 || Math.abs(x(p.at) - left) < Math.abs(x(points.value[best]!.at) - left)) best = i })
+  let least: readonly [number, number] = [Infinity, Infinity]
+  points.value.forEach((p, i) => {
+    const now = away(p)
+    if (best < 0 || now[0] < least[0] || (now[0] === least[0] && now[1] < least[1])) [best, least] = [i, now]
+  })
   active.value = best
 }
 function move(event: KeyboardEvent) {

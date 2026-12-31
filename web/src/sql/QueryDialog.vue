@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { api, compatible, type CompatibleSchemas, type Schemas } from '../api/client'
+import { api, type Schemas } from '../api/client'
 import { focusError } from '../app/focus'
 import AppButton from '../ui/AppButton.vue'
 import AppDialog from '../ui/AppDialog.vue'
@@ -23,28 +23,6 @@ const failed = ref('')
 const busy = ref(false)
 const dirty = computed(() => name.value !== before.name || description.value !== before.description)
 
-/** A new query, with the parameters of the one it was copied from. */
-async function add(display_name: string) {
-  let parameters: CompatibleSchemas['SqlQueryParameter'][] | undefined
-  if (from?.hasParameters) {
-    const original = await compatible.GET('/api/2.0/sql/queries/{id}', { params: { path: { id: from.id } } })
-    if (!original.data) return original // A copy without them would be another query.
-    parameters = original.data.parameters
-    // If someone changed it since, these parameters may not belong to this text.
-    const now = await api.GET('/datawell/1/query/{queryId}', { params: { path: { queryId: from.id } } })
-    if (now.data?.version !== from.version) return { data: undefined, response: now.data ? new Response(null, { status: 409 }) : now.response }
-  }
-  const made = await compatible.POST('/api/2.0/sql/queries', {
-    body: { query: { display_name, description: description.value, query_text: text, warehouse_id: warehouse, parameters } },
-  })
-  if (!made.data?.id) return made
-  const params = { path: { queryId: made.data.id } }
-  const saved = await api.GET('/datawell/1/query/{queryId}', { params })
-  if (!chart || !saved.data) return saved
-  // The compatible API has no field for a chart. Without it the query is saved all the same.
-  const drawn = await api.PUT('/datawell/1/query/{queryId}', { params, body: { name: display_name, description: description.value, text, warehouseId: warehouse, version: saved.data.version, chart } }).catch(() => undefined)
-  return drawn?.data ? drawn : saved
-}
 async function save() {
   if (busy.value) return
   const wanted = name.value.trim()
@@ -56,8 +34,8 @@ async function save() {
     // Changing the name leaves the text as it was saved. What was typed since stays unsaved.
     const { data, response } = from && !copy
       ? await api.PUT('/datawell/1/query/{queryId}', { params: { path: { queryId: from.id } }, body: { name: wanted, description: description.value, text: from.text, warehouseId: from.warehouseId, version: from.version, chart: from.chart } })
-      : await add(wanted)
-    if (data && 'version' in data) emit('saved', data)
+      : await api.POST('/datawell/1/query', { body: { name: wanted, description: description.value, text, warehouseId: warehouse, chart, copyOf: from && { id: from.id, version: from.version } } })
+    if (data) emit('saved', data)
     else failed.value = response.status === 409 ? 'sql.conflict' : response.status === 403 || response.status === 404 ? 'notebooks.refused' : 'error.save'
   } catch {
     failed.value = 'error.save'

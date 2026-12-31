@@ -12,10 +12,17 @@ test('quotes, commas and line breaks stay inside their field', () => {
 })
 test('an empty text differs from a missing one', () => expect(line('', null, 'NULL')).toBe('"",,NULL\r\n'))
 test('text that a spreadsheet would run gets a quote in front, but numbers stay', () => {
-  expect(line('=1+1', '+a', '-a', '@a', '\tx', '-1+1', '＝1')).toBe("'=1+1,'+a,'-a,'@a,'\tx,'-1+1,'＝1\r\n")
+  expect(line('=1+1', '+a', '-a', '@a', '\tx', '-1+1', '＝1')).toBe("'=1+1,'+a,'-a,'@a,\"'\tx\",'-1+1,'＝1\r\n")
   expect(line('-1', '+1.5', '-1.5E-10', '-.5', '1=1', '-')).toBe("-1,+1.5,-1.5E-10,-.5,1=1,'-\r\n")
   expect(line('=HYPERLINK("a","b")')).toBe(`"'=HYPERLINK(""a"",""b"")"\r\n`)
   expect(toCsv(['=cmd'], [])).toBe("'=cmd\r\n")
+})
+test('a spreadsheet that splits at semicolons gets no formula either', () => {
+  expect(line('a;=1+1', 'a;-1', 'a\t@x;+y', 'a; b')).toBe(`"a;'=1+1","a;-1","a\t'@x;'+y","a; b"\r\n`)
+})
+test('a very long text takes no time', () => {
+  // With a pattern that tries all ways to split the digits, this would run for minutes.
+  expect(line(`+${'1'.repeat(1_000_000)}x`)).toHaveLength(1_000_005)
 })
 test('the name of the file fits every system', () => {
   expect(fileName('Sales: a/b?')).toBe('Sales a b.csv')

@@ -1,13 +1,17 @@
+import { numeric } from './chart'
+
 // A result as a CSV file: commas, UTF-8 and a header, as RFC 4180 has it.
 
 /** Text that a spreadsheet would run as a formula. A number may begin with + or -. */
 const formula = /^[=+\-@\t\r\n＝＋－＠]/
-const number = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i
+/** Where other settings than ours would begin a new cell in the middle of a text. */
+const inside = /([;\t])([=+\-@＝＋－＠][^;\t]*)/g
 function field(value: string | null) {
   if (value === null) return ''
-  const safe = formula.test(value) && !number.test(value) ? `'${value}` : value
+  const start = formula.test(value) && !numeric.test(value) ? `'${value}` : value
+  const safe = start.replace(inside, (all, between: string, rest: string) => (numeric.test(rest) ? all : `${between}'${rest}`))
   // Quotes tell an empty text from a missing one.
-  return safe === '' || /[",\r\n]/.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe
+  return safe === '' || /[",;\t\r\n]/.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe
 }
 export function toCsv(columns: readonly string[], rows: readonly (readonly (string | null)[])[]) {
   return [columns, ...rows].map((row) => row.map(field).join(',') + '\r\n').join('')

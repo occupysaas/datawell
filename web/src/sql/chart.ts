@@ -4,7 +4,7 @@ import type { Rows } from './statement'
 export interface Chart { kind: 'bar' | 'line'; x: string; y: string[] }
 export const mostSeries = 5
 
-const numeric = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i
+export const numeric = /^[+-]?(\d+(\.\d*)?|\.\d+)(e[+-]?\d+)?$/i
 /** Spark writes these for numbers that a chart can't show. */
 const special = new Set(['NaN', 'Infinity', '-Infinity'])
 /** The number in a cell, or null if there is none to draw. */
@@ -13,11 +13,21 @@ export function toNumber(value: string | null | undefined) {
   const n = Number(value)
   return Number.isFinite(n) ? n : null
 }
-/** The names of the columns, each once, and of those that have only numbers. */
+/** The names of the columns. One that repeats gets a number, so that each can be chosen. */
+export function namesOf(columns: readonly string[]) {
+  const seen = new Set<string>()
+  return columns.map((name) => {
+    let own = name
+    for (let i = 2; seen.has(own); i++) own = `${name} (${i})`
+    seen.add(own)
+    return own
+  })
+}
+/** All names, and those of the columns that have only numbers. */
 export function columnsOf({ columns, rows }: Rows) {
-  const all = [...new Set(columns)]
+  const all = namesOf(columns)
   const numbers = all.filter((name) => {
-    const at = columns.indexOf(name)
+    const at = all.indexOf(name)
     return rows.some((row) => toNumber(row[at]) !== null) && rows.every((row) => row[at] == null || special.has(row[at]) || numeric.test(row[at]))
   })
   return { all, numbers }
@@ -41,7 +51,7 @@ export function fitting(result: Rows, wanted?: Chart): Chart | undefined {
     if (y.length && all.includes(wanted.x)) return { ...wanted, y }
   }
   const x = all.find((name) => !numbers.includes(name)) ?? all[0]!
-  const at = result.columns.indexOf(x)
+  const at = all.indexOf(x)
   const y = numbers.find((name) => name !== x) ?? numbers[0]!
   return { kind: result.rows.length > 1 && result.rows.every((row) => toTime(row[at]) !== null) ? 'line' : 'bar', x, y: [y] }
 }
@@ -54,15 +64,17 @@ export function ticks(low: number, high: number, count = 5) {
   const step = ([1, 2, 5].find((n) => n * power >= rough) ?? 10) * power
   if (!Number.isFinite(step) || step === 0) return [low, high]
   const out: number[] = []
-  for (let i = Math.floor(low / step); i <= Math.ceil(high / step) && out.length < 20; i++) out.push(Number((i * step).toPrecision(12)))
-  return out.length > 1 && out.every(Number.isFinite) ? out : [low, high]
+  for (let i = Math.floor(low / step); i <= Math.ceil(high / step) && out.length < 20; i++) out.push(Number((i * step).toPrecision(15)))
+  // Numbers that are too close for steps between them only get their ends.
+  return out.length > 1 && out.every((n, i) => Number.isFinite(n) && (!i || n > out[i - 1]!)) ? out : [low, high]
 }
 
 export interface Point { label: string; at: number; values: (number | null)[]; texts: (string | null)[] }
 /** The points from left to right. `at` is between 0 and 1. */
 export function pointsOf({ columns, rows }: Rows, chart: Chart) {
-  const x = columns.indexOf(chart.x)
-  const y = chart.y.map((name) => columns.indexOf(name))
+  const names = namesOf(columns)
+  const x = names.indexOf(chart.x)
+  const y = chart.y.map((name) => names.indexOf(name))
   const found = rows.map((row) => ({ label: row[x] ?? 'NULL', row, values: y.map((i) => toNumber(row[i])), texts: y.map((i) => row[i] ?? null) }))
   // A line keeps the distances between numbers and dates. Everything else is side by side.
   for (const read of chart.kind === 'line' ? [toNumber, toTime] : []) {

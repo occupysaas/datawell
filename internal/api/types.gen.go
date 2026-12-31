@@ -301,6 +301,23 @@ type NewApiToken struct {
 	Name string `json:"name"`
 }
 
+// NewSavedQuery defines model for NewSavedQuery.
+type NewSavedQuery struct {
+	Chart *QueryChart `json:"chart,omitempty"`
+
+	// CopyOf The query that this is a copy of. The copy has its parameters too.
+	CopyOf *struct {
+		Id string `json:"id"`
+
+		// Version The version that the person saw.
+		Version int `json:"version"`
+	} `json:"copyOf,omitempty"`
+	Description string `json:"description"`
+	Name        string `json:"name"`
+	Text        string `json:"text"`
+	WarehouseId string `json:"warehouseId"`
+}
+
 // PasswordChange defines model for PasswordChange.
 type PasswordChange struct {
 	Current  string `json:"current"`
@@ -682,6 +699,9 @@ type InvitePersonJSONRequestBody = Invitation
 
 // ChangeAccountJSONRequestBody defines body for ChangeAccount for application/json ContentType.
 type ChangeAccountJSONRequestBody = AccountChange
+
+// AddSavedQueryJSONRequestBody defines body for AddSavedQuery for application/json ContentType.
+type AddSavedQueryJSONRequestBody = NewSavedQuery
 
 // SaveSavedQueryJSONRequestBody defines body for SaveSavedQuery for application/json ContentType.
 type SaveSavedQueryJSONRequestBody = SavedQueryChange
