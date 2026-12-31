@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/occupysaas/datawell/internal/access"
+	"github.com/occupysaas/datawell/internal/auth"
 	"github.com/occupysaas/datawell/internal/packages"
 	"github.com/occupysaas/datawell/internal/sealed"
 )
@@ -30,7 +31,9 @@ type Fetcher interface {
 
 // Service prepares packages.
 type Service struct {
-	DB      *pgxpool.Pool
+	DB   *pgxpool.Pool
+	Auth *auth.Service // for the settings
+	// Fetcher is nil if installing packages isn't set up.
 	Fetcher Fetcher
 	Key     *sealed.Key // for the source's password, or nil
 }

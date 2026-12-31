@@ -285,6 +285,34 @@ type Invitation struct {
 	Name          string `json:"name"`
 }
 
+// LibrarySettings defines model for LibrarySettings.
+type LibrarySettings struct {
+	Accepted       []string `json:"accepted"`
+	Approved       []string `json:"approved"`
+	Hosts          []string `json:"hosts"`
+	KeepsPasswords bool     `json:"keepsPasswords"`
+	MinAgeDays     int      `json:"minAgeDays"`
+	OnlyApproved   bool     `json:"onlyApproved"`
+	Ready          bool     `json:"ready"`
+	RefuseMarked   bool     `json:"refuseMarked"`
+	SignIn         bool     `json:"signIn"`
+	Url            string   `json:"url"`
+}
+
+// LibrarySettingsChange defines model for LibrarySettingsChange.
+type LibrarySettingsChange struct {
+	Accepted     []string `json:"accepted"`
+	Approved     []string `json:"approved"`
+	Hosts        []string `json:"hosts"`
+	KeepSignIn   bool     `json:"keepSignIn"`
+	MinAgeDays   int      `json:"minAgeDays"`
+	OnlyApproved bool     `json:"onlyApproved"`
+	Password     *string  `json:"password,omitempty"`
+	RefuseMarked bool     `json:"refuseMarked"`
+	Url          string   `json:"url"`
+	Username     *string  `json:"username,omitempty"`
+}
+
 // ManagedGroup defines model for ManagedGroup.
 type ManagedGroup struct {
 	BuiltIn bool  `json:"builtIn"`
@@ -678,6 +706,9 @@ type RenameGroupJSONRequestBody = GroupChange
 
 // SetLanguageJSONRequestBody defines body for SetLanguage for application/json ContentType.
 type SetLanguageJSONRequestBody = SetLanguageJSONBody
+
+// ChangeLibrarySettingsJSONRequestBody defines body for ChangeLibrarySettings for application/json ContentType.
+type ChangeLibrarySettingsJSONRequestBody = LibrarySettingsChange
 
 // UnlinkOidcJSONRequestBody defines body for UnlinkOidc for application/json ContentType.
 type UnlinkOidcJSONRequestBody UnlinkOidcJSONBody

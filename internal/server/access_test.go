@@ -22,6 +22,7 @@ var (
 		"GET /datawell/1/group", "POST /datawell/1/group", "PUT /datawell/1/group/{groupId}", "DELETE /datawell/1/group/{groupId}",
 		"GET /datawell/1/group/{groupId}/member", "PUT /datawell/1/group/{groupId}/member/{userId}", "DELETE /datawell/1/group/{groupId}/member/{userId}",
 		"GET /datawell/1/sign-in-settings", "PUT /datawell/1/sign-in-settings",
+		"GET /datawell/1/library-settings", "PUT /datawell/1/library-settings",
 		"GET /datawell/1/email", "POST /datawell/1/email/test", "POST /datawell/1/email/password-link",
 	}
 )

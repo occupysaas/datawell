@@ -43,7 +43,7 @@ for (const [locale, theme] of [['en', 'light'], ['en', 'dark'], ['de', 'light'],
   for (const width of [1280, 390]) {
     test(`pages fit and are accessible in ${locale}, ${theme}, ${width} wide`, async ({ page }) => {
       await page.setViewportSize({ width, height: 800 })
-      for (const path of ['/', '/notebooks', '/account', '/administration/people', '/administration/groups', '/administration/sign-in', '/administration/email', '/nowhere']) {
+      for (const path of ['/', '/notebooks', '/account', '/administration/people', '/administration/groups', '/administration/sign-in', '/administration/email', '/administration/packages', '/nowhere']) {
         await test.step(path, async () => {
           await open(page, path, locale, theme)
           if (/account|admin/.test(path)) await expect(page.locator('dialog[open]')).toBeVisible()

@@ -103,6 +103,14 @@ func New(c Config) (http.Handler, error) {
 	(&access.Service{DB: c.DB, Auth: accounts}).Routes(mux)
 	environments := &compute.Service{DB: c.DB, Auth: accounts, Runner: c.Runner, Libraries: c.Libraries, Limits: c.Limits}
 	environments.Routes(mux)
+	pythonPackages := libraries.Service{DB: c.DB}
+	if c.Libraries != nil {
+		pythonPackages = *c.Libraries
+	} else if c.Notifications != nil { // the settings can be made before it is set up
+		pythonPackages.Key = c.Notifications.Key
+	}
+	pythonPackages.Auth = accounts
+	pythonPackages.Routes(mux)
 	statements := &sql.Service{DB: c.DB, Auth: accounts, Compute: environments}
 	if c.Runner != nil {
 		statements.Dial = c.Runner.Dial
