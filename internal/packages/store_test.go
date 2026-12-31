@@ -436,7 +436,16 @@ func TestRoom(t *testing.T) {
 	if err := errors.Join(give("one", "ada"), give("two", "ben")); err != nil {
 		t.Fatal(err)
 	}
-	if err := errors.Join(os.RemoveAll(filepath.Join(s.Folder, "env", "ben")), os.Mkdir(filepath.Join(s.Folder, "env", "ben"), 0o755)); err != nil {
+	// Ben's environment ends. While the runner hasn't deleted its folder, removing
+	// the set would free nothing.
+	trash := filepath.Join(s.Folder, "trash")
+	if err := errors.Join(os.Rename(filepath.Join(s.Folder, "env", "ben"), trash), os.Mkdir(filepath.Join(s.Folder, "env", "ben"), 0o755)); err != nil {
+		t.Fatal(err)
+	}
+	if err := give("three", "ben"); !errors.Is(err, ErrFull) || sets() != 2 {
+		t.Errorf("with the old folder still there: %v, %d sets", err, sets())
+	}
+	if err := os.RemoveAll(trash); err != nil {
 		t.Fatal(err)
 	}
 	// Two sets and room for a third don't fit, so Ben's unused one goes and Ada's stays.
@@ -560,5 +569,48 @@ func TestPackagesDontReachALaterEnvironment(t *testing.T) {
 			t.Errorf("%s: the new one got %v", what, left)
 		}
 		_ = os.RemoveAll(old)
+	}
+}
+
+// waits tells when somebody begins to wait for it.
+type waits struct {
+	context.Context
+	once *sync.Once
+	now  chan struct{}
+}
+
+func (w waits) Done() <-chan struct{} {
+	w.once.Do(func() { close(w.now) })
+	return w.Context.Done()
+}
+
+func TestALaterEnvironmentGetsNothingFromTheQueue(t *testing.T) {
+	s, x, from := shop(t)
+	x.add("lamp", "1.0", nil, map[string]string{"lamp.py": ""})
+	all := s.must(t, from, nil, "lamp")
+	own := filepath.Join(s.Folder, "env", "ada")
+	for range 2 { // the second time, the set is there already
+		w := waits{t.Context(), &sync.Once{}, make(chan struct{})}
+		s.turn <- struct{}{} // somebody else's request
+		done := make(chan error)
+		go func() {
+			_, err := s.Give(w, from, all, "ada")
+			done <- err
+		}()
+		<-w.now
+		if err := errors.Join(os.Rename(own, own+"-old"), os.Mkdir(own, 0o755)); err != nil {
+			t.Fatal(err)
+		}
+		<-s.turn
+		if err := <-done; !errors.Is(err, ErrInvalid) {
+			t.Errorf("the queue gives %v", err)
+		}
+		if left, _ := os.ReadDir(own); len(left) != 0 {
+			t.Errorf("the new environment got %v", left)
+		}
+		_ = os.RemoveAll(own + "-old")
+		if _, err := s.Give(t.Context(), from, all, "ben"); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
