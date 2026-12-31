@@ -108,6 +108,10 @@ func open(ctx context.Context) (*packages.Store, error) {
 	if most < 2*one {
 		return nil, errors.New("DATAWELL_PACKAGES_SPACE has to be at least twice DATAWELL_PACKAGES_SET, because downloads need room too")
 	}
+	spare, err := megabytes("SPARE", "2048")
+	if err != nil {
+		return nil, err
+	}
 	python := setting("PYTHON", "/opt/python/python3")
 	// -I: nothing from a folder or a setting is loaded.
 	version, err := exec.CommandContext(ctx, python, "-I", "-c", "import sys; print(sys.implementation.cache_tag, sys.version_info[:3])").Output()
@@ -117,7 +121,7 @@ func open(ctx context.Context) (*packages.Store, error) {
 	s := &packages.Store{
 		Folder: setting("FOLDER", "/packages"), UV: setting("UV", "/usr/local/bin/uv"), Python: python,
 		Target:  strings.TrimSpace(string(version)) + " " + runtime.GOARCH,
-		Gateway: setting("GATEWAY", "packages-gateway:3128"), Most: most, MostSet: one,
+		Gateway: setting("GATEWAY", "packages-gateway:3128"), Most: most, MostSet: one, Spare: uint64(spare),
 	}
 	return s, s.Open()
 }

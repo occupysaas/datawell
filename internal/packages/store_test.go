@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"math/big"
 	"net"
 	"net/http"
@@ -207,6 +208,7 @@ func versions(all []Package) (v []string) {
 
 func (s *Store) nothingHalf(t *testing.T) {
 	t.Helper()
+	s.cleaning.Wait()
 	if left, _ := os.ReadDir(filepath.Join(s.Folder, "work")); len(left) != 0 {
 		t.Errorf("unfinished work is left: %v", left)
 	}
@@ -280,14 +282,14 @@ func TestWhatTheStoreRefuses(t *testing.T) {
 	x.add("lamp", "1.0", nil, nil)
 	good := s.must(t, from, nil, "lamp")
 
-	wrong := []Package{{Name: "lamp", Version: "1.0", Hashes: []string{strings.Repeat("0", 64)}}}
+	wrong := []Package{{Name: "lamp", Version: "1.0", Hash: strings.Repeat("0", 64)}}
 	if _, err := s.Give(ctx, from, wrong, "ada"); !errors.Is(err, ErrInvalid) {
 		t.Errorf("a wrong checksum gives %v", err)
 	}
 	for _, p := range []Package{
-		{Name: "lamp @ https://example.com/x.whl", Version: "1", Hashes: good[0].Hashes},
-		{Name: "lamp", Version: "1\n--index-url https://example.com", Hashes: good[0].Hashes},
-		{Name: "lamp", Version: "1", Hashes: []string{"x"}}, {Name: "lamp", Version: "1"},
+		{Name: "lamp @ https://example.com/x.whl", Version: "1", Hash: good[0].Hash},
+		{Name: "lamp", Version: "1\n--index-url https://example.com", Hash: good[0].Hash},
+		{Name: "lamp", Version: "1", Hash: "x"}, {Name: "lamp", Version: "1"},
 	} {
 		if _, err := s.Give(ctx, from, []Package{p}, "ada"); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%v gives %v", p, err)
@@ -370,27 +372,57 @@ func TestThePasswordStaysSecret(t *testing.T) {
 	}
 }
 
-// uv hides passwords too. This is for what it might miss.
 func TestWhatUVSaidIsCleaned(t *testing.T) {
-	index := &url.URL{Scheme: "https", Host: "example.com", User: url.UserPassword("mei", "s3cret/&word")}
+	index := (&url.URL{Scheme: "https", Host: "example.com", User: url.UserPassword("mei", "s3cret/&word@")}).String()
 	proxy, _ := Proxy("gateway:3128", []string{"example.com:443"})
-	got := said("at "+index.String()+" by "+proxy+", with s3cret/&word, "+url.QueryEscape("s3cret/&word")+strings.Repeat("x", 5000), index, proxy)
-	if strings.Contains(got, "s3cret") || strings.Contains(got, "hosts:") || len(got) > 2100 {
+	got := said("at " + index + "/simple by " + proxy + ", " + strings.Repeat("x", 5000))
+	if strings.Contains(got, "s3cret") || strings.Contains(got, "hosts:") || !strings.Contains(got, "example.com") || len(got) > 2100 {
 		t.Errorf("got %q", got)
+	}
+	// A guess must look the same, whether it is right or not.
+	if got := said("there is no package s3cret"); got != "there is no package s3cret" {
+		t.Errorf("a guess shows in %q", got)
+	}
+	s := start{most: 5}
+	for range 3 {
+		if n, err := s.Write([]byte("abc")); n != 3 || err != nil {
+			t.Error(n, err)
+		}
+	}
+	if string(s.kept) != "abcab" {
+		t.Errorf("kept %q", s.kept)
+	}
+}
+
+// A source has two files for one version, and later only the other.
+func TestAnotherFileForTheSameVersion(t *testing.T) {
+	s, x, from := shop(t)
+	x.add("lamp", "1.0", nil, nil)
+	second := strings.Replace(x.add("lamp", "1.0", nil, map[string]string{"more.py": "x"}), "-1.0-", "-1.0-1-", 1)
+	x.mu.Lock()
+	x.files[second] = x.files["lamp-1.0-py3-none-any.whl"] // with a build number, so it comes first
+	x.mu.Unlock()
+	x.add("lamp", "1.0", nil, nil)
+	all := s.must(t, from, nil, "lamp")
+	x.remove(second)
+	if _, err := s.Give(context.Background(), from, all, "ada"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("another file of the same version was taken: %v", err)
 	}
 }
 
 func TestRoom(t *testing.T) {
 	s, x, from := shop(t)
 	ctx := context.Background()
+	exact := map[string][]Package{}
 	give := func(name, who string) error {
-		_, err := s.Give(ctx, from, s.must(t, from, nil, name), who)
+		_, err := s.Give(ctx, from, exact[name], who)
 		return err
 	}
 	sets := func() int { all, _ := os.ReadDir(filepath.Join(s.Folder, "sets")); return len(all) }
 	large := strings.Repeat("0123456789abcdef", 1<<17) // 2 MB
 	for _, name := range []string{"one", "two", "three", "four"} {
 		x.add(name, "1.0", nil, map[string]string{name + ".dat": large})
+		exact[name] = s.must(t, from, nil, name)
 	}
 	s.MostSet, s.Most = 3<<20, 10<<20
 	if err := errors.Join(give("one", "ada"), give("two", "ben")); err != nil {
@@ -414,6 +446,22 @@ func TestRoom(t *testing.T) {
 		t.Errorf("a set that is too large gives %v", err)
 	}
 	s.nothingHalf(t)
+
+	// Resolving counts too, and the disk itself may be nearly full.
+	s.Most = 1
+	wants, _ := Read([]string{"one"})
+	if _, err := s.Resolve(ctx, from, wants, nil); !errors.Is(err, ErrFull) {
+		t.Errorf("resolving without room gives %v", err)
+	}
+	s.Most, s.MostSet, s.Spare = 1<<30, 3<<20, math.MaxUint64
+	if err := s.within(ctx, s.Folder, math.MaxInt64); !errors.Is(err, ErrFull) {
+		t.Errorf("a full disk gives %v", err)
+	}
+	stopped, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := errors.Join(link(stopped, s.Folder, t.TempDir()+"/x"), settle(stopped, s.Folder)); !errors.Is(err, context.Canceled) {
+		t.Errorf("work goes on after it was stopped: %v", err)
+	}
 }
 
 func TestTwoAtOnceAndOneThatStops(t *testing.T) {

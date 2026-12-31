@@ -1,13 +1,13 @@
 package packages
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"net/url"
 	"os"
 	"os/exec"
@@ -15,7 +15,11 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
+
+	"github.com/BurntSushi/toml"
 )
 
 // Source is where packages come from: PyPI, or the one that an administrator set.
@@ -29,9 +33,9 @@ type Source struct {
 
 // Package is one of an exact list.
 type Package struct {
-	Name    string   `json:"name"`
-	Version string   `json:"version"`
-	Hashes  []string `json:"hashes"` // sha256 of each file that would do
+	Name    string `json:"name"`
+	Version string `json:"version"`
+	Hash    string `json:"sha256"` // of the one file that fits here
 }
 
 // Store fetches packages with uv, and keeps finished sets. Folder has:
@@ -47,10 +51,18 @@ type Store struct {
 	Gateway string // host:port. Without it, uv has no way out.
 	Most    int64  // bytes for everything
 	MostSet int64  // and for one set
+	Spare   uint64 // bytes of the disk that stay free for everything else
 
 	turn chan struct{} // one download at a time, so that the limits hold
 	now  func() time.Time
+
+	cleaning sync.WaitGroup
 }
+
+const (
+	mostFiles   = 200_000 // in one set
+	longestList = 4 << 20
+)
 
 var (
 	// ErrInvalid is for what can't be asked for, and says why.
@@ -90,7 +102,13 @@ func (s *Store) alone(ctx context.Context, do func(work string) error) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(work)
+	defer func() {
+		// Aside, so that a large one doesn't keep others waiting.
+		old := work + ".old"
+		if os.Rename(work, old) == nil {
+			s.cleaning.Go(func() { _ = os.RemoveAll(old) })
+		}
+	}()
 	return do(work)
 }
 
@@ -101,28 +119,42 @@ func (s *Store) Resolve(ctx context.Context, from Source, wants []Want, before [
 		return nil, nil
 	}
 	return all, s.alone(ctx, func(work string) error {
-		var in, keep, out bytes.Buffer
-		for _, w := range wants {
-			fmt.Fprintln(&in, w.Line)
-		}
-		// uv takes the versions in this file if they fit, and others if not.
-		if len(before) > 0 {
-			text, err := lines(before)
-			if err != nil {
-				return err
-			}
-			keep.WriteString(text)
-		}
-		list, exact := filepath.Join(work, "in.txt"), filepath.Join(work, "out.txt")
-		if err := errors.Join(os.WriteFile(list, in.Bytes(), 0o600), os.WriteFile(exact, keep.Bytes(), 0o600)); err != nil {
+		if err := s.makeRoom(ctx, work, s.finding()); err != nil {
 			return err
 		}
-		args := []string{"pip", "compile", "--generate-hashes", "--no-header", "--no-annotate", "--output-file", exact}
+		var in strings.Builder
+		for _, w := range wants {
+			in.WriteString(w.Line + "\n")
+		}
+		// uv takes the versions in this file if they fit, and others if not.
+		list, exact := filepath.Join(work, "in.txt"), filepath.Join(work, "pylock.toml")
+		if len(before) > 0 {
+			if _, err := lines(before); err != nil {
+				return err
+			}
+			keep := "lock-version = \"1.0\"\ncreated-by = \"datawell\"\n"
+			for _, p := range before {
+				keep += fmt.Sprintf("[[packages]]\nname = %q\nversion = %q\n", p.Name, p.Version)
+			}
+			if err := os.WriteFile(exact, []byte(keep), 0o600); err != nil {
+				return err
+			}
+		}
+		if err := os.WriteFile(list, []byte(in.String()), 0o600); err != nil {
+			return err
+		}
+		// This format names one file for each package: the one that fits here.
+		args := []string{"pip", "compile", "--format", "pylock.toml", "--no-header", "--output-file", exact}
 		if from.Age > 0 {
 			args = append(args, "--exclude-newer", s.now().Add(-from.Age).UTC().Format(time.RFC3339))
 		}
-		if err := s.uv(ctx, work, from, &out, append(args, list)...); err != nil {
+		if err := s.uv(ctx, work, s.finding(), from, append(args, list)...); err != nil {
 			return err
+		}
+		if at, err := os.Stat(exact); err != nil {
+			return err
+		} else if at.Size() > longestList {
+			return invalid("these packages need too many others")
 		}
 		text, err := os.ReadFile(exact)
 		if err != nil {
@@ -144,39 +176,36 @@ var (
 func lines(all []Package) (string, error) {
 	var out strings.Builder
 	for _, p := range all {
-		if !exactName.MatchString(p.Name) || !exactVersion.MatchString(p.Version) || len(p.Hashes) == 0 {
+		if !exactName.MatchString(p.Name) || !exactVersion.MatchString(p.Version) || !exactHash.MatchString(p.Hash) {
 			return "", invalid(fmt.Sprintf("the exact list has a package that isn't valid: %q", short(p.Name)))
 		}
-		out.WriteString(p.Name + "==" + p.Version)
-		for _, h := range p.Hashes {
-			if !exactHash.MatchString(h) {
-				return "", invalid(fmt.Sprintf("the exact list has a checksum of %s that isn't valid", p.Name))
-			}
-			out.WriteString(" --hash=sha256:" + h)
-		}
-		out.WriteString("\n")
+		out.WriteString(p.Name + "==" + p.Version + " --hash=sha256:" + p.Hash + "\n")
 	}
 	return out.String(), nil
 }
 
 // parse reads what uv wrote, and takes nothing but names, versions and checksums.
 func parse(text string) (all []Package, err error) {
-	for line := range strings.SplitSeq(strings.ReplaceAll(text, "\\\n", " "), "\n") {
-		words := strings.Fields(line)
-		if len(words) == 0 {
-			continue
+	var in struct {
+		Packages []struct {
+			Name, Version string
+			Wheels        []wheel
 		}
-		name, version, _ := strings.Cut(words[0], "==")
-		p := Package{Name: name, Version: version}
-		for _, w := range words[1:] {
-			hash, ok := strings.CutPrefix(w, "--hash=sha256:")
-			if !ok {
-				return nil, fmt.Errorf("uv wrote a line that isn't understood: %q", short(line))
-			}
-			p.Hashes = append(p.Hashes, hash)
+	}
+	if _, err := toml.Decode(text, &in); err != nil {
+		return nil, fmt.Errorf("uv wrote a list that isn't understood: %w", err)
+	}
+	for _, p := range in.Packages {
+		if len(p.Wheels) == 0 {
+			return nil, invalid(fmt.Sprintf("the package source has no ready-built file for %q", short(p.Name)))
 		}
-		slices.Sort(p.Hashes)
-		all = append(all, p)
+		// All of them fit here. Only one is written down, or the source could later give
+		// another one.
+		best := slices.MaxFunc(p.Wheels, compareWheels)
+		if best.Hashes["sha256"] == "" {
+			return nil, invalid(fmt.Sprintf("the package source gives no checksum for %q", short(p.Name)))
+		}
+		all = append(all, Package{Name: p.Name, Version: p.Version, Hash: best.Hashes["sha256"]})
 	}
 	slices.SortFunc(all, func(a, b Package) int { return strings.Compare(a.Name, b.Name) })
 	_, err = lines(all)
@@ -250,7 +279,7 @@ func (s *Store) Give(ctx context.Context, from Source, all []Package, environmen
 		}
 		// Links take no space, and stay when the shared set goes.
 		linked := filepath.Join(work, "linked")
-		if err := link(set, linked); err != nil {
+		if err := link(ctx, set, linked); err != nil {
 			return err
 		}
 		return os.Rename(linked, filepath.Join(own, key))
@@ -258,7 +287,7 @@ func (s *Store) Give(ctx context.Context, from Source, all []Package, environmen
 }
 
 func (s *Store) fetch(ctx context.Context, from Source, all []Package, work, set string) error {
-	if err := s.makeRoom(work); err != nil {
+	if err := s.makeRoom(ctx, work, 2*s.MostSet); err != nil {
 		return err
 	}
 	text, err := lines(all)
@@ -269,16 +298,20 @@ func (s *Store) fetch(ctx context.Context, from Source, all []Package, work, set
 	if err := errors.Join(os.WriteFile(list, []byte(text), 0o600), os.Mkdir(made, 0o755)); err != nil {
 		return err
 	}
-	var out bytes.Buffer
 	// Nothing here runs a package's code: installing a wheel only unpacks it.
-	if err := s.uv(ctx, work, from, &out, "pip", "install", "--require-hashes", "--no-deps", "--no-compile-bytecode", "--link-mode", "copy", "--target", made, "--requirements", list); err != nil {
+	if err := s.uv(ctx, work, 2*s.MostSet, from, "pip", "install", "--require-hashes", "--no-deps", "--no-compile-bytecode", "--link-mode", "copy", "--target", made, "--requirements", list); err != nil {
 		return err
 	}
 	// uv's own, which everyone could write to.
 	if err := os.Remove(filepath.Join(made, ".lock")); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	if err := settle(made); err != nil {
+	if used, files, err := size(ctx, made, mostFiles); err != nil {
+		return err
+	} else if used > s.MostSet || files > mostFiles {
+		return s.large()
+	}
+	if err := settle(ctx, made); err != nil {
 		return err
 	}
 	return os.Rename(made, set)
@@ -286,9 +319,9 @@ func (s *Store) fetch(ctx context.Context, from Source, all []Package, work, set
 
 // settle makes everything readable for environments, and refuses what isn't an
 // ordinary file or folder: a link could lead out of the set.
-func settle(folder string) error {
+func settle(ctx context.Context, folder string) error {
 	return filepath.WalkDir(folder, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
+		if err := errors.Join(err, ctx.Err()); err != nil {
 			return err
 		}
 		switch {
@@ -305,9 +338,9 @@ func settle(folder string) error {
 	})
 }
 
-func link(from, to string) error {
+func link(ctx context.Context, from, to string) error {
 	return filepath.WalkDir(from, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
+		if err := errors.Join(err, ctx.Err()); err != nil {
 			return err
 		}
 		inside, err := filepath.Rel(from, path)
@@ -322,7 +355,7 @@ func link(from, to string) error {
 }
 
 // uv runs uv, stops it when it takes too much room, and says why it failed.
-func (s *Store) uv(ctx context.Context, work string, from Source, out *bytes.Buffer, args ...string) error {
+func (s *Store) uv(ctx context.Context, work string, most int64, from Source, args ...string) error {
 	index, err := url.Parse(from.URL)
 	if err != nil || index.Scheme != "https" || index.Host == "" || index.User != nil || index.RawQuery != "" || index.Fragment != "" {
 		return invalid("the package source needs an address such as https://pypi.org/simple")
@@ -340,8 +373,9 @@ func (s *Store) uv(ctx context.Context, work string, from Source, out *bytes.Buf
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	c := exec.CommandContext(ctx, s.UV, append(args, "--no-config", "--no-sources", "--only-binary", ":all:", "--python", s.Python)...)
-	c.Dir, c.Stdout, c.Stderr, c.WaitDelay = work, out, out, 5*time.Second
+	c := exec.CommandContext(ctx, s.UV, append(args, "--quiet", "--no-config", "--no-sources", "--only-binary", ":all:", "--python", s.Python)...)
+	out := &start{most: 64 << 10}
+	c.Dir, c.Stdout, c.Stderr, c.WaitDelay = work, nil, out, 5*time.Second
 	// All that it gets. The source with its password isn't an argument, because
 	// other programs can see those.
 	c.Env = []string{
@@ -352,21 +386,16 @@ func (s *Store) uv(ctx context.Context, work string, from Source, out *bytes.Buf
 	if own := os.Getenv("SSL_CERT_FILE"); own != "" {
 		c.Env = append(c.Env, "SSL_CERT_FILE="+own)
 	}
-	errLarge := invalid(fmt.Sprintf("these packages need more than %d MB", s.MostSet>>20))
 	watched := make(chan struct{})
 	go func() {
 		defer close(watched)
-		for over := 0; ; {
+		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(250 * time.Millisecond):
-				// The downloads and the unpacked set together. Files that are moved
-				// meanwhile can count twice, so once isn't enough.
-				if used, _ := size(work); used <= 2*s.MostSet {
-					over = 0
-				} else if over++; over == 3 {
-					cancel(errLarge)
+			case <-time.After(100 * time.Millisecond):
+				if err := s.within(ctx, work, most); err != nil {
+					cancel(err)
 				}
 			}
 		}
@@ -375,53 +404,98 @@ func (s *Store) uv(ctx context.Context, work string, from Source, out *bytes.Buf
 	why := context.Cause(ctx)
 	cancel(nil)
 	<-watched
-	if used, _ := size(filepath.Join(work, "set")); used > s.MostSet {
-		why = errLarge
-	}
 	if why != nil {
 		return why
 	}
 	var ended *exec.ExitError
 	if errors.As(err, &ended) {
-		return invalid(said(out.String(), index, proxy))
+		return invalid(said(string(out.kept)))
 	}
 	return err
 }
 
-// said is uv's explanation without anything secret.
-func said(text string, secret *url.URL, proxy string) string {
-	hide := []string{secret.String(), proxy}
-	if p, ok := secret.User.Password(); ok && p != "" {
-		hide = append(hide, p, url.QueryEscape(p), url.PathEscape(p), strings.TrimPrefix(url.UserPassword("", p).String(), ":"))
-	}
-	for _, h := range hide {
-		text = strings.ReplaceAll(text, h, "…")
-	}
-	text = strings.TrimSpace(text)
+// start keeps the beginning of what a program writes, and drops the rest.
+type start struct {
+	kept []byte
+	most int
+}
+
+func (s *start) Write(p []byte) (int, error) {
+	s.kept = append(s.kept, p[:min(len(p), s.most-len(s.kept))]...)
+	return len(p), nil
+}
+
+var signIn = regexp.MustCompile(`//[^/\s]*@`)
+
+// said is uv's explanation, without what stands before the @ in an address. It
+// doesn't look for the password itself: then someone could ask for a package named
+// like a guess, and see whether the name disappears.
+func said(text string) string {
+	text = strings.TrimSpace(signIn.ReplaceAllString(text, "//…@"))
 	if r := []rune(text); len(r) > 2000 {
 		text = string(r[:2000]) + "…"
 	}
 	return text
 }
 
-func size(folder string) (all int64, err error) {
-	return all, filepath.WalkDir(folder, func(_ string, d fs.DirEntry, err error) error {
-		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				return nil // gone in between
+// within checks what one request has taken so far, and what the disk has left.
+func (s *Store) within(ctx context.Context, work string, most int64) error {
+	var disk syscall.Statfs_t
+	if err := syscall.Statfs(work, &disk); err != nil {
+		return err
+	}
+	if disk.Bavail*uint64(disk.Bsize) < s.Spare {
+		return ErrFull
+	}
+	used, files, err := size(ctx, work, 2*mostFiles)
+	if err != nil {
+		return err
+	}
+	if used > most || files > 2*mostFiles {
+		return s.large()
+	}
+	return nil
+}
+
+// finding is the room for finding versions, which reads only descriptions. Fetching
+// needs twice a set: for the downloads, and for what is unpacked.
+func (s *Store) finding() int64 { return min(s.MostSet, 512<<20) }
+
+func (s *Store) large() error {
+	return invalid(fmt.Sprintf("these packages need more than %d MB or %d files", s.MostSet>>20, mostFiles))
+}
+
+// size says how much of the disk a folder takes. It stops soon after most files.
+func size(ctx context.Context, folder string, most int) (all int64, files int, err error) {
+	seen := map[uint64]bool{} // a file that is moved meanwhile counts once
+	err = filepath.WalkDir(folder, func(_ string, d fs.DirEntry, err error) error {
+		if err == nil {
+			err = ctx.Err()
+		}
+		if err == nil {
+			var at fs.FileInfo
+			if at, err = d.Info(); err == nil {
+				if on, ok := at.Sys().(*syscall.Stat_t); ok && !seen[on.Ino] {
+					seen[on.Ino] = true
+					files++
+					all += max(on.Blocks*512, at.Size())
+				}
 			}
-			return err
 		}
-		if at, err := d.Info(); err == nil && d.Type().IsRegular() {
-			all += at.Size()
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil // gone in between
 		}
-		return nil
+		if err == nil && files > most {
+			return fs.SkipAll
+		}
+		return err
 	})
+	return all, files, err
 }
 
 // makeRoom removes sets that no environment has, the one that was unused longest
-// first, until a set of the largest size would fit.
-func (s *Store) makeRoom(work string) error {
+// first, until there is room for what is needed.
+func (s *Store) makeRoom(ctx context.Context, work string, need int64) error {
 	type set struct {
 		key  string
 		used time.Time
@@ -446,7 +520,7 @@ func (s *Store) makeRoom(work string) error {
 		if err != nil {
 			return err
 		}
-		n, err := size(filepath.Join(s.Folder, "sets", d.Name()))
+		n, _, err := size(ctx, filepath.Join(s.Folder, "sets", d.Name()), math.MaxInt)
 		if err != nil {
 			return err
 		}
@@ -456,8 +530,7 @@ func (s *Store) makeRoom(work string) error {
 		}
 	}
 	slices.SortFunc(free, func(a, b set) int { return a.used.Compare(b.used) })
-	// Downloads need as much again until the set is finished.
-	for ; taken+2*s.MostSet > s.Most; free = free[1:] {
+	for ; taken+need > s.Most; free = free[1:] {
 		if len(free) == 0 {
 			return ErrFull
 		}

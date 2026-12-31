@@ -52,9 +52,10 @@ func TestTheServersSide(t *testing.T) {
 	if _, err := c.Give(ctx, from, all, "../sets"); !errors.Is(err, ErrInvalid) {
 		t.Errorf("another folder gives %v", err)
 	}
-	s.Most = 1
 	x.add("rug", "1.0", nil, nil)
-	if _, err := c.Give(ctx, from, s.must(t, from, nil, "rug"), "ada"); !errors.Is(err, ErrFull) {
+	rug := s.must(t, from, nil, "rug")
+	s.Most = 1
+	if _, err := c.Give(ctx, from, rug, "ada"); !errors.Is(err, ErrFull) {
 		t.Errorf("a full store gives %v", err)
 	}
 }

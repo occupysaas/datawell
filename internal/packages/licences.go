@@ -100,7 +100,7 @@ func expression(text string) Kind {
 		if next() == "WITH" {
 			at++
 			// It allows any use of what a compiler puts into programs.
-			if kind == Copyleft && strings.HasPrefix(next(), "GCC-EXCEPTION-") {
+			if strings.HasPrefix(word, "GPL-") && next() == "GCC-EXCEPTION-3.1" {
 				kind = Open
 			}
 			at++
@@ -163,11 +163,22 @@ func licence(metadata io.Reader) (l Licence) {
 	var free string
 	in := bufio.NewScanner(metadata)
 	in.Buffer(nil, 1<<20)
-	for in.Scan() {
-		line := in.Text()
-		if line == "" {
-			break // the description follows, where an author may write anything
+	var fields []string
+	for in.Scan() && in.Text() != "" { // then the description, where an author may write anything
+		if line := in.Text(); len(fields) > 0 && (line[0] == ' ' || line[0] == '\t') {
+			fields[len(fields)-1] += " " + strings.TrimSpace(line)
+		} else {
+			fields = append(fields, line)
 		}
+		if len(fields) > 10_000 {
+			return l
+		}
+	}
+	if in.Err() != nil {
+		return l
+	}
+	stated := 0
+	for _, line := range fields {
 		field, value, _ := strings.Cut(line, ":")
 		value = strings.TrimSpace(value)
 		switch strings.ToLower(field) {
@@ -177,6 +188,7 @@ func licence(metadata io.Reader) (l Licence) {
 			l.Version = value
 		case "license-expression":
 			l.Licence = value
+			stated++
 		case "license":
 			free = value
 		case "classifier":
@@ -186,6 +198,7 @@ func licence(metadata io.Reader) (l Licence) {
 		}
 	}
 	switch {
+	case stated > 1: // which one counts?
 	case l.Licence != "":
 		l.Kind = expression(l.Licence)
 	default:
