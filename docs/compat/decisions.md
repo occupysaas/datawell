@@ -36,7 +36,10 @@ Where the [permitted sources](../../CLEAN_ROOM.md#permitted-sources) leave somet
 | Versions | One. It is also given to programs that ask for one with long support. |
 | Who may create one | Administrators, and whoever has `allow-cluster-create`. Only administrators can make one for someone else. |
 | Permission to attach | It shows the cluster and how it is doing. Code of a second person never runs in it. |
-| Settings that DataWell can't honor | Refused, with the name of the setting. This includes `autotermination_minutes` until K2. |
+| Settings that DataWell can't honor | Refused, with the name of the setting. |
+| A cluster without `autotermination_minutes` | It stops after the server's idle time, usually 60 minutes, and the answer says so. The client library says that such a cluster never stops. `DATAWELL_IDLE_MINUTES=0` does the same here. `0` for one cluster means never. |
+| No room for another | It is `PENDING` until there is, for up to 30 minutes, and `state_message` says why. Then it ends with `CLUSTER_OPERATION_TIMEOUT`. Meanwhile, a cluster that was idle for 10 minutes can end to make room, with `INACTIVITY`, unless its own number is `0`. |
+| A size that this server never has room for | Refused. |
 | Editing a running cluster | It starts again if its size or person changes. A new name alone doesn't interrupt it. |
 | Someone's account is turned off | Their clusters stop, usually within 15 seconds. |
 | Who may do what with one | `CAN_ATTACH_TO` to see it, `CAN_RESTART` to start and terminate it, `CAN_MANAGE` to change or delete it and take it over. Only administrators can give it to someone else. |

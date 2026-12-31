@@ -61,6 +61,7 @@ var (
 	errMissing = errors.New("there is no such environment")
 	errInvalid = errors.New("an environment needs a valid ID and size")
 	errFull    = errors.New("no more environments fit")
+	errLarge   = errors.New("this machine is too small for an environment of that size")
 	errBusy    = errors.New("the environment has too many connections")
 )
 
@@ -72,6 +73,7 @@ type Config struct {
 	Runtime string       // such as runsc for gVisor. Empty means Docker's usual one
 	Range   netip.Prefix // where the networks get their addresses
 	Max     int          // how many environments may exist
+	Memory  int64        // MiB for all of them together. 0 means three quarters of the machine's.
 }
 
 // Environment is what others may know about one.
@@ -109,7 +111,7 @@ func (r *Runner) alone(ctx context.Context, do func(ctx context.Context) error) 
 
 // New returns a runner, if Docker is there and new enough.
 func New(ctx context.Context, c Config) (*Runner, error) {
-	if !validID.MatchString(c.Install) || c.Image == "" || c.Max < 1 || !c.Range.Addr().Is4() || c.Range.Bits() > rangeBits || c.Range != c.Range.Masked() {
+	if !validID.MatchString(c.Install) || c.Image == "" || c.Max < 1 || c.Memory < 0 || !c.Range.Addr().Is4() || c.Range.Bits() > rangeBits || c.Range != c.Range.Masked() {
 		return nil, errors.New("the runner needs a name, an image, a limit and a range of IPv4 addresses such as 10.213.0.0/16")
 	}
 	r := &Runner{
@@ -119,6 +121,7 @@ func New(ctx context.Context, c Config) (*Runner, error) {
 	}
 	var info struct {
 		Runtimes map[string]any
+		MemTotal int64
 	}
 	if err := r.docker.call(ctx, http.MethodGet, "/info", nil, nil, &info); err != nil {
 		return nil, fmt.Errorf("asking Docker, which must be version 28 or later: %w", err)
@@ -126,6 +129,12 @@ func New(ctx context.Context, c Config) (*Runner, error) {
 	// Never fall back to weaker isolation than was asked for.
 	if _, known := info.Runtimes[c.Runtime]; c.Runtime != "" && !known {
 		return nil, fmt.Errorf("Docker has no runtime %q", c.Runtime)
+	}
+	if r.Memory == 0 {
+		r.Memory = info.MemTotal >> 20 * 3 / 4
+	}
+	if len(r.Sizes()) == 0 {
+		return nil, fmt.Errorf("environments may use %d MB together, and the smallest needs %d", r.Memory, sizes["small"].memory)
 	}
 	return r, nil
 }
@@ -146,6 +155,11 @@ func describe(c container) Environment {
 		state = "starting"
 	}
 	return Environment{ID: c.Labels[environmentLabel], Size: c.Labels[sizeLabel], State: state}
+}
+
+// Sizes names those that fit when nothing else runs.
+func (r *Runner) Sizes() []string {
+	return slices.DeleteFunc(slices.Sorted(maps.Keys(sizes)), func(name string) bool { return sizes[name].memory > r.Memory })
 }
 
 // List returns every environment.
@@ -199,6 +213,9 @@ func (r *Runner) start(ctx context.Context, id, wanted string) (Environment, err
 	if !ok || !validID.MatchString(id) {
 		return Environment{}, errInvalid
 	}
+	if limits.memory > r.Memory {
+		return Environment{}, errLarge
+	}
 	// Nothing is being made now, so what was made and never started is left over.
 	if err := r.removeUnstarted(ctx); err != nil {
 		return Environment{}, err
@@ -215,7 +232,13 @@ func (r *Runner) start(ctx context.Context, id, wanted string) (Environment, err
 		if err := r.remove(ctx, id); err != nil {
 			return Environment{}, err
 		}
-	case len(all) >= r.Max:
+		all = slices.Delete(all, at, at+1)
+	}
+	taken := limits.memory
+	for _, e := range all {
+		taken += sizes[e.Size].memory
+	}
+	if len(all) >= r.Max || taken > r.Memory {
 		return Environment{}, errFull
 	}
 	if err := r.create(ctx, id, wanted, limits); err != nil {

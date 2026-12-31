@@ -88,6 +88,9 @@ Settings, from the environment:
   DATAWELL_NOTIFICATION_NETWORKS  private networks that webhooks may reach, such as 10.1.0.0/16
   DATAWELL_RUNNER_SOCKET       socket file of the runner, which starts environments for people's code;
                                   without it no code runs. docs/user-code.md has the rules
+  DATAWELL_IDLE_MINUTES        after how many minutes an unused cluster stops, from 10 to 43200, or 0 for
+                                  never (default 60); a cluster can have a number of its own
+  DATAWELL_MAX_RUN_HOURS       how long one query or cell may run, from 1 to 720 hours (default 24)
   DATAWELL_CATALOG_URL         address of Unity Catalog, such as http://catalog:8080; without it
                                   catalog operations answer that the catalog isn't set up
   DATAWELL_CATALOG_ISSUER      issuer address written into catalog identity tokens, such as http://datawell:8080
@@ -248,6 +251,10 @@ func run(ctx context.Context, ready func(address string)) error {
 	if socket := os.Getenv("DATAWELL_RUNNER_SOCKET"); socket != "" {
 		environments = runner.Client{Socket: socket}
 	}
+	limits, err := clusterLimits()
+	if err != nil {
+		return err
+	}
 	catClient, policyAddr, err := catalogClient(db, site)
 	if err != nil {
 		return err
@@ -262,7 +269,7 @@ func run(ctx context.Context, ready func(address string)) error {
 	}
 	messages := &notifications.Service{DB: db, Mail: sender, Key: key, Networks: private, URL: site}
 	handler, err := server.New(server.Config{
-		App: web.Dist(), DB: db, URL: site, Mail: sender, OIDC: providers, S3: bucket, Proxies: proxies, Runner: environments, Notifications: messages, Catalog: catClient,
+		App: web.Dist(), DB: db, URL: site, Mail: sender, OIDC: providers, S3: bucket, Proxies: proxies, Runner: environments, Limits: limits, Notifications: messages, Catalog: catClient,
 	})
 	if err != nil {
 		return err
@@ -287,7 +294,7 @@ func run(ctx context.Context, ready func(address string)) error {
 	})
 	work.Go(func() { stored.Run(working) })
 	work.Go(func() { messages.Run(working) })
-	work.Go(func() { (&compute.Service{DB: db, Runner: environments}).Run(working) })
+	work.Go(func() { (&compute.Service{DB: db, Runner: environments, Limits: limits}).Run(working) })
 	srv := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
@@ -454,4 +461,25 @@ func readSecret(in *os.File, out io.Writer, prompt string) (string, error) {
 		err = nil
 	}
 	return strings.TrimRight(line, "\r\n"), err
+}
+
+// clusterLimits reads the settings for clusters.
+func clusterLimits() (compute.Limits, error) {
+	number := func(name string, usual int, valid func(int) bool, must string) (int, error) {
+		text := os.Getenv(name)
+		if text == "" {
+			return usual, nil
+		}
+		n, err := strconv.Atoi(text)
+		if err != nil || !valid(n) {
+			return 0, fmt.Errorf("%s must be %s", name, must)
+		}
+		return n, nil
+	}
+	idle, err := number("DATAWELL_IDLE_MINUTES", 60, compute.ValidIdle, "between 10 and 43200, or 0 for never")
+	if err != nil {
+		return compute.Limits{}, err
+	}
+	hours, err := number("DATAWELL_MAX_RUN_HOURS", 24, func(n int) bool { return n >= 1 && n <= 720 }, "between 1 and 720")
+	return compute.Limits{IdleMinutes: idle, MaxRun: time.Duration(hours) * time.Hour}, err
 }

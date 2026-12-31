@@ -45,6 +45,10 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("DATAWELL_RUNNER_MAX: %w", err)
 	}
+	memory, err := strconv.ParseInt(setting("MEMORY", "0"), 10, 64)
+	if err != nil {
+		return fmt.Errorf("DATAWELL_RUNNER_MEMORY, in MB: %w", err)
+	}
 	r, err := runner.New(ctx, runner.Config{
 		Docker:  setting("DOCKER", "/var/run/docker.sock"),
 		Install: setting("INSTALL", "main"),
@@ -52,6 +56,7 @@ func run() error {
 		Runtime: setting("RUNTIME", ""),
 		Range:   addresses,
 		Max:     most,
+		Memory:  memory,
 	})
 	if err != nil {
 		return err

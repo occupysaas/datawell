@@ -92,7 +92,7 @@ func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch call := r.Method + " " + path; {
 	case call == "GET /info":
-		say(200, map[string]any{"Runtimes": map[string]any{"runc": struct{}{}, "runsc": struct{}{}}})
+		say(200, map[string]any{"Runtimes": map[string]any{"runc": struct{}{}, "runsc": struct{}{}}, "MemTotal": 32 << 30})
 	case call == "GET /containers/json":
 		var filter struct{ Label []string }
 		_ = json.Unmarshal([]byte(r.URL.Query().Get("filters")), &filter)
@@ -472,6 +472,8 @@ func TestSettings(t *testing.T) {
 		"a tiny range":       func(c *Config) { c.Range = netip.MustParsePrefix("10.0.0.0/30") },
 		"an odd range":       func(c *Config) { c.Range = netip.MustParsePrefix("10.0.0.1/16") },
 		"no limit":           func(c *Config) { c.Max = 0 },
+		"memory for none":    func(c *Config) { c.Memory = 3071 },
+		"negative memory":    func(c *Config) { c.Memory = -1 },
 	} {
 		config := r.Config
 		change(&config)
@@ -625,4 +627,30 @@ func TestDockersFrames(t *testing.T) {
 			t.Errorf("%s: %q, %v", name, got, err)
 		}
 	}
+}
+
+func TestMemoryIsCountedTogether(t *testing.T) {
+	_, r, client := setup(t, 10) // three quarters of 32 GB
+	start := func(id, size string, want error) {
+		t.Helper()
+		if _, err := client.Start(t.Context(), id, size); !errors.Is(err, want) {
+			t.Errorf("%s gives %v, not %v", id, err, want)
+		}
+	}
+	start("ada", "large", nil)
+	start("ben", "medium", nil)
+	start("cleo", "medium", nil)
+	start("dov", "small", ErrFull)
+	start("ben", "medium", nil) // it runs already
+	if err := client.Stop(t.Context(), "ben"); err != nil {
+		t.Fatal(err)
+	}
+	start("eli", "large", ErrFull)
+	start("dov", "small", nil)
+
+	r.Memory = 7 << 10
+	if got, err := client.Sizes(t.Context()); err != nil || !slices.Equal(got, []string{"medium", "small"}) {
+		t.Errorf("sizes = %v, %v", got, err)
+	}
+	start("eli", "large", ErrLarge)
 }

@@ -26,6 +26,17 @@ type pretendRunner struct {
 	asked []string
 	err   error
 	slow  time.Duration // to make changes overlap
+	room  int           // how many fit, or 0 for any number
+	fits  []string      // sizes, or nil for all
+}
+
+func (p *pretendRunner) Sizes(context.Context) ([]string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.fits != nil {
+		return p.fits, p.err
+	}
+	return []string{"small", "medium", "large"}, p.err
 }
 
 func (p *pretendRunner) List(context.Context) (all []runner.Environment, err error) {
@@ -46,6 +57,9 @@ func (p *pretendRunner) Start(_ context.Context, id, size string) (runner.Enviro
 	}
 	if e, ok := p.env[id]; ok {
 		return e, nil // as the real one does
+	}
+	if p.room > 0 && len(p.env) >= p.room {
+		return runner.Environment{}, runner.ErrFull
 	}
 	p.asked = append(p.asked, "start "+size)
 	p.env[id] = runner.Environment{ID: id, Size: size, State: "running"}
@@ -308,7 +322,7 @@ func TestWhatDataWellCantDoIsRefused(t *testing.T) {
 	t.Parallel()
 	_, p, _, mei, _ := newComputeSite(t)
 	for _, extra := range []string{
-		`"num_workers":2`, `"autoscale":{"min_workers":1,"max_workers":3}`, `"autotermination_minutes":30`, `"node_type_id":"i3.xlarge"`,
+		`"num_workers":2`, `"autoscale":{"min_workers":1,"max_workers":3}`, `"autotermination_minutes":9`, `"autotermination_minutes":43201`, `"autotermination_minutes":"30"`, `"autotermination_minutes":-1`, `"node_type_id":"i3.xlarge"`,
 		`"driver_node_type_id":"large","node_type_id":"small"`, `"docker_image":{"url":"example.com/x"}`, `"init_scripts":[{"workspace":{"destination":"/x"}}]`,
 		`"spark_env_vars":{"A":"b"}`, `"spark_conf":{"spark.driver.extraJavaOptions":"-Dx"}`, `"spark_conf":{"spark.master":"spark://other:7077"}`,
 		`"data_security_mode":"USER_ISOLATION"`, `"ssh_public_keys":["ssh-ed25519 AAAA"]`, `"cluster_name":7`, `"made_up":true`, `"single_user_name":["mei@example.com"]`,
@@ -329,10 +343,6 @@ func TestWhatDataWellCantDoIsRefused(t *testing.T) {
 func TestWhenTheRunnerFails(t *testing.T) {
 	t.Parallel()
 	s, p, _, mei, _ := newComputeSite(t)
-	p.set(runner.ErrFull)
-	if got := mei.want(400, "POST", clusterPath+"create", `{`+version+`}`).at("error_code"); got != "QUOTA_EXCEEDED" {
-		t.Errorf("full gives %v", got)
-	}
 	p.set(errors.New("secret detail"))
 	if got := fmt.Sprint(mei.want(503, "POST", clusterPath+"create", `{`+version+`}`).body); strings.Contains(got, "secret") {
 		t.Errorf("it says %s", got)

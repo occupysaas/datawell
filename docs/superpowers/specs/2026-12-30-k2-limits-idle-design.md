@@ -1,6 +1,6 @@
 # K2: Limits, a queue, and stopping when idle
 
-Status: proposed. This page is both spec and plan. Item: [K2](../../paths/k2-limits-idle.md).
+Status: approved by the maintainer in conversation (2026-12-30). This page is both spec and plan. Item: [K2](../../paths/k2-limits-idle.md).
 
 ## Intent
 
@@ -31,7 +31,8 @@ How DataWell knows that an environment is idle:
 - **While someone waits, an environment that was idle for 10 minutes makes room,** the one that was idle longest first. One set to `0` is never stopped for that.
 - **After 30 minutes the wait ends** with a message that says so. Stopping or deleting the cluster ends it too, and so does turning off its person's account.
 - **Full** means the number of environments (`DATAWELL_RUNNER_MAX`), or their memory together. The runner allows three quarters of the machine's memory. `DATAWELL_RUNNER_MEMORY` changes that. A size that could never fit is refused at once.
-- **A small one never overtakes a large one** that came earlier, or the large one might wait forever.
+- **A small one never overtakes a large one** that came earlier, or the large one might wait forever. Only a cluster that had room and starts again goes first.
+- **Who starts one and is first in the queue hears at once if it fails.** For the others it is tried again.
 - **The queue is in PostgreSQL,** so it survives a restart, and several servers share it.
 
 ### Time

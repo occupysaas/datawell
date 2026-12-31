@@ -46,6 +46,8 @@ type Config struct {
 	Notifications *notifications.Service
 	// Runner starts environments. Nil means that running code isn't set up.
 	Runner compute.Runner
+	// Limits are those for clusters.
+	Limits compute.Limits
 	// Catalog talks to Unity Catalog. Nil means that the catalog isn't set up.
 	Catalog *catalog.Client
 }
@@ -95,7 +97,7 @@ func New(c Config) (http.Handler, error) {
 	(&people.Service{DB: c.DB, Auth: accounts}).Routes(mux)
 	(&scim.Service{DB: c.DB, Auth: accounts}).Routes(mux)
 	(&access.Service{DB: c.DB, Auth: accounts}).Routes(mux)
-	(&compute.Service{DB: c.DB, Auth: accounts, Runner: c.Runner}).Routes(mux)
+	(&compute.Service{DB: c.DB, Auth: accounts, Runner: c.Runner, Limits: c.Limits}).Routes(mux)
 	(&workspace.Service{DB: c.DB, Auth: accounts}).Routes(mux)
 	(&catalog.Service{DB: c.DB, Auth: accounts, Client: c.Catalog}).Routes(mux)
 	if c.Catalog != nil && c.Catalog.Keys != nil {
