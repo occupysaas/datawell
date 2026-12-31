@@ -1,15 +1,11 @@
 package spark
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
 	"strings"
 
-	"github.com/apache/arrow-go/v18/arrow/array"
-	"github.com/apache/arrow-go/v18/arrow/ipc"
-	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/occupysaas/datawell/internal/spark/connect"
 )
 
@@ -19,84 +15,6 @@ func isEnd(err error) bool { return errors.Is(err, io.EOF) }
 type reader struct {
 	columns, bytes, used int
 	rows                 [][]*string
-}
-
-// limited refuses to make room for more than left, because a small message can claim to
-// hold a lot.
-type limited struct {
-	memory.Allocator
-	left int
-}
-
-func (l *limited) take(n int) {
-	if l.left -= n; n < 0 || l.left < 0 {
-		panic(ErrTooLarge)
-	}
-}
-
-func (l *limited) Allocate(n int) []byte {
-	l.take(n)
-	return l.Allocator.Allocate(n)
-}
-
-func (l *limited) Reallocate(n int, b []byte) []byte {
-	l.take(max(n-len(b), 0))
-	return l.Allocator.Reallocate(n, b)
-}
-
-// read adds one batch in Arrow's format. The library panics on some invalid ones.
-func (r *reader) read(data []byte) (err error) {
-	defer func() {
-		switch p := recover().(type) {
-		case nil:
-		case error:
-			if err = fmt.Errorf("Spark sent an invalid result: %w", p); errors.Is(p, ErrTooLarge) {
-				err = ErrTooLarge
-			}
-		default:
-			err = fmt.Errorf("Spark sent an invalid result: %v", p)
-		}
-	}()
-	in, err := ipc.NewReader(bytes.NewReader(data), ipc.WithAllocator(&limited{memory.DefaultAllocator, 4 * largestMessage}))
-	if err != nil {
-		return fmt.Errorf("Spark sent an invalid result: %w", err)
-	}
-	defer in.Release()
-	for in.Next() {
-		batch := in.RecordBatch()
-		if int(batch.NumCols()) != r.columns {
-			return errors.New("Spark sent a result with other columns than it said")
-		}
-		texts := make([]*array.String, r.columns)
-		for i := range texts {
-			var ok bool
-			if texts[i], ok = batch.Column(i).(*array.String); !ok {
-				return errors.New("Spark sent something else than text")
-			}
-		}
-		for i := range int(batch.NumRows()) {
-			row := make([]*string, r.columns)
-			for j, t := range texts {
-				r.used += 8 // so that many empty values count too
-				if t.IsNull(i) {
-					continue
-				}
-				value := t.Value(i)
-				if r.used += len(value); r.used > r.bytes {
-					return ErrTooLarge
-				}
-				row[j] = new(strings.ToValidUTF8(value, "\uFFFD"))
-			}
-			if r.used > r.bytes {
-				return ErrTooLarge
-			}
-			r.rows = append(r.rows, row)
-		}
-	}
-	if err := in.Err(); err != nil && !isEnd(err) {
-		return fmt.Errorf("Spark sent an invalid result: %w", err)
-	}
-	return nil
 }
 
 // column names a type as the compatible API does.
