@@ -4,9 +4,13 @@ WORKDIR /src
 COPY pom.xml ./
 # Spark brings its own Spark, Hadoop, Scala and logging files. javax.annotation-api
 # is CDDL or GPL, and nothing needs it to run.
-RUN mvn -B -ntp -q dependency:copy-dependencies -DincludeScope=runtime -DoutputDirectory=/jars \
-    -DexcludeGroupIds=org.apache.spark,org.scala-lang,org.slf4j,org.apache.logging.log4j \
-    -DexcludeArtifactIds=hadoop-client-api,hadoop-client-runtime,hadoop-common,javax.annotation-api
+# The site with these files can't always be reached, so this tries a few times.
+RUN for try in 1 2 3 4; do \
+      mvn -B -ntp -q dependency:copy-dependencies -DincludeScope=runtime -DoutputDirectory=/jars \
+        -DexcludeGroupIds=org.apache.spark,org.scala-lang,org.slf4j,org.apache.logging.log4j \
+        -DexcludeArtifactIds=hadoop-client-api,hadoop-client-runtime,hadoop-common,javax.annotation-api && exit 0; \
+      echo "Try $try failed"; sleep $((try * 15)); \
+    done; exit 1
 
 FROM docker.io/library/spark:4.3.0@sha256:69133d4a49a58b1e2738b24788ee885f6b9b6dd2388ff1b613ad1edde6a9b6d5 AS spark
 

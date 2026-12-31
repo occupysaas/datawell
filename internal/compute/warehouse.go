@@ -102,7 +102,7 @@ func (s *Service) openSince(ctx context.Context, person int64, warehouse string,
 			if len(found) == 0 {
 				return httpapi.Fail(http.StatusNotFound, "The warehouse was deleted.")
 			}
-			if found[0].state(states) != compatible.ComputeStateTERMINATED {
+			if found[0].settled(states) != compatible.ComputeStateTERMINATED {
 				return nil
 			}
 			var size string
