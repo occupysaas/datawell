@@ -34,6 +34,11 @@ RUN uv python install --install-dir /opt/python --no-bin 3.13.18 && \
     ln -s /opt/python/cpython-3.13.18-*/bin/python3.13 /opt/python/python3 && \
     uv pip install --python /opt/python/python3 --break-system-packages --no-cache --only-binary :all: \
         --require-hashes --no-deps -r /tmp/requirements.txt
+# This module contains Berkeley DB, whose licence can ask whoever passes it on for the
+# source of their own program. Python's dbm uses SQLite without it.
+RUN rm /opt/python/cpython-3.13.18-*/lib/python3.13/lib-dynload/_dbm.*.so && \
+    /opt/python/python3 -c 'import dbm.sqlite3, importlib.util as u, readline; assert readline.backend == "editline"; assert not any(map(u.find_spec, ("_dbm", "_gdbm")))' && \
+    ! grep -rlaiE 'sleepycat|berkeley db' /opt/python --include='*.so*' --include='python3*'
 
 FROM spark
 COPY --from=extra /tmp/extra/ /opt/spark/jars/
