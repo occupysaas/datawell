@@ -64,7 +64,7 @@ These are known, so they don't count: whoever takes over the server can use ever
 
 ## Report
 
-**If you got out, don't write how in a public issue.** Report it by email, as [SECURITY.md](../SECURITY.md) says.
+**If you got out, don't write how in a public issue.** Report it in private, as [SECURITY.md](../SECURITY.md) says.
 
 If you didn't, comment on [#9](https://github.com/occupysaas/datawell/issues/9). A list of failed tries is just as useful:
 

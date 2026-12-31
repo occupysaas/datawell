@@ -4,7 +4,9 @@ Report a security problem in private. Don't open a public issue for one.
 
 ## How to report
 
-Email **security@occupysaas.com**.
+Use GitHub's private form: **[Report a vulnerability](https://github.com/occupysaas/datawell/security/advisories/new)**. Only you and the maintainers can read it. You need a GitHub account.
+
+Without one, email **security@occupysaas.com**. If nobody answers within a week, the email may not have arrived. Then open an issue that says only that you sent a report, without any details.
 
 Say which version or commit you used, how to reproduce the problem, and what an attacker gains. Don't include:
 
