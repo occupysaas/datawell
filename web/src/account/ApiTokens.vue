@@ -138,11 +138,11 @@ async function remove() {
         <FormField :label="t('tokens.name')" :hint="t('tokens.nameHint')" :error="nameError"><TextInput v-model="name" autocomplete="off" /></FormField>
       </form>
       <div role="alert"><p v-if="actionFailed" class="font-bold text-accent">{{ t('error.connection') }}</p></div>
-      <template #footer>
-        <AppButton v-if="created" variant="primary" @click="creating = false">{{ t('action.close') }}</AppButton>
+      <template #footer="{ close }">
+        <AppButton v-if="created" variant="primary" @click="close">{{ t('action.close') }}</AppButton>
         <template v-else>
-          <AppButton @click="creating = false">{{ t('action.cancel') }}</AppButton>
-          <AppButton type="submit" form="create-token" variant="primary">{{ t('tokens.create') }}</AppButton>
+          <AppButton @click="close">{{ t('action.cancel') }}</AppButton>
+          <AppButton type="submit" form="create-token" variant="primary" :busy="busy">{{ t('tokens.create') }}</AppButton>
         </template>
       </template>
     </AppDialog>
@@ -150,9 +150,9 @@ async function remove() {
     <AppDialog v-model:open="removing" :busy="busy" :title="t('tokens.deleteTitle')">
       <p class="wrap-anywhere">{{ t('tokens.deleteText', { name: chosen?.name ?? '' }) }}</p>
       <div role="alert"><p v-if="actionFailed" class="mt-3 font-bold text-accent">{{ t('error.connection') }}</p></div>
-      <template #footer>
-        <AppButton @click="removing = false">{{ t('action.cancel') }}</AppButton>
-        <AppButton variant="danger" @click="remove">{{ t('action.delete') }}</AppButton>
+      <template #footer="{ close }">
+        <AppButton @click="close">{{ t('action.cancel') }}</AppButton>
+        <AppButton variant="danger" :busy="busy" @click="remove">{{ t('action.delete') }}</AppButton>
       </template>
     </AppDialog>
   </section>

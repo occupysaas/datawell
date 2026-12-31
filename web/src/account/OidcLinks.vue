@@ -63,8 +63,9 @@ async function submit() {
   try {
     if (action.value === 'oidc.link') {
       const { data, response } = await api.POST(path, { body })
-      if (data) return location.assign(data.url)
-      if (response.status === 409) await done(link)
+      // The browser can ask first whether to leave, and then this page stays.
+      if (data) location.assign(data.url)
+      else if (response.status === 409) await done(link)
       else await refused(response.status, 'oidc.linkFailed')
     } else {
       const { response } = await api.DELETE(path, { body })
@@ -101,7 +102,7 @@ const fieldError = computed(() => ['signIn.passwordMissing', 'password.wrong'].i
       <p v-if="!link.available">{{ t('oidc.former') }}</p>
       <template v-if="!link.linked">
         <p>{{ t('oidc.about') }}</p>
-        <AppButton class="max-w-full" :aria-label="`${t('oidc.link')}, ${link.name}`" @click="start('oidc.link', link)">{{ t('oidc.link') }}</AppButton>
+        <AppButton class="max-w-full" :aria-label="`${t('oidc.link')}, ${link.name}`" :busy="busy && chosen?.id === link.id" :disabled="busy && chosen?.id !== link.id" @click="start('oidc.link', link)">{{ t('oidc.link') }}</AppButton>
         <p role="alert" class="text-accent">{{ error && !open && chosen?.id === link.id ? t(error) : '' }}</p>
       </template>
       <AppButton v-else-if="removable(link)" class="max-w-full" :aria-label="`${t('oidc.remove')}, ${link.name}`" @click="start('oidc.remove', link)">{{ t('oidc.remove') }}</AppButton>
@@ -119,7 +120,7 @@ const fieldError = computed(() => ['signIn.passwordMissing', 'password.wrong'].i
       </form>
       <template #footer="{ close }">
         <AppButton @click="close">{{ t('action.cancel') }}</AppButton>
-        <AppButton type="submit" form="oidc-link" :variant="action === 'oidc.link' ? 'primary' : 'danger'">{{ t(action) }}</AppButton>
+        <AppButton type="submit" form="oidc-link" :busy="busy" :variant="action === 'oidc.link' ? 'primary' : 'danger'">{{ t(action) }}</AppButton>
       </template>
     </AppDialog>
   </template>
