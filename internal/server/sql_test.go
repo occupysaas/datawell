@@ -487,3 +487,24 @@ func TestSQLWithoutARunner(t *testing.T) {
 	ada.sql(400, id, "rows 1", "")
 	ada.want(400, "POST", sqlPath+"warehouses/"+id+"/start", "{}")
 }
+
+// The computer restarted, or someone stopped the preview: the environment is gone without
+// anyone noting it, and only just started.
+func TestAStatementAfterItsEnvironmentVanished(t *testing.T) {
+	t.Parallel()
+	_, p, _, mei, _, warehouse := newSQLSite(t)
+	vanish := func() { p.mu.Lock(); clear(p.env); p.mu.Unlock() }
+	first := mei.sql(200, warehouse, "env", "").at("result", "data_array", 0, 0)
+	vanish()
+	again := mei.sql(200, warehouse, "env", "")
+	if again.at("status", "state") != "SUCCEEDED" || again.at("result", "data_array", 0, 0) == first {
+		t.Errorf("the next statement gives %v", again.body)
+	}
+	// Someone can start a cluster again too, without waiting.
+	id := mei.cluster("")
+	vanish()
+	mei.want(200, "POST", clusterPath+"start", body(id))
+	if state := mei.state(id); state != "RUNNING" {
+		t.Errorf("the cluster is %v", state)
+	}
+}
