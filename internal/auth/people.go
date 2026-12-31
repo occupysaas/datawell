@@ -111,6 +111,9 @@ func (s *Service) createPerson(w http.ResponseWriter, r *http.Request, u User) e
 	if a, err := mail.ParseAddress(person.Email); err != nil || a.Address != person.Email {
 		return httpapi.Invalid(map[string]string{"email": "Enter a valid email address."})
 	}
+	if ReservedEmail(person.Email) {
+		return httpapi.Invalid(map[string]string{"email": "That email address is reserved."})
+	}
 	ctx := r.Context()
 	token := newSecret()
 	err = s.Administer(ctx, u, func(tx pgx.Tx) error {

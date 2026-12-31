@@ -158,10 +158,20 @@ func (s *Service) one(ctx context.Context, sql string, args ...any) (User, bool,
 // ErrEmailTaken means that an account already has the email address.
 var ErrEmailTaken = errors.New("another account uses this email address")
 
+// ReservedEmail reports whether address is reserved for catalog service
+// accounts or Unity Catalog's built-in admin account.
+func ReservedEmail(email string) bool {
+	lower := strings.ToLower(strings.TrimSpace(email))
+	return lower == "admin" || strings.HasSuffix(lower, "@service.invalid")
+}
+
 // AddUser creates an account and returns its ID.
 func AddUser(ctx context.Context, db *pgxpool.Pool, u User, password string) (int64, error) {
 	if a, err := netmail.ParseAddress(u.Email); err != nil || a.Address != u.Email {
 		return 0, errors.New("the email address is not valid")
+	}
+	if ReservedEmail(u.Email) {
+		return 0, errors.New("that email address is reserved")
 	}
 	u.DisplayName = strings.TrimSpace(u.DisplayName)
 	if u.DisplayName == "" {

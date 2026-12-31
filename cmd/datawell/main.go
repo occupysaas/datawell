@@ -23,6 +23,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/occupysaas/datawell/internal/auth"
+	"github.com/occupysaas/datawell/internal/catalog"
 	"github.com/occupysaas/datawell/internal/compute"
 	"github.com/occupysaas/datawell/internal/files"
 	"github.com/occupysaas/datawell/internal/mail"
@@ -87,6 +88,13 @@ Settings, from the environment:
   DATAWELL_NOTIFICATION_NETWORKS  private networks that webhooks may reach, such as 10.1.0.0/16
   DATAWELL_RUNNER_SOCKET       socket file of the runner, which starts environments for people's code;
                                   without it no code runs. docs/user-code.md has the rules
+  DATAWELL_CATALOG_URL         address of Unity Catalog, such as http://catalog:8080; without it
+                                  catalog operations answer that the catalog isn't set up
+  DATAWELL_CATALOG_ISSUER      issuer address written into catalog identity tokens, such as http://datawell:8080
+  DATAWELL_CATALOG_SIGNING_KEY_FILE  PEM file (or comma-separated files during rotation) with the RS256 key
+                                  for catalog identity tokens; the first signs and all are published
+  DATAWELL_CATALOG_POLICY_ADDR internal address for Unity Catalog's permission questions, such as :8081;
+                                  never publish this port
 `
 
 func main() {
@@ -240,9 +248,21 @@ func run(ctx context.Context, ready func(address string)) error {
 	if socket := os.Getenv("DATAWELL_RUNNER_SOCKET"); socket != "" {
 		environments = runner.Client{Socket: socket}
 	}
+	catClient, policyAddr, err := catalogClient(db, site)
+	if err != nil {
+		return err
+	}
+	var policyLn net.Listener
+	if policyAddr != "" {
+		policyLn, err = net.Listen("tcp", policyAddr)
+		if err != nil {
+			return fmt.Errorf("listen catalog policy: %w", err)
+		}
+		defer func() { _ = policyLn.Close() }()
+	}
 	messages := &notifications.Service{DB: db, Mail: sender, Key: key, Networks: private, URL: site}
 	handler, err := server.New(server.Config{
-		App: web.Dist(), DB: db, URL: site, Mail: sender, OIDC: providers, S3: bucket, Proxies: proxies, Runner: environments, Notifications: messages,
+		App: web.Dist(), DB: db, URL: site, Mail: sender, OIDC: providers, S3: bucket, Proxies: proxies, Runner: environments, Notifications: messages, Catalog: catClient,
 	})
 	if err != nil {
 		return err
@@ -273,11 +293,21 @@ func run(ctx context.Context, ready func(address string)) error {
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 	}
+	var policySrv *http.Server
+	failed := make(chan error, 2)
+	if policyLn != nil {
+		policySrv = &http.Server{
+			Handler:           catClient.PolicyHandler(),
+			ReadHeaderTimeout: 10 * time.Second,
+			IdleTimeout:       2 * time.Minute,
+		}
+		slog.Info("catalog policy listener is ready", "address", "http://"+policyLn.Addr().String())
+		go func() { failed <- policySrv.Serve(policyLn) }()
+	}
 	address := "http://" + ln.Addr().String()
 	slog.Info("datawell is ready", "address", address)
 	ready(address)
 
-	failed := make(chan error, 1)
 	go func() { failed <- srv.Serve(ln) }()
 	var serveErr error
 	select {
@@ -286,6 +316,9 @@ func run(ctx context.Context, ready func(address string)) error {
 	}
 	shutdown, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	if policySrv != nil {
+		_ = policySrv.Shutdown(shutdown)
+	}
 	if serveErr != nil {
 		return fmt.Errorf("serve: %w", serveErr)
 	}
@@ -293,6 +326,42 @@ func run(ctx context.Context, ready func(address string)) error {
 		return fmt.Errorf("shut down: %w", err)
 	}
 	return nil
+}
+
+// catalogClient reads the Unity Catalog settings. It returns nil if none are set.
+func catalogClient(db *pgxpool.Pool, site string) (*catalog.Client, string, error) {
+	baseURL := strings.TrimSpace(os.Getenv("DATAWELL_CATALOG_URL"))
+	issuer := strings.TrimSpace(os.Getenv("DATAWELL_CATALOG_ISSUER"))
+	keyFiles := strings.TrimSpace(os.Getenv("DATAWELL_CATALOG_SIGNING_KEY_FILE"))
+	policyAddr := strings.TrimSpace(os.Getenv("DATAWELL_CATALOG_POLICY_ADDR"))
+	if baseURL == "" && issuer == "" && keyFiles == "" && policyAddr == "" {
+		return nil, "", nil
+	}
+	if baseURL == "" {
+		return nil, "", errors.New("set DATAWELL_CATALOG_URL to Unity Catalog's address, such as http://catalog:8080")
+	}
+	u, err := url.Parse(baseURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return nil, "", errors.New("DATAWELL_CATALOG_URL must be an http or https address")
+	}
+	if issuer == "" {
+		issuer = site
+	}
+	if issuer == "" {
+		return nil, "", errors.New("set DATAWELL_CATALOG_ISSUER to the issuer address for catalog identity tokens, such as http://datawell:8080")
+	}
+	iu, err := url.Parse(strings.TrimSuffix(issuer, "/"))
+	if err != nil || (iu.Scheme != "http" && iu.Scheme != "https") || iu.Hostname() == "" {
+		return nil, "", errors.New("DATAWELL_CATALOG_ISSUER must be an http or https address")
+	}
+	if keyFiles == "" {
+		return nil, "", errors.New("set DATAWELL_CATALOG_SIGNING_KEY_FILE to the PEM signing key file")
+	}
+	keys, err := catalog.LoadKeyFiles(strings.Split(keyFiles, ",")...)
+	if err != nil {
+		return nil, "", err
+	}
+	return catalog.NewClient(baseURL, issuer, os.Getenv("DATAWELL_CATALOG_AUDIENCE"), keys, db), policyAddr, nil
 }
 
 // addUser adds an account. This is how the

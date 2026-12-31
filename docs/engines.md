@@ -15,6 +15,26 @@ Nothing is reachable from outside the containers, and passwords and keys are mad
 
 `./check.sh` starts a separate copy, runs the checks below and deletes it again. CI runs it on every pull request.
 
+## Connecting DataWell to the catalog (C1)
+
+The engines alone keep Unity Catalog's own Casbin rules, so `./check.sh` works without DataWell. To let DataWell decide every catalog permission and serve the compatible Unity Catalog API in front of it, add `deploy/engines/compose.datawell.yaml` to the engines and `compose.catalog.yaml` to DataWell:
+
+```bash
+cd deploy/engines
+docker compose -f compose.yaml -f compose.datawell.yaml up -d --build --wait spark
+```
+
+```bash
+docker compose -f compose.yaml -f compose.catalog.yaml up -d --build --wait
+```
+
+You can start the engines and DataWell in either order: in the DataWell-attached setup, `setup.sh` retries `503 UNAVAILABLE` for up to two minutes while waiting for DataWell's policy port, and moving from the standalone setup to the DataWell-attached setup keeps existing tables.
+
+- **Fail-closed:** Unity Catalog asks DataWell over an unpublished internal port (`:8081`) on a dedicated `catalog` network shared only by `datawell` and `catalog`. If DataWell is down or unreachable, Unity Catalog refuses every request (`503 UNAVAILABLE`), so Spark cannot open tables while DataWell is down. Never publish port `8081`.
+- **Spark managed tables:** Creating a managed table from Spark requires owning the schema (or being an administrator), because Unity Catalog's permission question for an unfinalized staging table does not name its creator.
+- **External engines (such as DuckDB):** Add `deploy/engines/compose.external-files.yaml` to publish only the `files` gateway on `127.0.0.1:9000` (loopback only). Put TLS in front before opening it beyond this machine, and never publish the `storage` container itself.
+- **`./check-datawell.sh`** checks DataWell connected to Unity Catalog, Spark and storage end-to-end.
+
 ## Versions that work together
 
 | Part | Version | Licence |

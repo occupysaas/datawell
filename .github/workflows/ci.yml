@@ -206,6 +206,18 @@ jobs:
       - name: Start Spark, Unity Catalog and the storage, and check that access rules hold
         run: ./deploy/engines/check.sh
 
+  catalog:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Start DataWell with Unity Catalog, Spark and storage, and check catalog rules
+        run: ./deploy/engines/check-datawell.sh
+
   isolation:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

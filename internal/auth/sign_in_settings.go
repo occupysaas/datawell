@@ -237,7 +237,7 @@ func cleanName(name string) string {
 // used, or if another request has just made the account.
 func newAccount(ctx context.Context, tx pgx.Tx, person *identity) (id int64, err error) {
 	a, err := mail.ParseAddress(person.email)
-	if err != nil || a.Address != person.email {
+	if err != nil || a.Address != person.email || ReservedEmail(person.email) {
 		return 0, pgx.ErrNoRows
 	}
 	name := cleanName(person.name)

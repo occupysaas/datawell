@@ -1,0 +1,25 @@
+# Switches Unity Catalog from its own Casbin rules to asking DataWell for every
+# permission, over an internal network shared only by catalog and datawell.
+# Start with:
+#   docker compose -f compose.yaml -f compose.datawell.yaml up -d --wait
+services:
+  catalog:
+    environment:
+      UC_SERVER_AUTHORIZATION_PROVIDER: opa
+      UC_SERVER_AUTHORIZATION_OPA_DECISION_URL: ${DATAWELL_POLICY_URL:-http://datawell:8081/v1/data/uc/authz}
+      UC_SERVER_AUTHORIZATION_OPA_RESPONSE_TIMEOUT: PT5S
+      UC_SERVER_ALLOWED_ISSUERS: ${DATAWELL_ENGINES_ISSUER:-http://datawell:8080}
+      # Docker's embedded DNS returns a 600s TTL that Armeria's default Netty
+      # resolver caches for 10 minutes; use the JDK resolver with a 5s TTL so
+      # catalog picks up a restarted DataWell's address within seconds.
+      JAVA_TOOL_OPTIONS: -Dcom.linecorp.armeria.useJdkDnsResolver=true -Dsun.net.inetaddr.ttl=5
+    networks: [database, storage, spark, catalog]
+
+  catalog-setup:
+    environment:
+      DATAWELL_WAIT_503: "1"
+    networks: [spark, catalog]
+
+networks:
+  catalog:
+    internal: true
