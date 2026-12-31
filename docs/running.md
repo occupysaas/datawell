@@ -2,7 +2,10 @@
 
 DataWell runs with Docker or Podman and Compose. Releases also have the program for Linux, for people who run their own PostgreSQL 18.
 
-**Nothing has been released yet.** Until then, use a copy of the repository as the [README](../README.md#try-it) says. The backup steps below already work with it.
+> [!WARNING]
+> **Preview: not ready for production.** Use it only with made-up data and people you trust. It hasn't had a full security review, and nobody has yet properly tested whether code can break out of its sandbox. Things may break or change, and you may not be able to keep your data when you upgrade.
+
+The [README](../README.md#try-it) says how to start the preview, with tables and SQL. The steps below are for the app and its database.
 
 ## Upgrade
 
@@ -40,7 +43,7 @@ Keep the file private: it holds everyone's accounts, and files too. Keep `.env` 
 
 If you store files in a bucket (`DATAWELL_S3_URL`), copy the bucket **after** the database. A deleted file stays in the bucket for 7 days (`DATAWELL_S3_KEEP_DAYS`), so a bucket copied later still has every file that the database copy names.
 
-**This doesn't cover tables.** DataWell has none yet. The items that add them have to add their backup here.
+**This doesn't cover tables.** They are in the storage and the catalog of `deploy/engines`, and the preview has no backup for them. Don't keep anything there that you can't make again.
 
 ## Restore a backup
 

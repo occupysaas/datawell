@@ -4,6 +4,8 @@ DataWell can start an environment for each person or program that runs code: Spa
 
 ## Turn it on
 
+`./preview.sh` in the [README](../README.md#try-it) does all of this, with the catalog and sample data. By hand:
+
 You need Docker 28 or later, on a machine that does nothing else important. Podman doesn't work here. Each environment takes 3 GB of memory or more.
 
 ```bash

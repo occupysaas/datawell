@@ -4,6 +4,9 @@ DataWell is an open-source, self-hosted data workspace for small teams: notebook
 
 DataWell is an independent project. It is not affiliated with or endorsed by Databricks.
 
+> [!WARNING]
+> **Preview: not ready for production.** Use it only with made-up data and people you trust. It hasn't had a full security review, and nobody has yet properly tested whether code can break out of its sandbox. Things may break or change, and you may not be able to keep your data when you upgrade.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/notebook-dark.png">
   <img src="docs/images/notebook-light.png" alt="A notebook about a bike shop's weekly sales: a text, Python code in colors, and a table with orders and revenue by category">
@@ -22,18 +25,30 @@ A preview with made-up data. DataWell can't run notebooks yet, so the table came
 
 ## Status
 
-You can sign in, manage people and groups, and write and share notebooks. Notebooks can't be run yet, and there is no SQL, jobs or tables. The [roadmap](docs/paths/README.md) lists what is planned and what you can build, and you can [vote for what comes next](docs/voting.md).
+You can sign in, manage people and groups, browse tables, run SQL, and write and share notebooks. Notebooks can't be run yet, and there are no jobs, charts or dashboards. Tables are shared over the API, not in the app yet. The [roadmap](docs/paths/README.md) lists what is planned and what you can build, and you can [vote for what comes next](docs/voting.md).
 
 ## Try it
 
-You need Docker or Podman with Compose.
+> [!WARNING]
+> **Preview: not ready for production.** Use it only with made-up data and people you trust. It hasn't had a full security review, and nobody has yet properly tested whether code can break out of its sandbox. Things may break or change, and you may not be able to keep your data when you upgrade.
+
+You need Docker 28 or later (not Podman), about 8 GB of free memory and 10 GB of disk space, on Linux or on Windows with WSL 2.
 
 ```bash
-docker compose up -d --build
-docker compose run --rm datawell add-user -email you@example.com -name "Your name" -admin
+./preview.sh
 ```
 
-The second command asks for a password. Then open <http://127.0.0.1:8080>. If something else uses that port, set `DATAWELL_PORT`. `datawell help` lists every setting, and [compose.yaml](compose.yaml) passes on the usual ones.
+The first time, this takes 5 to 15 minutes. It asks for an email address, a name and a password for your account, adds the tables of a made-up bike shop, and says which address to open. Then choose **SQL editor** and try:
+
+```sql
+SELECT category, sum(quantity * price) AS sales
+FROM main.bike_shop.orders JOIN main.bike_shop.products USING (product_id)
+GROUP BY category
+```
+
+`./preview.sh stop` stops it and keeps the data. `./preview.sh delete` deletes everything.
+
+To run only the app, without tables and SQL, use `docker compose up -d --build`, and then `docker compose run --rm datawell add-user -email you@example.com -name "Your name" -admin`. That works with Podman too.
 
 [Running DataWell](docs/running.md) says how to upgrade it and how to make backups.
 

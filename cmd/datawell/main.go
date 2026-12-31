@@ -46,6 +46,8 @@ const usage = `Usage:
   datawell                                         run the server
   datawell add-user -email ADDRESS -name NAME [-admin]
                                                       add an account; asks for the password
+  datawell add-sample-data -email ADDRESS             add tables of a made-up shop to a running DataWell, as
+                                                      this administrator
   datawell allow-passwords                         let people sign in with passwords again
   datawell check-files                             ask storage for every file the database names and list
                                                       the ones that are missing
@@ -110,6 +112,8 @@ func main() {
 		err = run(ctx, func(string) {})
 	case args[0] == "add-user":
 		err = addUser(ctx, args[1:], os.Stdin, os.Stdout)
+	case args[0] == "add-sample-data":
+		err = addSampleData(ctx, args[1:], os.Stdout)
 	case args[0] == "allow-passwords" && len(args) == 1:
 		err = allowPasswords(ctx, os.Stdout)
 	case args[0] == "check-files" && len(args) == 1:

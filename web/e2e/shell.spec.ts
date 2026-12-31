@@ -15,7 +15,8 @@ test.describe('signed out', () => {
     await page.getByLabel('Password').fill(password)
     await page.getByRole('button', { name: 'Sign in' }).click()
     await expect(page).toHaveURL('/')
-    await expect(page.getByText('Notebooks, SQL, jobs and the data catalog come next.')).toBeVisible()
+    await expect(page.getByText('You can browse tables, run SQL and write notebooks. Running notebooks and jobs comes next.')).toBeVisible()
+    await expect(page.getByText('Preview: not ready for production.')).toBeVisible()
     for (const name of ['Notebooks', 'SQL editor', 'Jobs', 'Catalog']) {
       await page.getByRole('navigation').getByRole('link', { name }).click()
       await expect(page.getByRole('heading', { level: 1, name })).toBeVisible()
