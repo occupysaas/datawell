@@ -164,6 +164,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/2.0/notification-destinations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["notificationDestinationsList"];
+        put?: never;
+        post: operations["notificationDestinationsCreate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/2.0/notification-destinations/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["notificationDestinationsGet"];
+        put?: never;
+        post?: never;
+        delete: operations["notificationDestinationsDelete"];
+        options?: never;
+        head?: never;
+        patch: operations["notificationDestinationsUpdate"];
+        trace?: never;
+    };
     "/api/2.0/permissions/{request_object_type}/{request_object_id}": {
         parameters: {
             query?: never;
@@ -4017,6 +4049,31 @@ export interface components {
         JobsWidgetErrorDetail: {
             message?: string;
         };
+        SettingsAsanaConfig: {
+            personal_access_token?: string;
+            personal_access_token_set?: boolean;
+            rule_trigger?: components["schemas"]["SettingsAsanaRuleTriggerTarget"];
+            task_creation?: components["schemas"]["SettingsAsanaTaskCreationTarget"];
+        };
+        SettingsAsanaRuleTriggerTarget: {
+            anchor_task_gid?: string;
+            rule_trigger_gid?: string;
+        };
+        SettingsAsanaTaskCreationTarget: {
+            project_gid?: string;
+        };
+        SettingsConfig: {
+            asana?: components["schemas"]["SettingsAsanaConfig"];
+            databricks_app_slack?: components["schemas"]["SettingsDatabricksAppSlackConfig"];
+            databricks_app_teams?: components["schemas"]["SettingsDatabricksAppTeamsConfig"];
+            email?: components["schemas"]["SettingsEmailConfig"];
+            event_bridge?: components["schemas"]["SettingsEventBridgeConfig"];
+            generic_webhook?: components["schemas"]["SettingsGenericWebhookConfig"];
+            microsoft_teams?: components["schemas"]["SettingsMicrosoftTeamsConfig"];
+            pagerduty?: components["schemas"]["SettingsPagerdutyConfig"];
+            service_now?: components["schemas"]["SettingsServiceNowConfig"];
+            slack?: components["schemas"]["SettingsSlackConfig"];
+        };
         SettingsCreateOboTokenResponse: {
             token_info?: components["schemas"]["SettingsTokenInfo"];
             token_value?: string;
@@ -4025,14 +4082,76 @@ export interface components {
             token_info?: components["schemas"]["SettingsPublicTokenInfo"];
             token_value?: string;
         };
+        SettingsDatabricksAppSlackConfig: {
+            channel_id?: string;
+            channel_id_set?: boolean;
+            team_id?: string;
+            team_id_set?: boolean;
+        };
+        SettingsDatabricksAppTeamsConfig: {
+            channel_id?: string;
+            channel_id_set?: boolean;
+            team_id?: string;
+            team_id_set?: boolean;
+            tenant_id?: string;
+            tenant_id_set?: boolean;
+        };
+        /** @enum {string} */
+        SettingsDestinationType: "ASANA" | "DATABRICKS_APP_SLACK" | "DATABRICKS_APP_TEAMS" | "EMAIL" | "EVENT_BRIDGE" | "MICROSOFT_TEAMS" | "PAGERDUTY" | "SERVICE_NOW" | "SLACK" | "WEBHOOK";
+        SettingsEmailConfig: {
+            addresses?: string[];
+        };
+        SettingsEventBridgeConfig: {
+            event_bus_arn?: string;
+            role_arn?: string;
+        };
+        SettingsGenericWebhookConfig: {
+            password?: string;
+            password_set?: boolean;
+            url?: string;
+            url_set?: boolean;
+            username?: string;
+            username_set?: boolean;
+        };
         SettingsGetTokenResponse: {
             token_info?: components["schemas"]["SettingsTokenInfo"];
+        };
+        SettingsListNotificationDestinationsResponse: {
+            next_page_token?: string;
+            results?: components["schemas"]["SettingsListNotificationDestinationsResult"][];
+        };
+        SettingsListNotificationDestinationsResult: {
+            destination_type?: components["schemas"]["SettingsDestinationType"];
+            display_name?: string;
+            id?: string;
         };
         SettingsListPublicTokensResponse: {
             token_infos?: components["schemas"]["SettingsPublicTokenInfo"][];
         };
         SettingsListTokensResponse: {
             token_infos?: components["schemas"]["SettingsTokenInfo"][];
+        };
+        SettingsMicrosoftTeamsConfig: {
+            app_id?: string;
+            app_id_set?: boolean;
+            auth_secret?: string;
+            auth_secret_set?: boolean;
+            channel_url?: string;
+            channel_url_set?: boolean;
+            tenant_id?: string;
+            tenant_id_set?: boolean;
+            url?: string;
+            url_set?: boolean;
+        };
+        SettingsNotificationDestination: {
+            config?: components["schemas"]["SettingsConfig"];
+            destination_type?: components["schemas"]["SettingsDestinationType"];
+            display_name?: string;
+            id?: string;
+        };
+        SettingsPagerdutyConfig: {
+            integration_key?: string;
+            integration_key_set?: boolean;
         };
         SettingsPublicTokenInfo: {
             autoscope_state?: components["schemas"]["IamAutoscopeState"];
@@ -4047,6 +4166,27 @@ export interface components {
             inferred_scopes?: string[];
             scopes?: string[];
             token_id?: string;
+        };
+        SettingsServiceNowConfig: {
+            oauth_client_id?: string;
+            oauth_client_id_set?: boolean;
+            oauth_client_secret?: string;
+            oauth_client_secret_set?: boolean;
+            oauth_token_url?: string;
+            oauth_token_url_set?: boolean;
+            table_scope?: components["schemas"]["SettingsServiceNowTableScope"];
+            url?: string;
+            url_set?: boolean;
+        };
+        /** @enum {string} */
+        SettingsServiceNowTableScope: "SERVICE_NOW_TABLE_SCOPE_APPLICATION" | "SERVICE_NOW_TABLE_SCOPE_GLOBAL";
+        SettingsSlackConfig: {
+            channel_id?: string;
+            channel_id_set?: boolean;
+            oauth_token?: string;
+            oauth_token_set?: boolean;
+            url?: string;
+            url_set?: boolean;
         };
         SettingsTokenInfo: {
             autoscope_state?: components["schemas"]["IamAutoscopeState"];
@@ -4815,6 +4955,174 @@ export interface operations {
                 };
                 content: {
                     "application/json": Record<string, never>;
+                };
+            };
+            /** @description Refused or failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    notificationDestinationsList: {
+        parameters: {
+            query?: {
+                page_size?: number;
+                page_token?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Done */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsListNotificationDestinationsResponse"];
+                };
+            };
+            /** @description Refused or failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    notificationDestinationsCreate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    config?: components["schemas"]["SettingsConfig"];
+                    display_name?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Done */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsNotificationDestination"];
+                };
+            };
+            /** @description Refused or failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    notificationDestinationsGet: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Done */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsNotificationDestination"];
+                };
+            };
+            /** @description Refused or failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    notificationDestinationsDelete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Done */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            /** @description Refused or failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    notificationDestinationsUpdate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    config?: components["schemas"]["SettingsConfig"];
+                    display_name?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Done */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsNotificationDestination"];
                 };
             };
             /** @description Refused or failed */

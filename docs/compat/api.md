@@ -1,10 +1,10 @@
 # The compatible API
 
-`api/compatible.json` describes the operations that programs written for Databricks call and that DataWell will have. Each roadmap item builds its own. **So far, those for people, groups, service accounts, tokens, permissions (A1), clusters (K1), and workspace folders and notebooks (B1) work.** The others answer 404 with `ENDPOINT_NOT_FOUND`. [Decisions](decisions.md) says what DataWell does where the sources leave something open.
+`api/compatible.json` describes the operations that programs written for Databricks call and that DataWell will have. Each roadmap item builds its own. **So far, those for people, groups, service accounts, tokens, permissions (A1), clusters (K1), workspace folders and notebooks (B1), and places for notifications (N1) work.** The others answer 404 with `ENDPOINT_NOT_FOUND`. [Decisions](decisions.md) says what DataWell does where the sources leave something open.
 
 ## Which operations
 
-`api/operations.json` lists them by roadmap item. 0.1.0 has 124: people and access (A1), secrets (A2), environments (K1), libraries (K3), the catalog (C1), table permissions (C2), SQL (Q1), saved queries (Q2), notebooks and folders (B1), running commands (B2) and jobs (J1). The rest waits for later items and [P2](../paths/p2-rest-of-api.md).
+`api/operations.json` lists them by roadmap item. 0.1.0 has 129: people and access (A1), secrets (A2), environments (K1), libraries (K3), the catalog (C1), table permissions (C2), SQL (Q1), saved queries (Q2), notebooks and folders (B1), running commands (B2), places for notifications (N1) and jobs (J1). The rest waits for later items and [P2](../paths/p2-rest-of-api.md).
 
 To add some, write their names there and run `cd api && npm ci && npm run generate`. The names are those of the methods in `service/<service>/interface.go` of the library.
 
@@ -38,6 +38,20 @@ DataWell stores notebooks as raw UTF-8 Jupyter nbformat v4 JSON bytes (never Pos
   - Cells in another language (such as `%md`, `%sql`, `%python`, `%scala`, `%r`, `%sh`, `%fs`, `%run`) prefix each line with `<prefix> MAGIC ` (or `<prefix> MAGIC` for blank lines).
   - `SOURCE` in and out preserves the same text, apart from line endings; `SOURCE` to `JUPYTER` keeps the same cells.
   - `JUPYTER` to `SOURCE` omits outputs because the text format has none, emits code cells starting with a language marker (`%sql`, `%md`, etc.) as `MAGIC` lines, and refuses raw cells, attachments, an unescaped separator line, or an unclosed multiline string before another cell with the 1-based cell number rather than silently losing data.
+
+## Messages about jobs (N1)
+
+A `WEBHOOK` destination gets this as JSON when something happens to a run. The shape comes from Databricks' public documentation page *Add notifications on a job* (`https://docs.databricks.com/aws/en/jobs/notifications`, found by web search on 2026-12-30):
+
+| Field | What it has |
+|---|---|
+| `event_type` | `jobs.on_start`, `jobs.on_success`, `jobs.on_failure` or `jobs.on_duration_warning_threshold_exceeded` |
+| `workspace_id` | Always `"1"` |
+| `run.run_id`, `job.job_id` | IDs as text |
+| `job.name` | The job's name |
+| `links` | The pages of the run and the job, each with `text` and `href`. Empty without `DATAWELL_URL`. |
+
+The header `X-DataWell-Message` has an ID that stays the same if a message is sent again. `X-DataWell-Time` says when it happened. A `SLACK` destination gets one `text`, as Slack's incoming webhooks take it.
 
 ## Differences to know
 
