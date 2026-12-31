@@ -29,8 +29,9 @@ async function add(display_name: string) {
     const original = await compatible.GET('/api/2.0/sql/queries/{id}', { params: { path: { id: from.id } } })
     if (!original.data) return original // A copy without them would be another query.
     parameters = original.data.parameters
-    // Someone changed it since: these parameters don't belong to this text.
-    if (!parameters?.length || original.data.query_text !== from.text) return { data: undefined, response: new Response(null, { status: 409 }) }
+    // If someone changed it since, these parameters may not belong to this text.
+    const now = await api.GET('/datawell/1/query/{queryId}', { params: { path: { queryId: from.id } } })
+    if (now.data?.version !== from.version) return { data: undefined, response: now.data ? new Response(null, { status: 409 }) : now.response }
   }
   const made = await compatible.POST('/api/2.0/sql/queries', {
     body: { query: { display_name, description: description.value, query_text: text, warehouse_id: warehouse, parameters } },

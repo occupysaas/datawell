@@ -153,6 +153,22 @@ test('saved queries work on a phone, in Hebrew and in the dark', async ({ page }
   await expect(page.getByText('לשאילתה הזו יש פרמטרים')).toBeVisible()
   await expect(page.getByRole('button', { name: 'הרצה' })).toBeDisabled()
   await checkPage(page)
+  // A copy keeps the parameters, unless someone changed the query since.
+  const copy = async (name: string) => {
+    await page.getByRole('button', { name: /^פעולות עבור/ }).click()
+    await page.getByRole('menuitem', { name: 'שמירת עותק' }).click()
+    await page.getByRole('dialog').getByLabel('שם').fill(name)
+    await page.getByRole('dialog').getByRole('button', { name: 'שמירה' }).click()
+  }
+  await copy('one')
+  await expect(page.getByRole('heading', { level: 1, name: 'one' })).toBeVisible()
+  await expect(page.getByText('לשאילתה הזו יש פרמטרים')).toBeVisible()
+  const copied = new URL(page.url()).pathname.split('/').pop()!
+  await page.request.patch(`/api/2.0/sql/queries/${copied}`, { data: { update_mask: 'parameters', query: { parameters: [] } } })
+  await copy('two')
+  await expect(page.getByText('מישהו שינה את השאילתה')).toBeVisible()
+  await page.getByRole('dialog').getByRole('button', { name: 'ביטול' }).click()
+  await page.locator('dialog[open] footer button').last().click() // discards it
   await page.getByRole('button', { name: /^פעולות עבור/ }).click()
   await page.getByRole('menuitem', { name: 'שיתוף' }).click()
   await checkPage(page)
