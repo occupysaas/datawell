@@ -259,7 +259,5 @@ jobs:
           rm gvisor.tar.zstd gvisor.tar.zstd.sha512
           sudo /usr/local/bin/runsc install
           sudo systemctl restart docker
-      - name: One folder, read-only (temporary)
-        run: ./deploy/engines/isolation/folder-proof.sh ${{ matrix.runtime }}
       - name: Try to break out of an environment
         run: ./deploy/engines/isolation/check.sh ${{ matrix.runtime }}

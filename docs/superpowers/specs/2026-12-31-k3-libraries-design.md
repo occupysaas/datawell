@@ -94,6 +94,14 @@ If one fails, this page changes before anything is built on it.
 2. An environment's folder can be mounted alone and read-only, with and without gVisor, and sees what is added later.
 3. Functions that Spark runs on rows find the packages too, also for two notebooks with different versions in one environment. If that can't work, one environment has one set, and a notebook that needs another is told so.
 
+### What the proofs showed (2026-12-31)
+
+All three hold.
+
+1. **Python 3.13 works** with Spark, Delta and gVisor. Spark needs `pyarrow`, `pandas` and a few others to run Python functions at all, so they are in the image, pinned with checksums. Berkeley DB came along with this Python and was taken out, because of its licence.
+2. **A folder of a volume can be mounted alone and read-only,** with `volume-subpath`, with and without gVisor. The environment sees what is moved in later, can't write, can't follow links out of the folder, and keeps its files when the shared copy is removed. If the folder is missing, the container doesn't start, so the runner has to make it first.
+3. **Two notebooks used different versions of a package at once,** also in functions that Spark runs on rows. Each session sets `spark.sql.execution.pyspark.python` to a small starter of its own, which adds the folder with its packages. Tried on the maintainer's computer, without gVisor.
+
 ## Out of scope
 
 System packages, Java and R packages, building packages from source, wheels uploaded to DataWell, and a page for a notebook's list, which comes with B2.
