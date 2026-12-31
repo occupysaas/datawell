@@ -4,10 +4,6 @@ Only the maintainer releases. A tag starts the `release` workflow, which tests
 and builds everything and then **waits for the maintainer's approval**. Nothing
 is public before that. After it, the image and the release are public at once.
 
-## Before the first release
-
-- After the release, open the image's page under the organization's **Packages** and check that it is public and linked to this repository.
-
 ## Steps
 
 1. **Choose the version.** `0.2.0` for new features, `0.2.1` for fixes only,
