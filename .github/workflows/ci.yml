@@ -51,6 +51,14 @@ jobs:
             psql "$DATAWELL_TEST_DATABASE_URL" -c "ALTER SYSTEM SET $setting = off"
           done
           psql "$DATAWELL_TEST_DATABASE_URL" -c "SELECT pg_reload_conf()"
+      # The one that fetches packages, as the image pins it.
+      - name: Get uv
+        run: |
+          image=$(sed -n 's/^FROM \(.*\) AS uv$/\1/p' deploy/engines/spark/Dockerfile)
+          id=$(docker create "$image")
+          docker cp "$id:/uv" "$RUNNER_TEMP/uv"
+          docker rm "$id" >/dev/null
+          echo "DATAWELL_TEST_UV=$RUNNER_TEMP/uv" >>"$GITHUB_ENV"
       - run: go test -race ./...
       - name: Dependency licences
         run: go run github.com/google/go-licenses/v2@v2.0.1 check ./cmd/datawell --allowed_licenses=Apache-2.0,BSD-2-Clause,BSD-3-Clause,ISC,MIT
