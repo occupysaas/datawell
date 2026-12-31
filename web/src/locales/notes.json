@@ -1,6 +1,13 @@
 {
   "action.close": "Dismiss a dialog.",
   "admin.title": "Name of the dialog with the server’s settings.",
+  "catalog.changed": "When the table's data last changed.",
+  "catalog.created": "When the table was created.",
+  "catalog.from": "Heading of a column that says on what a right was given: this table, or the schema or catalog above it.",
+  "catalog.place": "Name of the links to the catalog and schema above.",
+  "catalog.right": "Heading of a column with permissions, such as SELECT.",
+  "catalog.show": "Button that runs the query for sample rows, or for size and history.",
+  "catalog.type": "Heading of a column with the data types of a table's columns, such as int.",
   "email.forgotten": "Subject and first line of the email with a link to set a new password, for someone who forgot theirs.",
   "email.noPassword": "Subject and first line of an email to someone who asked for a new password but only signs in through a provider.",
   "error.retry": "Repeat an operation that failed.",

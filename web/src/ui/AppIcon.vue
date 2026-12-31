@@ -13,6 +13,7 @@ const paths = {
   more: 'M12 5v.01M12 12v.01M12 19v.01',
   folder: 'M3 6h6l2 3h10v10H3z',
   notebook: 'M6 3h13v18H6zM10 3v18M3 8h3M3 12h3M3 16h3',
+  table: 'M3 5h18v14H3zM3 10h18M9 10v9M15 10v9',
   arrow: 'M4 12h16M14 6l6 6-6 6',
 }
 export type IconName = keyof typeof paths

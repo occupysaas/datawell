@@ -10,6 +10,7 @@ Nothing has been released yet.
 - Organize folders and notebooks (Databricks `SOURCE` and Jupyter nbformat v4 formats) with hierarchical permissions, full-copy version history, and restore over the compatible and native APIs.
 - Connect DataWell to Unity Catalog over the compatible API for catalogs, schemas, tables, metastores and temporary table credentials (C1), with DataWell signing identity tokens and answering the catalog's permission questions. Off by default.
 - Share catalogs, schemas and tables with people and groups over the compatible API. It counts at once for the API and for Spark.
+- Browse the catalog: find tables, and see their columns, sample rows, size, history and who has access.
 - Run SQL over the compatible API, as the person who asks and with their rights to tables. Each person has an environment of their own behind a shared warehouse. Off until running code is turned on.
 - Set up places for messages about jobs over the compatible API: email addresses, Slack-compatible webhooks and other webhooks. Jobs, which will use them, aren't there yet.
 - Browse folders, and read and edit notebooks in the app. They can't be run yet.
