@@ -73,6 +73,30 @@ func (e ProviderSettingsGroupsProblem) Valid() bool {
 	}
 }
 
+// Defines values for SavedQueryLevel.
+const (
+	SavedQueryLevelCANEDIT   SavedQueryLevel = "CAN_EDIT"
+	SavedQueryLevelCANMANAGE SavedQueryLevel = "CAN_MANAGE"
+	SavedQueryLevelCANREAD   SavedQueryLevel = "CAN_READ"
+	SavedQueryLevelCANRUN    SavedQueryLevel = "CAN_RUN"
+)
+
+// Valid indicates whether the value is a known member of the SavedQueryLevel enum.
+func (e SavedQueryLevel) Valid() bool {
+	switch e {
+	case SavedQueryLevelCANEDIT:
+		return true
+	case SavedQueryLevelCANMANAGE:
+		return true
+	case SavedQueryLevelCANREAD:
+		return true
+	case SavedQueryLevelCANRUN:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for WorkspaceLanguage.
 const (
 	WorkspaceLanguagePYTHON WorkspaceLanguage = "PYTHON"
@@ -109,6 +133,27 @@ func (e WorkspaceObjectKind) Valid() bool {
 	case WorkspaceObjectKindDirectories:
 		return true
 	case WorkspaceObjectKindNotebooks:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for FindSavedQueriesParamsScope.
+const (
+	FindSavedQueriesParamsScopeMine   FindSavedQueriesParamsScope = "mine"
+	FindSavedQueriesParamsScopeShared FindSavedQueriesParamsScope = "shared"
+	FindSavedQueriesParamsScopeTrash  FindSavedQueriesParamsScope = "trash"
+)
+
+// Valid indicates whether the value is a known member of the FindSavedQueriesParamsScope enum.
+func (e FindSavedQueriesParamsScope) Valid() bool {
+	switch e {
+	case FindSavedQueriesParamsScopeMine:
+		return true
+	case FindSavedQueriesParamsScopeShared:
+		return true
+	case FindSavedQueriesParamsScopeTrash:
 		return true
 	default:
 		return false
@@ -289,6 +334,52 @@ type ProviderSettings struct {
 // ProviderSettingsGroupsProblem defines model for ProviderSettings.GroupsProblem.
 type ProviderSettingsGroupsProblem string
 
+// SavedQueriesPage defines model for SavedQueriesPage.
+type SavedQueriesPage struct {
+	MaxResults int          `json:"maxResults"`
+	StartAt    int64        `json:"startAt"`
+	Total      int64        `json:"total"`
+	Values     []SavedQuery `json:"values"`
+}
+
+// SavedQuery defines model for SavedQuery.
+type SavedQuery struct {
+	ChangedBy   string `json:"changedBy"`
+	Description string `json:"description"`
+
+	// HasParameters Whether it has parameters, which only the compatible API can set.
+	HasParameters bool   `json:"hasParameters"`
+	Id            string `json:"id"`
+
+	// Level What the person who asks may do with it.
+	Level SavedQueryLevel `json:"level"`
+	Name  string          `json:"name"`
+	Owner string          `json:"owner"`
+
+	// Text Empty in lists.
+	Text      string     `json:"text"`
+	TrashedAt *time.Time `json:"trashedAt,omitempty"`
+	UpdatedAt time.Time  `json:"updatedAt"`
+	Version   int        `json:"version"`
+
+	// WarehouseId Empty if none was chosen.
+	WarehouseId string `json:"warehouseId"`
+}
+
+// SavedQueryLevel What the person who asks may do with it.
+type SavedQueryLevel string
+
+// SavedQueryChange defines model for SavedQueryChange.
+type SavedQueryChange struct {
+	Description string `json:"description"`
+	Name        string `json:"name"`
+	Text        string `json:"text"`
+
+	// Version The version that the person saw.
+	Version     int    `json:"version"`
+	WarehouseId string `json:"warehouseId"`
+}
+
 // Session defines model for Session.
 type Session struct {
 	Administrator bool `json:"administrator"`
@@ -300,6 +391,19 @@ type Session struct {
 	Language *string `json:"language,omitempty"`
 	SignedIn bool    `json:"signedIn"`
 	User     *User   `json:"user,omitempty"`
+}
+
+// SharingGroup defines model for SharingGroup.
+type SharingGroup struct {
+	Everyone bool `json:"everyone"`
+
+	// Name As the operations for permissions call it.
+	Name string `json:"name"`
+}
+
+// SharingGroups defines model for SharingGroups.
+type SharingGroups struct {
+	Values []SharingGroup `json:"values"`
 }
 
 // SignInChange defines model for SignInChange.
@@ -482,6 +586,19 @@ type ListPeopleParams struct {
 	MaxResults *int    `form:"maxResults,omitempty" json:"maxResults,omitempty"`
 }
 
+// FindSavedQueriesParams defines parameters for FindSavedQueries.
+type FindSavedQueriesParams struct {
+	Scope FindSavedQueriesParamsScope `form:"scope" json:"scope"`
+
+	// Query A part of the name.
+	Query      *string `form:"query,omitempty" json:"query,omitempty"`
+	StartAt    *int    `form:"startAt,omitempty" json:"startAt,omitempty"`
+	MaxResults *int    `form:"maxResults,omitempty" json:"maxResults,omitempty"`
+}
+
+// FindSavedQueriesParamsScope defines parameters for FindSavedQueries.
+type FindSavedQueriesParamsScope string
+
 // GetWorkspaceVersionParams defines parameters for GetWorkspaceVersion.
 type GetWorkspaceVersionParams struct {
 	Format *string `form:"format,omitempty" json:"format,omitempty"`
@@ -519,6 +636,9 @@ type InvitePersonJSONRequestBody = Invitation
 
 // ChangeAccountJSONRequestBody defines body for ChangeAccount for application/json ContentType.
 type ChangeAccountJSONRequestBody = AccountChange
+
+// SaveSavedQueryJSONRequestBody defines body for SaveSavedQuery for application/json ContentType.
+type SaveSavedQueryJSONRequestBody = SavedQueryChange
 
 // SignInJSONRequestBody defines body for SignIn for application/json ContentType.
 type SignInJSONRequestBody = SignInDetails

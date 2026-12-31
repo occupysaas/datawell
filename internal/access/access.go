@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/occupysaas/datawell/internal/api"
 	"github.com/occupysaas/datawell/internal/api/compatible"
 	"github.com/occupysaas/datawell/internal/audit"
 	"github.com/occupysaas/datawell/internal/auth"
@@ -60,6 +61,7 @@ func (s *Service) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT "+object, s.Auth.Require(s.set))
 	mux.HandleFunc("PATCH "+object, s.Auth.Require(s.update))
 	mux.HandleFunc("GET "+object+"/permissionLevels", s.Auth.Require(s.levels))
+	mux.HandleFunc("GET /datawell/1/sharing/group", s.Auth.Require(s.groups))
 }
 
 // Querier is a pool or a transaction.
@@ -339,6 +341,25 @@ func grant(ctx context.Context, tx pgx.Tx, kind, id string, entry compatible.Iam
 	_, err = tx.Exec(ctx, `INSERT INTO object_grants (kind, id, level, user_id, group_id) VALUES ($1, $2, $3, $4, $5)
 		ON CONFLICT (kind, id, user_id, group_id) DO UPDATE SET level = excluded.level`, kind, id, string(level), user, group)
 	return err
+}
+
+// groups names the groups that someone can share with, as the operations for permissions
+// call them: everyone, and their own. Administrators see all.
+func (s *Service) groups(w http.ResponseWriter, r *http.Request, u auth.User) error {
+	rows, err := s.DB.Query(r.Context(), `SELECT group_name(g), g.built_in IS NOT NULL FROM groups g WHERE g.built_in IS DISTINCT FROM 'administrators' AND (g.built_in = 'everyone'
+		OR EXISTS (SELECT FROM users WHERE user_id = $1 AND active AND administrator) OR group_id IN (SELECT group_id FROM group_people WHERE user_id = $1))
+		ORDER BY g.built_in IS NULL, lower(g.name), group_id`, u.ID)
+	if err != nil {
+		return err
+	}
+	all, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (g api.SharingGroup, err error) {
+		return g, row.Scan(&g.Name, &g.Everyone)
+	})
+	if err != nil {
+		return err
+	}
+	httpapi.JSON(w, http.StatusOK, api.SharingGroups{Values: all})
+	return nil
 }
 
 var descriptions = map[Level]string{
