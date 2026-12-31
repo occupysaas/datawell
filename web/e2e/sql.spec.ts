@@ -148,6 +148,27 @@ test('the editor suggests names that this person may see', async ({ page }) => {
   expect(refused).toEqual([])
 })
 
+test('Escape ends the search for names', async ({ page }) => {
+  await pretend(page)
+  let asked = 0
+  let go = () => {}
+  const wait = new Promise<void>((resolve) => (go = resolve))
+  await page.route('**/api/2.1/unity-catalog/catalogs?*', async (route) => {
+    asked++
+    await wait
+    await route.fulfill({ json: { catalogs: [{ name: `c${asked}` }], next_page_token: `${asked}` } })
+  })
+  await open(page, '/sql')
+  const [first, answered] = [page.waitForRequest(/unity-catalog\/catalogs/), page.waitForResponse(/unity-catalog\/catalogs/)]
+  await write(page, 'zz')
+  await first
+  await page.keyboard.press('Escape')
+  go()
+  await answered
+  await page.waitForTimeout(300)
+  expect(asked).toBe(1)
+})
+
 test('without the runner, the page says so', async ({ page }) => {
   await open(page, '/sql')
   await write(page, 'SELECT 1')

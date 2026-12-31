@@ -82,6 +82,8 @@ test('it puts a whole name in place, with backticks where SQL needs them', async
   expect(await take('SELECT nu| FROM main.shop.bikes', 'null')).toBe('SELECT `null`| FROM main.shop.bikes')
   expect(await take('FROM main.shop.`bi|`', 'bikes')).toBe('FROM main.shop.`bikes`|')
   expect(await take('FROM main.shop.`bi| WHERE `x`', 'bikes')).toBe('FROM main.shop.`bikes`| WHERE `x`')
+  expect(await take('FROM main.shop.`bi| old`', 'bikes')).toBe('FROM main.shop.`bikes`|')
+  expect(await take('FROM main.shop.`bi|``x` b, `c`', 'bikes')).toBe('FROM main.shop.`bikes`| b, `c`')
   expect(await take('FROM main.shop.bi|kes b', 'Stock 2')).toBe('FROM main.shop.`Stock 2`| b')
   expect(await take('FROM `my data`.|', 'a`b')).toBe('FROM `my data`.`a``b`|')
 })
@@ -116,5 +118,6 @@ test('odd and very long texts are read once', () => {
   // Trying every start of the long word would take minutes.
   const long = 'a'.repeat(300_000)
   expect(placeAt(`${long} `)).toEqual({ path: [], word: '', from: 300_001 })
+  expect(placeAt('a.'.repeat(150_000))).toBeNull()
   expect(tablesIn(`${'`'.repeat(100_001)} ${'/*'.repeat(100_000)}`).size).toBe(0)
 })

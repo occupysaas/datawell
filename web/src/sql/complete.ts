@@ -1,4 +1,4 @@
-import { ifNotIn, insertCompletionText, pickedCompletion, type Completion, type CompletionSource } from '@codemirror/autocomplete'
+import { completionStatus, ifNotIn, insertCompletionText, pickedCompletion, type Completion, type CompletionSource } from '@codemirror/autocomplete'
 import type { EditorView } from '@codemirror/view'
 import { compatible } from '../api/client'
 
@@ -51,7 +51,8 @@ export function placeAt(text: string) {
   let begin = from
   for (let i = tokens.length - (writing ? 2 : 1); tokens[i]?.value === '.' && tokens[i]!.to === begin; i -= 2) {
     const name = tokens[i - 1]
-    if (!isName(name) || name!.to !== tokens[i]!.from) return null
+    // Nothing is below a column.
+    if (path.length === 3 || !isName(name) || name!.to !== tokens[i]!.from) return null
     path.unshift(name!.value)
     begin = name!.from
   }
@@ -92,8 +93,12 @@ function put(view: EditorView, picked: Completion, name: string, from: number, t
   const { doc } = view.state
   const line = doc.lineAt(to)
   const quoted = doc.sliceString(from, from + 1) === '`'
-  const rest = (quoted ? /^[\p{L}\p{N}_]*`(?!`)/u : /^[\p{L}\p{N}_]*/u).exec(line.text.slice(to - line.from))?.[0] ?? ''
-  view.dispatch({ ...insertCompletionText(view.state, quoted ? `\`${escaped(name)}\`` : written(name), from, to + rest.length), annotations: pickedCompletion.of(picked) })
+  const after = line.text.slice(to - line.from)
+  // An odd number of backticks after the cursor: the first that stands alone closes this name.
+  const closes = /^[\p{L}\p{N}_]*`(?!`)/u.test(after) || (after.split('`').length - 1) % 2 === 1
+  const rest = (quoted ? closes && /^(?:[^`]|``)*`(?!`)/ : /^[\p{L}\p{N}_]*/u) || /^/
+  const { length } = rest.exec(after)?.[0] ?? ''
+  view.dispatch({ ...insertCompletionText(view.state, quoted ? `\`${escaped(name)}\`` : written(name), from, to + length), annotations: pickedCompletion.of(picked) })
 }
 
 type Page = { names?: string[]; next?: string }
@@ -139,12 +144,14 @@ export function catalogNames(read: typeof load = load) {
   let lists = new Map<string, { names: Promise<string[]>; until: number }>()
   /** What the last question needs. Loading anything else stops. */
   let needed = new Set<string>()
+  /** Whether the editor still waits. Escape ends that without another question. */
+  let waiting = () => true
   function list(path: string[]) {
     const key = JSON.stringify(path)
     const known = lists.get(key)
     if (known && known.until > Date.now()) return known.names
     const mine = lists
-    const one = { names: read(path, () => mine === lists && needed.has(key)), until: Date.now() + fresh }
+    const one = { names: read(path, () => mine === lists && needed.has(key) && waiting()), until: Date.now() + fresh }
     lists.set(key, one)
     // Without a catalog there is nothing to suggest. The next letter tries again.
     one.names.catch(() => { if (mine.get(key) === one) mine.delete(key) })
@@ -157,11 +164,13 @@ export function catalogNames(read: typeof load = load) {
     const place = placeAt(text.slice(0, context.pos))
     if (!place) return null
     const { path, word, from } = place
-    if ((!word && !path.length && !context.explicit) || path.length > 3 || /^\d/.test(word)) return null
+    if ((!word && !path.length && !context.explicit) || /^\d/.test(word)) return null
     const tables = path.length < 2 ? tablesIn(text) : new Map<string, string[]>()
     const table = path.length === 1 ? tables.get(path[0]!.toLowerCase()) : undefined
     const wanted = table ? [table] : path.length ? [path] : [[], ...new Map([...tables.values()].map((t) => [t.join('.'), t])).values()].slice(0, 6)
     needed = new Set(wanted.map((one) => JSON.stringify(one)))
+    const { view } = context
+    waiting = () => !view || completionStatus(view.state) !== null
     // The next letter asks again, and finds the same list if it still needs it.
     context.addEventListener('abort', () => {}, { onDocChange: true })
     const mine = lists
