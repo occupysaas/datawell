@@ -12,8 +12,9 @@ import { tags } from '@lezer/highlight'
 import { onBeforeUnmount, onMounted, useTemplateRef, watch } from 'vue'
 
 // Code with colors, for one cell. Tab moves on to the next control, as it does
-// everywhere else.
-const props = defineProps<{ label: string; language: string; readonly?: boolean }>()
+// everywhere else. With `runs`, Ctrl+Enter or Cmd+Enter asks to run it.
+const props = defineProps<{ label: string; language: string; readonly?: boolean; runs?: boolean }>()
+const emit = defineEmits<{ run: [] }>()
 const model = defineModel<string>({ required: true })
 const host = useTemplateRef<HTMLElement>('host')
 let view: EditorView | undefined
@@ -33,7 +34,7 @@ const look = EditorView.theme({
   '&': { color: 'var(--ink)', backgroundColor: 'transparent', fontSize: '0.875rem' },
   '&.cm-focused': { outline: '3px solid var(--focus)', outlineOffset: '2px' },
   '.cm-scroller': { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', lineHeight: '1.6' },
-  '.cm-content': { padding: '0.75rem 0', caretColor: 'var(--ink)' },
+  '.cm-content': { minHeight: 'var(--least, auto)', padding: '0.75rem 0', caretColor: 'var(--ink)' },
   '.cm-line': { padding: '0 0.75rem' },
   '.cm-cursor': { borderLeftColor: 'var(--ink)' },
   '.cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground': { backgroundColor: 'var(--hair)' },
@@ -53,6 +54,7 @@ onMounted(() => {
       doc: model.value,
       extensions: [
         history(), drawSelection(), indentOnInput(), bracketMatching(), indentUnit.of('    '), EditorView.lineWrapping,
+        keymap.of(props.runs ? [{ key: 'Mod-Enter', run: () => { emit('run'); return true } }] : []),
         keymap.of([...defaultKeymap, ...historyKeymap]), syntaxHighlighting(colors), look,
         language.of(support()), attributes.of(about()), EditorState.readOnly.of(!!props.readonly),
         EditorView.updateListener.of((update) => { if (update.docChanged) model.value = update.state.doc.toString() }),

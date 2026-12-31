@@ -10,7 +10,7 @@ import EmptyState from '../ui/EmptyState.vue'
 import LoadingSpinner from '../ui/LoadingSpinner.vue'
 import TabPanel from '../ui/TabPanel.vue'
 import { quoted, readableSize, sparkTime } from './names'
-import { runStatement, StatementError, type Rows } from './statement'
+import { runStatement, StatementError, type Rows } from '../sql/statement'
 
 // One table: its columns, some rows, its size and history, and who may use it.
 const props = defineProps<{ name: string }>()
