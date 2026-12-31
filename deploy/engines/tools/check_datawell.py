@@ -9,6 +9,7 @@ import json
 import os
 import sys
 import time
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -232,14 +233,16 @@ def main():
                 expect(exc.response["ResponseMetadata"]["HTTPStatusCode"] == 403, f"the key for one table doesn't {what} another", str(exc))
             else:
                 raise SystemExit(f"FAILED the key for one table can {what} another")
-        # Ada may read this table, and its folder goes the same way for both. So a refusal
-        # for Ben is about the right and not about a broken path.
+        # Spark asks the catalog for a key by a table's name. By its folder there is none, also
+        # for people who may read the table.
         folder = "SELECT * FROM delta.`" + state["managed_loc"] + "`"
-        rows = [tuple(r) for r in spark_of(state["ada_uc"]).sql(folder + " ORDER BY id").collect()]
-        expect(rows == [(1, 10), (2, 20)], "Ada reads the table by its folder", rows)
-        share(ada_tok, table, "ben@example.com", remove=["SELECT"])
-        spark_refused(lambda: spark_of(ben_uc).sql(folder).collect(), "without the right, Ben can't read a table by its folder")
-        share(ada_tok, table, "ben@example.com", ["SELECT"])
+        for who, uc_token in (("Ada", state["ada_uc"]), ("Ben", ben_uc)):
+            try:
+                got = spark_of(uc_token).sql(folder).collect()
+            except Exception as exc:
+                expect("No AWS Credentials provided" in str(exc), f"{who} has no key to read a table by its folder", str(exc)[:1000])
+            else:
+                raise SystemExit(f"FAILED {who} read a table by its folder: {got}")
 
         # Deactivate Ben -> immediate refusal on DataWell API AND on UC/Spark!
         adm_cookie = state["adm_cookie"]
@@ -473,4 +476,10 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    # Open Spark sessions keep threads alive, and after a failure Python would wait for them.
+    try:
+        main()
+    except BaseException as exc:
+        print(exc) if isinstance(exc, SystemExit) else traceback.print_exc()
+        sys.stdout.flush()
+        os._exit(1)
