@@ -25,6 +25,7 @@ type pretendRunner struct {
 	env   map[string]runner.Environment
 	asked []string
 	err   error
+	fails error         // only for starting
 	slow  time.Duration // to make changes overlap
 	room  int           // how many fit, or 0 for any number
 	fits  []string      // sizes, or nil for all
@@ -57,6 +58,9 @@ func (p *pretendRunner) Start(_ context.Context, id, size string) (runner.Enviro
 	}
 	if e, ok := p.env[id]; ok {
 		return e, nil // as the real one does
+	}
+	if p.fails != nil {
+		return runner.Environment{}, p.fails
 	}
 	if p.room > 0 && len(p.env) >= p.room {
 		return runner.Environment{}, runner.ErrFull
@@ -343,15 +347,22 @@ func TestWhatDataWellCantDoIsRefused(t *testing.T) {
 func TestWhenTheRunnerFails(t *testing.T) {
 	t.Parallel()
 	s, p, _, mei, _ := newComputeSite(t)
-	p.set(errors.New("secret detail"))
+	p.fails = errors.New("secret detail")
 	if got := fmt.Sprint(mei.want(503, "POST", clusterPath+"create", `{`+version+`}`).body); strings.Contains(got, "secret") {
 		t.Errorf("it says %s", got)
 	}
 	if got := mei.want(200, "GET", clusterPath+"list", "").at("clusters").([]any); len(got) != 0 {
 		t.Errorf("clusters that never started are listed: %v", got)
 	}
-	p.set(nil)
+	p.fails = nil
 	id := mei.cluster("")
+	p.fails = errors.New("secret detail")
+	mei.want(503, "POST", clusterPath+"restart", body(id))
+	if state := mei.state(id); state != "TERMINATED" || p.runs(id) {
+		t.Errorf("one that couldn't start again is %v", state)
+	}
+	p.fails = nil
+	mei.want(200, "POST", clusterPath+"start", body(id))
 	p.set(errors.New("away"))
 	if state := mei.state(id); state != "UNKNOWN" {
 		t.Errorf("state = %v", state)

@@ -38,6 +38,7 @@ How DataWell knows that an environment is idle:
 ### Time
 
 - **One query or cell may run for 24 hours.** `DATAWELL_MAX_RUN_HOURS` changes it. Q1 and B2 stop what takes longer. This item gives them the limit and tests it with a pretend query.
+- **If the database can't be reached for 5 minutes, a query ends.** Otherwise another server could take its environment for idle.
 - **An environment that is used has no limit on its age.**
 
 ## For Q1 and B2

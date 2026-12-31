@@ -186,6 +186,9 @@ func TestSizesThatNeverFit(t *testing.T) {
 	q.mei.want(400, "POST", clusterPath+"create", `{`+version+`,"node_type_id":"large"}`)
 	q.mei.want(400, "POST", clusterPath+"edit", `{"cluster_id":"`+id+`",`+version+`,"node_type_id":"large"}`)
 	q.want("RUNNING", id)
+	q.mei.stopped(id)
+	q.mei.want(400, "POST", clusterPath+"edit", `{"cluster_id":"`+id+`",`+version+`,"node_type_id":"large"}`)
+	q.mei.want(200, "POST", clusterPath+"start", body(id))
 }
 
 func TestARunnerThatFailsWhileSomeoneWaits(t *testing.T) {

@@ -185,6 +185,11 @@ func (s *Service) locked(ctx context.Context, name string, do func(ctx context.C
 		return err
 	}
 	defer db.Release()
+	return hold(ctx, db, name, do)
+}
+
+// hold is locked for whoever has a connection already.
+func hold(ctx context.Context, db *pgxpool.Conn, name string, do func(ctx context.Context, db *pgxpool.Conn) error) error {
 	if _, err := db.Exec(ctx, "SELECT pg_advisory_lock(hashtextextended($1, 0))", name); err != nil {
 		return err
 	}
@@ -262,7 +267,6 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request, u auth.User) er
 		return err
 	}
 	if err := s.admit(ctx, id); err != nil {
-		// Nobody has heard of it yet. Tidy stops it if it started after all.
 		if undo := s.alone(ctx, id, func(ctx context.Context, db *pgxpool.Conn) error { return forget(ctx, db, u.ID, id) }); undo != nil {
 			slog.Error("could not forget a cluster that didn't start", "cluster", id, "error", undo)
 		}
@@ -299,15 +303,18 @@ func (s *Service) make(ctx context.Context, db *pgxpool.Conn, u auth.User, id st
 	})
 }
 
+// forget deletes a cluster that never started, unless someone else has seen it in the
+// list and started it since. Then it stays.
 func forget(ctx context.Context, db *pgxpool.Conn, user int64, id string) error {
 	return pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
 		if err := audit.Record(ctx, tx, user, "api"); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, "DELETE FROM objects WHERE kind = $1 AND id = $2", clusters, id); err != nil {
+		done, err := tx.Exec(ctx, "DELETE FROM clusters WHERE cluster_id = $1 AND run = 1 AND NOT wanted AND started_at IS NULL", id)
+		if err != nil || done.RowsAffected() == 0 {
 			return err
 		}
-		_, err := tx.Exec(ctx, "DELETE FROM clusters WHERE cluster_id = $1", id)
+		_, err = tx.Exec(ctx, "DELETE FROM objects WHERE kind = $1 AND id = $2", clusters, id)
 		return err
 	})
 }
@@ -773,6 +780,8 @@ func (s *Service) alter(w http.ResponseWriter, r *http.Request, u auth.User, id 
 				if err := s.ready(); err != nil {
 					return err
 				}
+			}
+			if s.Runner != nil && wanted.size != c.Size {
 				if err := s.fits(ctx, wanted.size); err != nil {
 					return err
 				}

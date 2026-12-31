@@ -3,10 +3,12 @@ package compute
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/occupysaas/datawell/internal/runner"
 	"github.com/occupysaas/datawell/internal/store/storetest"
 )
 
@@ -171,4 +173,179 @@ func TestAQueryThatStartsJustAsTheTimeIsUp(t *testing.T) {
 	if <-closed {
 		t.Error("a cluster was stopped just after someone used it")
 	}
+}
+
+func TestAQueryEndsIfTheDatabaseCantBeTold(t *testing.T) {
+	t.Parallel()
+	db, person, service := used(t, "0")
+	in, _, done, err := service(Limits{}).use(t.Context(), person, "a", time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done()
+	if _, err := db.Exec(t.Context(), "ALTER TABLE clusters RENAME TO away"); err != nil {
+		t.Fatal(err)
+	}
+	<-in.Done()
+	if !errors.Is(context.Cause(in), ErrUnnoted) {
+		t.Errorf("it ended because of %v", context.Cause(in))
+	}
+}
+
+// pretend starts whatever start allows.
+type pretend struct {
+	start func(id string) error
+	asked []string
+}
+
+func (p *pretend) Sizes(context.Context) ([]string, error)            { return []string{"small"}, nil }
+func (p *pretend) List(context.Context) ([]runner.Environment, error) { return nil, nil }
+func (p *pretend) Stop(context.Context, string) error                 { return nil }
+func (p *pretend) Start(_ context.Context, id, _ string) (runner.Environment, error) {
+	p.asked = append(p.asked, id)
+	return runner.Environment{}, p.start(id)
+}
+
+// another adds a cluster of the same person, which waits.
+func another(t *testing.T, db *pgxpool.Pool, id, ago string) {
+	t.Helper()
+	for _, sql := range []string{
+		"INSERT INTO clusters (cluster_id, spec, name, size, person, creator, wanted, waiting_since) SELECT $1, '{}', $1, 'small', person, person, true, now() - $2::interval FROM clusters WHERE cluster_id = 'a'",
+		"INSERT INTO objects (kind, id) SELECT 'clusters', $1 WHERE $2 <> ''",
+		"INSERT INTO object_grants (kind, id, level, user_id) SELECT 'clusters', $1, 'CAN_MANAGE', person FROM clusters WHERE cluster_id = 'a' AND $2 <> ''",
+	} {
+		if _, err := db.Exec(t.Context(), sql, id, ago); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func is(t *testing.T, db *pgxpool.Pool, condition string) {
+	t.Helper()
+	var ok bool
+	if err := db.QueryRow(t.Context(), "SELECT EXISTS (SELECT FROM clusters WHERE "+condition+")").Scan(&ok); err != nil {
+		t.Fatal(err)
+	}
+	if !ok {
+		t.Errorf("no cluster has %s", condition)
+	}
+}
+
+func TestTheQueueNeedsOneConnection(t *testing.T) {
+	t.Parallel()
+	db, _, _ := used(t, "20 minutes")
+	another(t, db, "b", "1 minute")
+	config := db.Config()
+	config.MaxConns = 1
+	small, err := pgxpool.NewWithConfig(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer small.Close()
+	p := &pretend{}
+	p.start = func(string) error { // full until a makes room
+		if len(p.asked) == 1 {
+			return runner.ErrFull
+		}
+		return nil
+	}
+	ctx, stop := context.WithTimeout(t.Context(), 20*time.Second)
+	defer stop()
+	ended := make(chan error, 1)
+	go func() { ended <- (&Service{DB: small, Runner: p, Limits: Limits{IdleMinutes: 60}}).admit(ctx, "b") }()
+	select {
+	case err := <-ended:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("it waits for a connection that it holds itself")
+	}
+	is(t, db, "cluster_id = 'b' AND wanted AND waiting_since IS NULL")
+	is(t, db, "cluster_id = 'a' AND ended = 'room'")
+}
+
+func TestNobodyMakesRoomForACancelledStart(t *testing.T) {
+	t.Parallel()
+	db, _, _ := used(t, "20 minutes")
+	another(t, db, "b", "1 minute")
+	p := &pretend{start: func(string) error {
+		if _, err := db.Exec(context.Background(), "UPDATE clusters SET wanted = false, waiting_since = NULL WHERE cluster_id = 'b'"); err != nil {
+			return err
+		}
+		return runner.ErrFull
+	}}
+	if err := (&Service{DB: db, Runner: p, Limits: Limits{IdleMinutes: 60}}).admit(t.Context(), ""); err != nil {
+		t.Fatal(err)
+	}
+	is(t, db, "cluster_id = 'a' AND wanted")
+}
+
+func TestAPlaceInTheQueueIsForOneWait(t *testing.T) {
+	t.Parallel()
+	db, _, _ := used(t, "0")
+	another(t, db, "b", "31 minutes")
+	p := &pretend{start: func(string) error { return nil }}
+	s := &Service{DB: db, Runner: p}
+	conn, err := db.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	if err := s.open(t.Context(), conn, "b", time.Now().Add(-time.Hour), false); err != nil {
+		t.Fatal(err)
+	}
+	is(t, db, "cluster_id = 'b' AND wanted AND waiting_since IS NOT NULL")
+	// And one that waited for too long doesn't start, even if there is room now.
+	if err := s.admit(t.Context(), ""); err != nil {
+		t.Fatal(err)
+	}
+	is(t, db, "cluster_id = 'b' AND ended = 'queue'")
+	if len(p.asked) != 0 {
+		t.Errorf("the runner was asked for %s", strings.Join(p.asked, ", "))
+	}
+}
+
+func TestADatabaseErrorDoesntLoseAStart(t *testing.T) {
+	t.Parallel()
+	db, _, _ := used(t, "0")
+	another(t, db, "b", "1 minute")
+	p := &pretend{start: func(string) error { return nil }}
+	s := &Service{DB: db, Runner: p}
+	if _, err := db.Exec(t.Context(), "ALTER TABLE users RENAME TO away"); err != nil {
+		t.Fatal(err)
+	}
+	// It will start later, so whoever asked isn't told that it failed.
+	if err := s.admit(t.Context(), "b"); err != nil || len(p.asked) != 0 {
+		t.Errorf("error %v, asked for %v", err, p.asked)
+	}
+	if _, err := db.Exec(t.Context(), "ALTER TABLE away RENAME TO users"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.admit(t.Context(), ""); err != nil {
+		t.Fatal(err)
+	}
+	is(t, db, "cluster_id = 'b' AND wanted AND waiting_since IS NULL")
+}
+
+func TestAFailedCreateDoesntDeleteWhatSomeoneElseStarted(t *testing.T) {
+	t.Parallel()
+	db, person, _ := used(t, "0")
+	another(t, db, "b", "0")
+	another(t, db, "c", "0")
+	if _, err := db.Exec(t.Context(), "UPDATE clusters SET run = 2, waiting_since = NULL, started_at = now() WHERE cluster_id = 'b'; UPDATE clusters SET wanted = false, waiting_since = NULL WHERE cluster_id = 'c'"); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := db.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	for _, id := range []string{"b", "c"} {
+		if err := forget(t.Context(), conn, person, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	is(t, db, "cluster_id = 'b' AND wanted AND EXISTS (SELECT FROM object_grants g WHERE g.id = 'b')")
+	is(t, db, "NOT EXISTS (SELECT FROM clusters c WHERE c.cluster_id = 'c') AND NOT EXISTS (SELECT FROM objects o WHERE o.id = 'c')")
 }
