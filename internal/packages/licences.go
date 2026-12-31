@@ -194,8 +194,6 @@ func licence(metadata io.Reader) (l Licence) {
 		switch strings.ToLower(field) {
 		case "name":
 			l.Name = Name(value)
-		case "version":
-			l.Version = strings.Clone(value)
 		case "license-expression":
 			l.Licence = value
 			stated++
@@ -240,7 +238,11 @@ func licence(metadata io.Reader) (l Licence) {
 
 // licences reads them for all packages of a finished set.
 func licences(ctx context.Context, set string, all []Package) ([]Licence, error) {
-	found := map[string]Licence{}
+	// Only what was asked for is kept, whatever else the files name.
+	found := make(map[string]Licence, len(all))
+	for _, p := range all {
+		found[p.Name] = Licence{}
+	}
 	files, err := filepath.Glob(filepath.Join(set, "*.dist-info", "METADATA"))
 	if err != nil {
 		return nil, err
@@ -255,12 +257,19 @@ func licences(ctx context.Context, set string, all []Package) ([]Licence, error)
 		}
 		l := licence(file)
 		file.Close()
-		found[l.Name] = l
+		before, asked := found[l.Name]
+		switch {
+		case !asked:
+		case before.Kind != "": // a second one of the same name: which counts?
+			found[l.Name] = Licence{Kind: Unknown}
+		default:
+			found[l.Name] = l
+		}
 	}
 	list := make([]Licence, 0, len(all))
 	for _, p := range all {
-		l, ok := found[p.Name]
-		if !ok {
+		l := found[p.Name]
+		if l.Kind == "" {
 			l.Kind = Unknown
 		}
 		l.Name, l.Version = p.Name, p.Version
