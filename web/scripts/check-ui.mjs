@@ -23,6 +23,7 @@ const pagesOnly = [
 const inPage = {
   'pages/ForgottenPasswordPage.vue': 'only asks for an email',
   'pages/SignInPage.vue': 'signs in',
+  'sql/SqlPage.vue': 'is an editor that fills the page. What asks for a name or for people is in dialogs',
   'people/PasswordForm.vue': 'stands alone after a link, and otherwise in the dialog of ChangePassword',
 }
 

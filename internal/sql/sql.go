@@ -1,4 +1,4 @@
-// Package sql answers the compatible operations for SQL warehouses and statements. Each
+// Package sql answers the operations for SQL warehouses, statements and saved queries. Each
 // statement runs in an environment that only the person who asked has, and with their
 // rights in the catalog.
 package sql
@@ -43,6 +43,7 @@ func (s *Service) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+base+"statements/{id}", s.Auth.Require(s.get))
 	mux.HandleFunc("POST "+base+"statements/{id}/cancel", s.Auth.Require(s.cancel))
 	mux.HandleFunc("GET "+base+"statements/{id}/result/chunks/{chunk}", s.Auth.Require(s.chunk))
+	s.queryRoutes(mux)
 }
 
 func bad(format string, a ...any) error {
@@ -72,6 +73,10 @@ func (s *Service) Tidy(ctx context.Context) error {
 			WHERE finished_at IS NULL AND seen_at < now() - ` + lost,
 		"DELETE FROM statement_chunks c USING statements s WHERE s.statement_id = c.statement_id AND s.finished_at < now() - " + resultsStay,
 		"DELETE FROM statements WHERE NOT loose AND finished_at < now() - " + statementsStay,
+		// First the object, as every other change does. A query that is just being taken back can wait.
+		`WITH old AS (SELECT id FROM objects JOIN queries ON query_id = id WHERE kind = 'queries' AND trashed_at < now() - ` + trashFor + ` FOR UPDATE OF objects SKIP LOCKED),
+			gone AS (DELETE FROM queries USING old WHERE query_id = old.id AND trashed_at < now() - ` + trashFor + ` RETURNING query_id)
+			DELETE FROM objects USING gone WHERE kind = 'queries' AND id = query_id`,
 	} {
 		if _, err := s.DB.Exec(ctx, change); err != nil {
 			return err
