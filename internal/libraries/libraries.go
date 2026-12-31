@@ -5,6 +5,7 @@ package libraries
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,6 +40,7 @@ type List struct {
 	Packages []packages.Package
 	Licences []packages.Licence
 	from     packages.Source
+	asked    []string
 }
 
 // Refused says why packages can't be had, for the person who asked.
@@ -141,22 +143,41 @@ func (s *Service) Prepare(ctx context.Context, asked []string, before string) (l
 	if err != nil {
 		return l, refused(err)
 	}
-	l.from = c.from
-	// Also for a list that was made before an administrator changed this.
-	if c.refuseLicences {
-		return l, s.licences(ctx, l)
-	}
+	l.from, l.asked = c.from, lines
 	return l, nil
 }
 
 // Give puts a list into an environment, and returns the name of its folder there.
+// It asks for the administrators' rules once more, because fetching takes a while
+// and the list can be an old one.
 func (s *Service) Give(ctx context.Context, l List, environment string) (string, error) {
+	if _, err := Read(ctx, s.DB, l.asked); err != nil {
+		return "", err
+	}
+	c, err := s.settings(ctx)
+	if err != nil {
+		return "", err
+	}
+	if c.from.URL != l.from.URL {
+		return "", errors.New("the package source was changed meanwhile")
+	}
+	if c.refuseLicences {
+		if err := s.licences(ctx, l); err != nil {
+			return "", err
+		}
+	}
 	folder, err := s.Fetcher.Give(ctx, l.from, l.Packages, environment)
 	return folder, refused(err)
 }
 
+func digest(url, target string, lines []string) []byte {
+	// None of them can have a line break.
+	sum := sha256.Sum256([]byte(url + "\n" + target + "\n" + strings.Join(lines, "\n")))
+	return sum[:]
+}
+
 func (s *Service) find(ctx context.Context, url, target string, lines []string) (l List, err error) {
-	err = s.DB.QueryRow(ctx, "SELECT list_id::text, packages, licences FROM library_lists WHERE url = $1 AND target = $2 AND asked = $3", url, target, lines).
+	err = s.DB.QueryRow(ctx, "SELECT list_id::text, packages, licences FROM library_lists WHERE digest = $4 AND url = $1 AND target = $2 AND asked = $3", url, target, lines, digest(url, target, lines)).
 		Scan(&l.ID, &l.Packages, &l.Licences)
 	return l, err
 }
@@ -182,8 +203,8 @@ func (s *Service) make(ctx context.Context, from packages.Source, target string,
 		return l, err
 	}
 	// If somebody else was faster, theirs counts.
-	if _, err := s.DB.Exec(ctx, "INSERT INTO library_lists (url, target, asked, packages, licences) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
-		from.URL, target, lines, all, licences); err != nil {
+	if _, err := s.DB.Exec(ctx, "INSERT INTO library_lists (url, target, asked, packages, licences, digest) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING",
+		from.URL, target, lines, all, licences, digest(from.URL, target, lines)); err != nil {
 		return l, err
 	}
 	return s.find(ctx, from.URL, target, lines)

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"net/http/httptest"
@@ -40,13 +41,19 @@ func (p *pretendFetcher) Resolve(_ context.Context, from packages.Source, asked 
 	defer p.mu.Unlock()
 	p.from, p.asked = from, append(p.asked, strings.Join(asked, " "))
 	for _, line := range asked {
-		name, _, _ := strings.Cut(line, "==")
+		name, exact, pinned := strings.Cut(line, "==")
 		if name == "bad" {
 			return nil, packages.ErrInvalid
 		}
 		one := packages.Package{Name: name, Version: p.version, Hash: "00"}
 		if at := slices.IndexFunc(before, func(b packages.Package) bool { return b.Name == name }); at >= 0 {
 			one = before[at]
+		}
+		if pinned {
+			one.Version = exact
+		}
+		if name == "lamp" && exact == "9" {
+			return nil, packages.ErrInvalid
 		}
 		all = append(all, one)
 	}
@@ -56,6 +63,7 @@ func (p *pretendFetcher) Resolve(_ context.Context, from packages.Source, asked 
 func (p *pretendFetcher) Fetch(_ context.Context, _ packages.Source, all []packages.Package) (list []packages.Licence, err error) {
 	p.mu.Lock()
 	during := p.during
+	p.during = nil // once
 	p.mu.Unlock()
 	if during != nil {
 		during()
@@ -229,7 +237,7 @@ func TestLibrariesOfACluster(t *testing.T) {
 	s.f.do(func() { s.f.target = "python 3.14" })
 	s.mei.want(200, "POST", clusterPath+"restart", body(other))
 	s.fill()
-	s.has(other+"-2", "lamp 2.0, oil 2.0, wick 2.0")
+	s.has(other+"-2", "lamp 2.0, oil 1.0, wick 2.0")
 }
 
 func TestWhoChoosesLibraries(t *testing.T) {
@@ -265,9 +273,9 @@ func TestATakeoverWhileLibrariesCome(t *testing.T) {
 	s.mei.want(200, "PATCH", "/api/2.0/permissions/clusters/"+id, `{"access_control_list":[{"user_name":"noam@example.com","permission_level":"CAN_MANAGE"}]}`)
 	s.mei.want(200, "POST", libraryPath+"install", pypi(id, "lamp"))
 	s.f.do(func() {
-		s.f.during = sync.OnceFunc(func() {
+		s.f.during = func() {
 			s.noam.want(200, "POST", clusterPath+"edit", `{"cluster_id":"`+id+`",`+version+`,"single_user_name":"noam@example.com"}`)
-		})
+		}
 	})
 	s.fill()
 	s.want(id, "")
@@ -377,4 +385,103 @@ func TestWhatAdministratorsAllow(t *testing.T) {
 	environment := id + "-" + s.p.of(id)
 	s.has(environment, "oil 3.0")
 	s.mei.want(200, "POST", libraryPath+"install", `{"cluster_id":"`+id+`","libraries":[{"pypi":{"package":"oil","repo":"https://mirror.example.com/simple/"}}]}`)
+}
+
+func TestLibrariesThatChangeWhileOthersCome(t *testing.T) {
+	t.Parallel()
+	s := newLibrarySite(t)
+	id := s.mei.cluster("")
+	list := func(want string) {
+		t.Helper()
+		var folder string
+		if err := s.db.QueryRow(t.Context(), "SELECT library_folder FROM clusters WHERE cluster_id = $1", id).Scan(&folder); err != nil || folder != want {
+			t.Errorf("the cluster uses %q, not %q: %v", folder, want, err)
+		}
+	}
+	meanwhile := func(do func()) { s.f.do(func() { s.f.during = do }) }
+
+	// Removed while it comes.
+	s.mei.want(200, "POST", libraryPath+"install", pypi(id, "lamp", "oil"))
+	meanwhile(func() { s.mei.want(200, "POST", libraryPath+"uninstall", pypi(id, "oil")) })
+	s.fill()
+	s.want(id, "lamp INSTALLED")
+	list("lamp 1.0")
+
+	// Another server is faster with a longer list.
+	s.mei.want(200, "POST", libraryPath+"install", pypi(id, "wick"))
+	meanwhile(func() {
+		s.mei.want(200, "POST", libraryPath+"install", pypi(id, "oil"))
+		if more, err := s.service.FillOne(t.Context()); !more || err != nil {
+			t.Error(more, err)
+		}
+		list("lamp 1.0,oil 1.0,wick 1.0")
+	})
+	s.fill()
+	s.want(id, "lamp INSTALLED, oil INSTALLED, wick INSTALLED")
+	list("lamp 1.0,oil 1.0,wick 1.0")
+
+	// The rules change.
+	s.mei.want(200, "POST", libraryPath+"install", pypi(id, "gpl-lamp"))
+	meanwhile(func() { s.set("UPDATE library_settings SET refuse_marked = true") })
+	s.fill()
+	s.want(id, "gpl-lamp FAILED, lamp INSTALLED, oil INSTALLED, wick INSTALLED")
+	s.mei.want(200, "POST", libraryPath+"uninstall", pypi(id, "gpl-lamp"))
+	s.mei.want(200, "POST", libraryPath+"install", pypi(id, "late"))
+	meanwhile(func() { s.set("UPDATE library_settings SET only_approved = true") })
+	s.fill()
+	s.want(id, "lamp INSTALLED, late FAILED, oil INSTALLED, wick INSTALLED")
+	list("lamp 1.0,oil 1.0,wick 1.0")
+	var waits int
+	if err := s.db.QueryRow(t.Context(), "SELECT count(*) FROM clusters WHERE library_next IS NOT NULL").Scan(&waits); err != nil || waits != 0 {
+		t.Errorf("%d clusters are looked at although nothing is to do: %v", waits, err)
+	}
+}
+
+func TestTheVersionThatWorkedStandsIn(t *testing.T) {
+	t.Parallel()
+	s := newLibrarySite(t)
+	id := s.mei.cluster("")
+	s.mei.want(200, "POST", libraryPath+"install", pypi(id, "lamp==1"))
+	s.fill()
+	s.mei.want(200, "POST", libraryPath+"install", pypi(id, "lamp==9"))
+	s.fill()
+	s.want(id, "lamp==9 FAILED")
+	s.has(id+"-1", "lamp 1")
+	s.mei.want(200, "POST", libraryPath+"install", pypi(id, "oil"))
+	s.fill()
+	s.has(id+"-1", "lamp 1, oil 1.0")
+	s.mei.want(200, "POST", clusterPath+"restart", body(id))
+	s.fill()
+	s.want(id, "lamp==9 FAILED, oil INSTALLED")
+	s.has(id+"-2", "lamp 1, oil 1.0")
+	// Asked for while the cluster doesn't run.
+	s.mei.want(200, "POST", clusterPath+"delete", body(id))
+	s.mei.want(200, "POST", libraryPath+"install", pypi(id, "lamp==9"))
+	s.mei.want(200, "POST", clusterPath+"start", body(id))
+	s.fill()
+	s.want(id, "lamp==9 FAILED, oil INSTALLED")
+	s.has(id+"-3", "lamp 1, oil 1.0")
+	s.mei.want(200, "POST", libraryPath+"install", pypi(id, "lamp==2", "oil"))
+	s.fill()
+	s.want(id, "lamp==2 INSTALLED, oil INSTALLED")
+	s.has(id+"-3", "lamp 2, oil 1.0")
+
+	// A removed one doesn't come back when the cluster ends.
+	s.mei.want(200, "POST", libraryPath+"uninstall", pypi(id, "oil"))
+	s.want(id, "lamp==2 INSTALLED, oil UNINSTALL_ON_RESTART")
+	s.mei.want(200, "POST", clusterPath+"delete", body(id))
+	s.want(id, "lamp==2 PENDING")
+}
+
+func TestALongListOfLibraries(t *testing.T) {
+	t.Parallel()
+	s := newLibrarySite(t)
+	id := s.mei.cluster("")
+	var names []string
+	for range 60 {
+		names = append(names, strings.ToLower(rand.Text()+rand.Text()+rand.Text()+rand.Text()+rand.Text()+rand.Text()))
+	}
+	s.mei.want(200, "POST", libraryPath+"install", pypi(id, names...))
+	s.fill()
+	s.has(id+"-1", strings.Join(slices.Sorted(slices.Values(names)), " 1.0, ")+" 1.0")
 }

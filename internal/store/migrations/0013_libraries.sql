@@ -23,19 +23,20 @@ CREATE TABLE library_names (
 -- give the same packages next year.
 CREATE TABLE library_lists (
     list_id    uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    digest     bytea NOT NULL UNIQUE, -- SHA-256 of the next three, which can be too long for an index
     url        text NOT NULL, -- the source
     target     text NOT NULL, -- the Python and the system that they are for
     asked      text[] NOT NULL, -- in order
     packages   jsonb NOT NULL, -- names, versions and checksums
     licences   jsonb NOT NULL,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    UNIQUE (url, target, asked)
+    created_at timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE TABLE cluster_libraries (
     cluster_id text NOT NULL REFERENCES clusters ON DELETE CASCADE,
     name       text NOT NULL,
     asked      text NOT NULL, -- with the version, such as pandas>=2,<3
+    worked     text NOT NULL DEFAULT '', -- what was asked for when it last worked. It stands in while asked fails.
     run        integer NOT NULL, -- the environment that status is about
     status     text NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'RESOLVING', 'INSTALLING', 'INSTALLED', 'FAILED')),
     message    text NOT NULL DEFAULT '',
@@ -46,7 +47,9 @@ ALTER TABLE clusters
     ADD library_list   uuid REFERENCES library_lists, -- the last that worked
     ADD library_folder text NOT NULL DEFAULT '', -- where the environment has it
     ADD library_run    integer NOT NULL DEFAULT 0, -- and which environment that is
-    ADD library_next   timestamptz NOT NULL DEFAULT now(); -- not before then does a server look again
+    ADD library_turn   bigint NOT NULL DEFAULT 0, -- grows with each change and each try. An earlier try counts no more.
+    ADD library_next   timestamptz; -- when a server has to look. Empty if there is nothing to do.
+CREATE INDEX clusters_library_next ON clusters (library_next) WHERE library_next IS NOT NULL;
 
 -- Whoever chooses packages can run code with the rights of the person who uses the
 -- cluster. So another person doesn't get those that somebody chose before.
@@ -55,6 +58,8 @@ BEGIN
     DELETE FROM cluster_libraries WHERE cluster_id = NEW.cluster_id;
     NEW.library_list := NULL;
     NEW.library_folder := '';
+    NEW.library_turn := OLD.library_turn + 1;
+    NEW.library_next := NULL;
     RETURN NEW;
 END;
 $$;

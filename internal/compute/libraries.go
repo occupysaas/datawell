@@ -24,6 +24,8 @@ const (
 	// packages doesn't answer.
 	fetching   = 20 * time.Minute
 	fetchAgain = "interval '30 seconds'"
+	// How long a server that stopped answering keeps others from trying.
+	holds = "interval '3 minutes'"
 )
 
 func (s *Service) libraryRoutes(mux *http.ServeMux) {
@@ -40,7 +42,8 @@ type library struct {
 }
 
 const selectLibraries = `SELECT l.cluster_id, l.asked, l.status, l.message, l.removed, l.run = c.run AND c.wanted AND c.waiting_since IS NULL
-	FROM cluster_libraries l JOIN clusters c USING (cluster_id) WHERE `
+	FROM cluster_libraries l JOIN clusters c USING (cluster_id)
+	WHERE NOT (l.removed AND NOT (l.run = c.run AND c.wanted AND c.waiting_since IS NULL)) AND `
 
 func (l library) answer() compatible.ComputeLibraryFullStatus {
 	status := compatible.ComputeLibraryInstallStatus(l.Status)
@@ -175,13 +178,16 @@ func (s *Service) install(w http.ResponseWriter, r *http.Request, u auth.User) e
 			if err != nil {
 				return err
 			}
+			if err := forgetRemoved(ctx, tx, c); err != nil {
+				return err
+			}
 			for i, want := range wants {
 				if i > 0 && slices.ContainsFunc(wants[:i], func(o packages.Want) bool { return o.Name == want.Name }) {
 					return bad("The library %s is there twice, with different versions.", want.Name)
 				}
 				// Asking again for one that is there changes nothing, and tries one that failed again.
 				if _, err := tx.Exec(ctx, `INSERT INTO cluster_libraries AS l (cluster_id, name, asked, run) VALUES ($1, $2, $3, $4)
-					ON CONFLICT (cluster_id, name) DO UPDATE SET asked = excluded.asked, removed = false, message = '',
+					ON CONFLICT (cluster_id, name) DO UPDATE SET asked = excluded.asked, removed = false, message = CASE WHEN l.asked = excluded.asked AND l.status = 'INSTALLED' THEN l.message ELSE '' END,
 						status = CASE WHEN l.asked = excluded.asked AND l.status = 'INSTALLED' THEN l.status ELSE 'PENDING' END`,
 					c.ID, want.Name, want.Line, c.Run); err != nil {
 					return err
@@ -194,8 +200,7 @@ func (s *Service) install(w http.ResponseWriter, r *http.Request, u auth.User) e
 			if count > mostLibraries {
 				return bad("A cluster can have %d libraries.", mostLibraries)
 			}
-			_, err = tx.Exec(ctx, "UPDATE clusters SET library_next = now() WHERE cluster_id = $1", c.ID)
-			return err
+			return again(ctx, tx, c)
 		})
 	}); err != nil {
 		return err
@@ -227,13 +232,32 @@ func (s *Service) uninstall(w http.ResponseWriter, r *http.Request, u auth.User)
 				c.ID, names, c.Run, c.Wanted && !c.Waits); err != nil {
 				return err
 			}
-			_, err = tx.Exec(ctx, "DELETE FROM cluster_libraries WHERE cluster_id = $1 AND name = ANY ($2) AND NOT removed", c.ID, names)
-			return err
+			gone, err := tx.Exec(ctx, "DELETE FROM cluster_libraries WHERE cluster_id = $1 AND name = ANY ($2) AND NOT removed", c.ID, names)
+			if err != nil {
+				return err
+			}
+			if err := forgetRemoved(ctx, tx, c); err != nil || gone.RowsAffected() == 0 {
+				return err
+			}
+			return again(ctx, tx, c)
 		})
 	}); err != nil {
 		return err
 	}
 	return done(w)
+}
+
+// forgetRemoved deletes what waited for the end of an environment that has ended.
+func forgetRemoved(ctx context.Context, tx pgx.Tx, c cluster) error {
+	_, err := tx.Exec(ctx, "DELETE FROM cluster_libraries WHERE cluster_id = $1 AND removed AND NOT (run = $2 AND $3)", c.ID, c.Run, c.Wanted && !c.Waits)
+	return err
+}
+
+// again ends a try that is under way, and asks for another. A cluster that doesn't
+// run gets one when it starts.
+func again(ctx context.Context, tx pgx.Tx, c cluster) error {
+	_, err := tx.Exec(ctx, "UPDATE clusters SET library_turn = library_turn + 1, library_next = CASE WHEN wanted AND waiting_since IS NULL THEN now() END WHERE cluster_id = $1", c.ID)
+	return err
 }
 
 // RunLibraries gives clusters their libraries until the context ends.
@@ -258,108 +282,180 @@ func (s *Service) RunLibraries(ctx context.Context) {
 	}
 }
 
-// FillOne gives one cluster what it lacks, and says whether there was one. Two
-// servers may do it for the same one, which does no harm: the result is the same.
+// try is one attempt to give a cluster what it lacks. It counts only until something
+// changes, or another server takes over: then library_turn has grown.
+type try struct {
+	id   string
+	run  int
+	turn int64
+}
+
+var errOver = errors.New("something changed, so another try follows")
+
+// FillOne gives one cluster what it lacks, and says whether there was one.
 func (s *Service) FillOne(ctx context.Context) (found bool, err error) {
-	ctx, cancel := context.WithTimeout(ctx, fetching)
-	defer cancel()
-	var id, before string
-	var run int
-	err = s.DB.QueryRow(ctx, `UPDATE clusters SET library_next = now() + interval '5 minutes' WHERE cluster_id = (
-			SELECT cluster_id FROM clusters c WHERE wanted AND waiting_since IS NULL AND library_next <= now() AND EXISTS (
-				SELECT FROM cluster_libraries l WHERE l.cluster_id = c.cluster_id AND (l.run <> c.run OR l.status IN ('PENDING', 'RESOLVING', 'INSTALLING')))
+	ctx, over := context.WithTimeout(ctx, fetching)
+	defer over()
+	var t try
+	var before string
+	err = s.DB.QueryRow(ctx, `UPDATE clusters SET library_turn = library_turn + 1, library_next = now() + `+holds+` WHERE cluster_id = (
+			SELECT cluster_id FROM clusters WHERE library_next <= now() AND wanted AND waiting_since IS NULL
 			ORDER BY library_next LIMIT 1 FOR UPDATE SKIP LOCKED)
-		RETURNING cluster_id, run, coalesce(library_list::text, '')`).Scan(&id, &run, &before)
+		RETURNING cluster_id, run, library_turn, coalesce(library_list::text, '')`).Scan(&t.id, &t.run, &t.turn, &before)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	asked, err := s.beginLibraries(ctx, id, run)
-	if err != nil || len(asked) == 0 {
-		return true, err
-	}
-	list, err := s.Libraries.Prepare(ctx, asked, before)
-	folder := ""
-	if err == nil {
-		if _, err := s.DB.Exec(ctx, "UPDATE cluster_libraries SET status = 'INSTALLING' WHERE cluster_id = $1 AND run = $2 AND status = 'RESOLVING'", id, run); err != nil {
-			return true, err
-		}
-		folder, err = s.Libraries.Give(ctx, list, environment(id, run))
+	in, cancel := context.WithCancel(ctx)
+	kept := make(chan struct{})
+	go func() {
+		defer close(kept)
+		s.keep(in, cancel, t)
+	}()
+	err = s.fill(in, t, before)
+	cancel()
+	<-kept
+	if err == nil || errors.Is(err, errOver) {
+		return true, nil
 	}
 	// Also when the time was up.
 	ctx, done := afterwards(ctx)
 	defer done()
-	said := libraries.Refused("")
-	switch {
-	case err == nil:
-		return true, s.endLibraries(ctx, id, run, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, "UPDATE clusters SET library_list = $2, library_folder = $3, library_run = run, library_next = now() WHERE cluster_id = $1", id, list.ID, folder); err != nil {
-				return err
-			}
-			_, err := tx.Exec(ctx, "UPDATE cluster_libraries SET status = 'INSTALLED', message = '' WHERE cluster_id = $1 AND run = $2 AND status <> 'FAILED' AND asked = ANY ($3)", id, run, asked)
-			return err
-		})
-	case errors.As(err, &said):
-		return true, s.endLibraries(ctx, id, run, func(tx pgx.Tx) error {
-			// What the environment has already stays.
-			_, err := tx.Exec(ctx, `UPDATE cluster_libraries SET status = 'FAILED', message = $4 WHERE cluster_id = $1 AND run = $2
-				AND status IN ('RESOLVING', 'INSTALLING') AND asked = ANY ($3)`, id, run, asked, string(said))
-			return err
-		})
-	}
-	message := "The program that fetches libraries doesn't answer. DataWell tries again."
-	if errors.Is(err, packages.ErrFull) {
-		message = "There is no room for more libraries on this server now. DataWell tries again."
-	}
-	return true, errors.Join(err, s.endLibraries(ctx, id, run, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "UPDATE clusters SET library_next = now() + "+fetchAgain+" WHERE cluster_id = $1", id); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, "UPDATE cluster_libraries SET status = 'PENDING', message = $4 WHERE cluster_id = $1 AND run = $2 AND status IN ('RESOLVING', 'INSTALLING') AND asked = ANY ($3)", id, run, asked, message)
-		return err
-	}))
+	return true, s.noteFailure(ctx, t, err)
 }
 
-// beginLibraries says what an environment should have. For a new one, it forgets
-// what was removed. What failed is tried again, unless others worked without it: then
-// it was the reason, and would take them down too.
-func (s *Service) beginLibraries(ctx context.Context, id string, run int) (asked []string, err error) {
-	err = s.endLibraries(ctx, id, run, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "DELETE FROM cluster_libraries WHERE cluster_id = $1 AND run <> $2 AND removed", id, run); err != nil {
-			return err
+// keep says that this server is still at it, and ends the work if it counts no more.
+func (s *Service) keep(ctx context.Context, cancel func(), t try) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(30 * time.Second):
 		}
-		if _, err := tx.Exec(ctx, `UPDATE cluster_libraries l SET run = $2, status = CASE WHEN blamed THEN 'FAILED' ELSE 'PENDING' END, message = CASE WHEN blamed THEN message ELSE '' END
-			FROM (SELECT name AS n, status = 'FAILED' AND bool_or(status = 'INSTALLED') OVER () AS blamed FROM cluster_libraries WHERE cluster_id = $1) b
-			WHERE cluster_id = $1 AND run <> $2 AND name = n`, id, run); err != nil {
-			return err
+		done, err := s.DB.Exec(ctx, "UPDATE clusters SET library_next = now() + "+holds+" WHERE cluster_id = $1 AND library_turn = $2", t.id, t.turn)
+		if err == nil && done.RowsAffected() == 0 {
+			cancel()
+			return
 		}
-		if _, err := tx.Exec(ctx, "UPDATE cluster_libraries SET status = 'RESOLVING' WHERE cluster_id = $1 AND status IN ('PENDING', 'INSTALLING')", id); err != nil {
-			return err
-		}
-		rows, err := tx.Query(ctx, "SELECT asked FROM cluster_libraries WHERE cluster_id = $1 AND status <> 'FAILED' ORDER BY asked", id)
-		if err != nil {
-			return err
-		}
-		asked, err = pgx.CollectRows(rows, pgx.RowTo[string])
-		return err
-	})
-	return asked, err
+	}
 }
 
-// endLibraries changes what is known about an environment, unless the cluster has
-// another one or none by now.
-func (s *Service) endLibraries(ctx context.Context, id string, run int, do func(tx pgx.Tx) error) error {
+// during changes what is known about the cluster if the try still counts.
+func (s *Service) during(ctx context.Context, t try, do func(tx pgx.Tx) error) error {
 	return pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
 		var same bool
-		err := tx.QueryRow(ctx, "SELECT run = $2 AND wanted FROM clusters WHERE cluster_id = $1 FOR UPDATE", id, run).Scan(&same)
+		err := tx.QueryRow(ctx, "SELECT library_turn = $2 AND run = $3 AND wanted FROM clusters WHERE cluster_id = $1 FOR UPDATE", t.id, t.turn, t.run).Scan(&same)
 		if errors.Is(err, pgx.ErrNoRows) || err == nil && !same {
-			return nil
+			return errOver
 		}
 		if err != nil {
 			return err
 		}
 		return do(tx)
 	})
+}
+
+func (s *Service) fill(ctx context.Context, t try, before string) error {
+	var asked []string
+	if err := s.during(ctx, t, func(tx pgx.Tx) (err error) {
+		asked, err = begin(ctx, tx, t)
+		return err
+	}); err != nil || len(asked) == 0 {
+		return err
+	}
+	list, err := s.Libraries.Prepare(ctx, asked, before)
+	if err != nil {
+		return err
+	}
+	if err := s.during(ctx, t, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, "UPDATE cluster_libraries SET status = 'INSTALLING' WHERE cluster_id = $1 AND status = 'RESOLVING'", t.id)
+		return err
+	}); err != nil {
+		return err
+	}
+	folder, err := s.Libraries.Give(ctx, list, environment(t.id, t.run))
+	if err != nil {
+		return err
+	}
+	return s.during(ctx, t, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "UPDATE clusters SET library_list = $2, library_folder = $3, library_run = run, library_next = NULL WHERE cluster_id = $1", t.id, list.ID, folder); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, "UPDATE cluster_libraries SET status = 'INSTALLED', message = '', worked = asked WHERE cluster_id = $1 AND (status = 'INSTALLING' OR status = 'FAILED' AND asked = worked)", t.id)
+		return err
+	})
+}
+
+// begin says what the environment should have. A new one forgets what was removed.
+//
+// What failed is left out, or the version that worked before stands in for it. In a
+// new environment it is tried again only if nothing worked without it: otherwise it
+// was the reason, and would take the others down too.
+func begin(ctx context.Context, tx pgx.Tx, t try) (asked []string, err error) {
+	if _, err := tx.Exec(ctx, "DELETE FROM cluster_libraries WHERE cluster_id = $1 AND run <> $2 AND removed", t.id, t.run); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE cluster_libraries l SET run = $2, status = CASE WHEN blamed THEN 'FAILED' ELSE 'PENDING' END, message = CASE WHEN blamed THEN message ELSE '' END
+		FROM (SELECT name AS n, status = 'FAILED' AND asked <> worked AND bool_or(worked <> '') OVER () AS blamed FROM cluster_libraries WHERE cluster_id = $1) b
+		WHERE cluster_id = $1 AND run <> $2 AND name = n`, t.id, t.run); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, "UPDATE cluster_libraries SET status = 'RESOLVING', message = '' WHERE cluster_id = $1 AND status IN ('PENDING', 'INSTALLING')", t.id); err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `SELECT CASE WHEN status = 'FAILED' THEN worked ELSE asked END FROM cluster_libraries
+		WHERE cluster_id = $1 AND (status <> 'FAILED' OR worked <> '') ORDER BY name`, t.id)
+	if err != nil {
+		return nil, err
+	}
+	if asked, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil || len(asked) > 0 {
+		return asked, err
+	}
+	_, err = tx.Exec(ctx, "UPDATE clusters SET library_next = NULL, library_folder = '', library_run = run WHERE cluster_id = $1", t.id)
+	return nil, err
+}
+
+// noteFailure tells people why, and decides whether there is another try. Its error
+// is for the log.
+func (s *Service) noteFailure(ctx context.Context, t try, why error) error {
+	said := libraries.Refused("")
+	if !errors.As(why, &said) {
+		message := "The program that fetches libraries doesn't answer. DataWell tries again."
+		if errors.Is(why, packages.ErrFull) {
+			message = "There is no room for more libraries on this server now. DataWell tries again."
+		}
+		err := s.during(ctx, t, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, "UPDATE clusters SET library_next = now() + "+fetchAgain+" WHERE cluster_id = $1", t.id); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, "UPDATE cluster_libraries SET status = 'PENDING', message = $2 WHERE cluster_id = $1 AND status IN ('RESOLVING', 'INSTALLING')", t.id, message)
+			return err
+		})
+		if errors.Is(err, errOver) {
+			err = nil
+		}
+		return errors.Join(why, err)
+	}
+	err := s.during(ctx, t, func(tx pgx.Tx) error {
+		// If not even what worked before is possible, it can't stand in any more.
+		tag, err := tx.Exec(ctx, `UPDATE cluster_libraries SET status = 'FAILED', message = $2 WHERE cluster_id = $1 AND status IN ('RESOLVING', 'INSTALLING')`, t.id, string(said))
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			if _, err := tx.Exec(ctx, "UPDATE cluster_libraries SET worked = '' WHERE cluster_id = $1 AND status = 'FAILED'", t.id); err != nil {
+				return err
+			}
+		}
+		// What the environment has already stays. One that has nothing yet gets what
+		// worked before.
+		_, err = tx.Exec(ctx, "UPDATE clusters SET library_next = CASE WHEN library_run <> run THEN now() END WHERE cluster_id = $1", t.id)
+		return err
+	})
+	if errors.Is(err, errOver) {
+		return nil
+	}
+	return err
 }
