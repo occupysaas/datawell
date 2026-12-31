@@ -22,6 +22,7 @@ import TabPanel from '../ui/TabPanel.vue'
 import { useTabs } from '../ui/tabs'
 import ExportDialog from './ExportDialog.vue'
 import type { Chart } from './chart'
+import { catalogNames } from './complete'
 import QueriesDialog from './QueriesDialog.vue'
 import QueryDialog from './QueryDialog.vue'
 import ResultChart from './ResultChart.vue'
@@ -56,6 +57,15 @@ watch(text, (now) => {
 
 const opened = ref<Saved>()
 const missing = ref<'missing' | 'failed' | 'refused'>()
+/** Names to suggest while someone writes. */
+const names = catalogNames()
+// Someone else can have signed in from another tab meanwhile.
+onMounted(() => window.addEventListener('focus', names.forget))
+onBeforeUnmount(() => {
+  window.removeEventListener('focus', names.forget)
+  names.forget()
+})
+
 const places = ref<{ id: string; name: string }[]>([])
 const place = ref('')
 /** The warehouse that was chosen when the query was opened or saved. */
@@ -103,6 +113,7 @@ async function run() {
     else problem.value = error instanceof StatementError ? error : new StatementError('catalog.noAnswer')
   }
   running.value = undefined
+  names.forget() // It may have made or deleted a table.
 }
 const stop = () => running.value?.abort()
 onBeforeUnmount(stop)
@@ -277,7 +288,7 @@ const summary = computed(() => {
       <FormField :label="t('sql.warehouse')"><SelectInput v-model="place" :options="options" /></FormField>
     </div>
     <div class="rounded border border-rule">
-      <CodeEditor v-model="text" runs language="SQL" :label="t('sql.statement')" class="[--least:8rem]" @run="run" />
+      <CodeEditor v-model="text" runs :names="names.source" language="SQL" :label="t('sql.statement')" class="[--least:8rem]" @run="run" />
     </div>
     <div class="mt-3 mb-6 flex flex-wrap items-center gap-3">
       <AppButton v-if="running" @click="stop">{{ t('sql.stop') }}</AppButton>

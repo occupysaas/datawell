@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Get suggestions while writing SQL: the names of catalogs, schemas, tables and columns that you may see.
+- Stop sharing a query with several people quickly, one after the other. A click during another removal did nothing.
 - Draw the result of a query as bars or lines, and keep the chart with a saved query.
 - Download the result of a query as a CSV file, with up to 100,000 rows or 25 MiB.
 - Save SQL queries, share them with people and groups, and take deleted ones back within 30 days. Sharing gives the text of a query, never the data.
