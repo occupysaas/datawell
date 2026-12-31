@@ -6,6 +6,7 @@ go 1.27
 toolchain go1.27.5
 
 require (
+	github.com/BurntSushi/toml v1.6.0
 	github.com/apache/arrow-go/v18 v18.9.0
 	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/jackc/pgx/v5 v5.14.0

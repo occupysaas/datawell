@@ -14,4 +14,5 @@ DataWell runs code that people write. These rules hold for every item. Changing 
 | 1 | Review: only `runner` in `deploy/engines/compose.yaml` has Docker's socket. `internal/runner/runner_test.go` checks what it refuses. |
 | 2 | `internal/server/server_test.go` checks the header on every kind of answer. |
 | 3 | Review. API tokens act with everything their owner may do, also changing accounts if that is an administrator, so never hand one to a run. |
+| 1 | The program that fetches Python packages has the internet through a gateway, but no Docker, data or people's code. `deploy/engines/packages/check.sh` checks where it can connect. |
 | 4 | `deploy/engines/isolation/check.sh` tries to break out of two environments, with and without gVisor. `scripts/smoke-compose.sh` tries to reach the database from another network. `deploy/engines/check.sh` tries the same for the catalog's database, from inside Spark. |
