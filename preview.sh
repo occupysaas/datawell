@@ -10,6 +10,8 @@ cd "$(dirname "$0")"
 unset COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PROFILES
 # Names of its own, so that it never touches another DataWell on this computer.
 name=datawell-preview
+# Images too.
+export DATAWELL_VERSION=preview
 export DATAWELL_CATALOG_NETWORK=$name-engines_catalog DATAWELL_RUNNER_VOLUME=$name-engines_runner DATAWELL_PACKAGES_VOLUME=$name-engines_packages-socket
 export DATAWELL_RUNNER_RANGE=${DATAWELL_RUNNER_RANGE:-10.212.0.0/16}
 ours=(--filter "label=com.occupysaas.datawell.install=$name-engines" --filter label=com.occupysaas.datawell.environment)
