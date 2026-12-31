@@ -209,7 +209,6 @@ test('what belongs to one query never happens to another', async ({ page }) => {
   await page.route(`**/api/2.0/sql/queries/${ids[1]}`, async (route) => { await wait; await route.continue() })
   await action(page, 'Delete')
   await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click()
-  await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click()
   await page.goForward()
   await expect(editor(page)).toHaveText('First')
   await write(page, 'being written')
@@ -229,15 +228,10 @@ test('what belongs to one query never happens to another', async ({ page }) => {
   await page.getByRole('button', { name: 'Save', exact: true }).click()
   await expect(page.getByText('Saved', { exact: true })).toBeVisible()
 
-  // Writing on while the open one is being deleted loses nothing either.
-  let finish = () => {}
-  const until = new Promise<void>((resolve) => (finish = resolve))
-  await page.route(`**/api/2.0/sql/queries/${ids[0]}`, async (route) => { await until; await route.continue() })
+  // Deleting the open one keeps what was written and not saved.
+  await write(page, 'written later')
   await action(page, 'Delete')
   await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click()
-  await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click()
-  await write(page, 'written later')
-  finish()
   await expect(page.getByText('This query is in the trash.')).toBeVisible()
   await expect(editor(page)).toHaveText('written later')
 })

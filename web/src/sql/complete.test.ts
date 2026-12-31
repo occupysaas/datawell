@@ -31,7 +31,7 @@ function site() {
     const got = await names.source(new CompletionContext(state, pos, explicit)) as CompletionResult | null
     return got && { from: got.from, names: got.options.map((o) => o.displayLabel) }
   }
-  return { asked, suggest, take, forget: names.forget }
+  return { asked, names, suggest, take, forget: names.forget }
 }
 
 test('it knows which name is being written', () => {
@@ -62,6 +62,10 @@ test('it stays quiet where a name makes no sense', async () => {
   for (const text of ['', 'SELECT ', "SELECT 'ma", '-- ma', '/* ma', 'SELECT 12', 'a.b.c.d.e']) expect(await suggest(text)).toBeNull()
   expect(asked).toEqual([])
   expect((await suggest('SELECT ', true))?.names).toEqual(['main', 'my data'])
+})
+test('it leaves a selection alone', async () => {
+  const state = EditorState.create({ doc: 'SELECT m FROM main.shop.bikes', selection: { anchor: 29, head: 8 }, extensions: sql() })
+  expect(await site().names.source(new CompletionContext(state, 8, true))).toBeNull()
 })
 test('a failure and a change are asked for again', async () => {
   const { suggest, asked, forget } = site()

@@ -108,7 +108,7 @@ const fieldError = computed(() => ['signIn.passwordMissing', 'password.wrong'].i
       <!-- Without passwords, the link is the only way in. -->
       <p v-else-if="passwords">{{ t('oidc.passwordNeeded') }}</p>
     </section>
-    <AppDialog v-model:open="open" :title="t(action)" :dirty="!!current">
+    <AppDialog v-model:open="open" :busy="busy" :title="t(action)" :dirty="!!current">
       <form id="oidc-link" novalidate @submit.prevent="submit">
         <p v-if="chosen" class="mb-2 font-bold wrap-anywhere"><bdi>{{ chosen.name }}</bdi></p>
         <p class="mb-4">{{ t(action === 'oidc.link' ? 'oidc.linkHint' : 'oidc.warning') }}</p>

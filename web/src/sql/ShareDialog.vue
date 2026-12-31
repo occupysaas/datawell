@@ -101,7 +101,10 @@ async function remove(entry: Entry) {
     if (response.ok) {
       const now = await compatible.GET(PATH, { params: { path: at } })
       if (now.data) show(now.data)
-      message.value = t('share.removed', { name: entry.name })
+      else problem.value = true
+      // The server keeps the owner, who can be someone else by now.
+      if (now.data && list.value?.some(({ key }) => key === entry.key)) failed.value = 'notebooks.refused'
+      else message.value = t('share.removed', { name: entry.name })
     } else failed.value = reasonFor(response.status)
   } catch {
     failed.value = 'error.save'

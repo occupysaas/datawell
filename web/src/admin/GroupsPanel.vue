@@ -103,7 +103,7 @@ async function save() {
     </li>
   </ul>
   <GroupDialog v-if="chosen" :key="chosen.groupId" v-model:open="members" :group="chosen" :provider="provider" @changed="load" />
-  <AppDialog v-model:open="open" :title="t(action)" :dirty="action !== 'groups.delete' && name !== (chosen?.name ?? '')">
+  <AppDialog v-model:open="open" :busy="busy" :title="t(action)" :dirty="action !== 'groups.delete' && name !== (chosen?.name ?? '')">
     <form id="group" novalidate @submit.prevent="save">
       <template v-if="action === 'groups.delete'">
         <p class="mb-3 wrap-anywhere"><bdi class="font-bold">{{ chosen?.name }}</bdi></p>

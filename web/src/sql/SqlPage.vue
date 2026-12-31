@@ -196,7 +196,8 @@ const sharing = ref(false)
 const deleting = ref(false)
 const copying = ref(false)
 const form = ref(0)
-const removing = ref(false)
+/** The query that is being deleted. Another one can be open by now. */
+const removing = ref('')
 const removeFailed = ref(false)
 type Task = 'new' | 'copy' | 'details' | 'share' | 'delete'
 const menu = computed(() => ([
@@ -232,8 +233,8 @@ function restored(id: string) {
 }
 async function remove() {
   const query = opened.value
-  if (removing.value || !query) return
-  removing.value = true
+  if (!query || removing.value === query.id) return
+  removing.value = query.id
   removeFailed.value = false
   try {
     const { response } = await compatible.DELETE('/api/2.0/sql/queries/{id}', { params: { path: { id: query.id } } })
@@ -250,9 +251,9 @@ async function remove() {
       void catchFocus(() => document.querySelector<HTMLElement>('main h1'))
     } else removeFailed.value = true
   } catch {
-    removeFailed.value = true
+    removeFailed.value = opened.value?.id === query.id
   }
-  removing.value = false
+  if (removing.value === query.id) removing.value = ''
 }
 
 const shown = computed(() => got.value?.rows.slice(start.value, start.value + size) ?? [])
@@ -314,13 +315,13 @@ const summary = computed(() => {
   <QueriesDialog v-model:open="listing" @restored="restored" />
   <QueryDialog v-if="naming" :key="form" v-model:open="naming" :from="opened" :copy="copying" :text="text" :warehouse="place" :chart="chart" @saved="named" />
   <ShareDialog v-if="sharing && opened" :key="`share-${form}`" v-model:open="sharing" :query="opened" />
-  <AppDialog v-model:open="deleting" :title="t('sql.deleteTitle')">
+  <AppDialog v-model:open="deleting" :busy="!!removing && removing === opened?.id" :title="t('sql.deleteTitle')">
     <p class="mb-3 wrap-anywhere"><bdi class="font-bold">{{ opened?.name }}</bdi></p>
     <p>{{ t('sql.deleteText') }}</p>
     <p role="alert" class="font-bold text-accent">{{ removeFailed ? t('error.save') : '' }}</p>
     <template #footer="{ close }">
       <AppButton @click="close">{{ t('action.cancel') }}</AppButton>
-      <AppButton variant="danger" :busy="removing" @click="remove">{{ t('action.delete') }}</AppButton>
+      <AppButton variant="danger" :busy="!!removing && removing === opened?.id" @click="remove">{{ t('action.delete') }}</AppButton>
     </template>
   </AppDialog>
 </template>

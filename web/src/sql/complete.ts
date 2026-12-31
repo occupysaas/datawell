@@ -159,6 +159,8 @@ export function catalogNames(read: typeof load = load) {
   const kinds = ['namespace', 'namespace', 'class', 'property']
   const source: CompletionSource = async (context) => {
     needed = new Set()
+    // A suggestion would replace all of a selection.
+    if (!context.state.selection.main.empty) return null
     const text = context.state.doc.toString()
     const place = placeAt(text.slice(0, context.pos))
     if (!place) return null
