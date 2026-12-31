@@ -118,9 +118,15 @@ func open(ctx context.Context) (*packages.Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("asking %s for its version: %w", python, err)
 	}
+	// The image for Spark is built on Ubuntu 22.04, which has version 2.35 of the C
+	// library. This one has a newer system, so it can't go by its own.
+	system, ok := map[string]string{"amd64": "x86_64-manylinux_2_35", "arm64": "aarch64-manylinux_2_35"}[runtime.GOARCH]
+	if !ok {
+		return nil, fmt.Errorf("packages can't be fetched for %s", runtime.GOARCH)
+	}
 	s := &packages.Store{
 		Folder: setting("FOLDER", "/packages"), UV: setting("UV", "/usr/local/bin/uv"), Python: python,
-		Target:  strings.TrimSpace(string(version)) + " " + runtime.GOARCH,
+		Target: strings.TrimSpace(string(version)) + " " + system, System: system,
 		Gateway: setting("GATEWAY", "packages-gateway:3128"), Most: most, MostSet: one, Spare: uint64(spare),
 	}
 	return s, s.Open()

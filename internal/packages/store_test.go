@@ -208,7 +208,6 @@ func versions(all []Package) (v []string) {
 
 func (s *Store) nothingHalf(t *testing.T) {
 	t.Helper()
-	s.cleaning.Wait()
 	if left, _ := os.ReadDir(filepath.Join(s.Folder, "work")); len(left) != 0 {
 		t.Errorf("unfinished work is left: %v", left)
 	}
@@ -457,8 +456,26 @@ func TestRoom(t *testing.T) {
 	if err := s.within(ctx, s.Folder, math.MaxInt64); !errors.Is(err, ErrFull) {
 		t.Errorf("a full disk gives %v", err)
 	}
+	// Also before uv starts, which can be done before anybody looks.
+	before := x.requests()
+	if _, err := s.Resolve(ctx, from, wants, nil); !errors.Is(err, ErrFull) || x.requests() != before {
+		t.Errorf("work on a full disk gives %v", err)
+	}
+	// What a request couldn't remove counts.
+	s.Spare, s.Most = 0, 20<<20
+	left := filepath.Join(s.Folder, "work", "left")
+	if err := os.WriteFile(left, make([]byte, 18<<20), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Resolve(ctx, from, wants, nil); !errors.Is(err, ErrFull) {
+		t.Errorf("leftovers don't count: %v", err)
+	}
+	_ = os.Remove(left)
 	stopped, cancel := context.WithCancel(ctx)
 	cancel()
+	if err := s.makeRoom(stopped, s.Folder, 1<<40); !errors.Is(err, context.Canceled) {
+		t.Errorf("sets go although nobody waits: %v", err)
+	}
 	if err := errors.Join(link(stopped, s.Folder, t.TempDir()+"/x"), settle(stopped, s.Folder)); !errors.Is(err, context.Canceled) {
 		t.Errorf("work goes on after it was stopped: %v", err)
 	}

@@ -27,6 +27,10 @@ func TestLicences(t *testing.T) {
 		"License-Expression: MIT\n  AND GPL-3.0-only":                                          Copyleft,
 		"License-Expression: GPL-3.0-only\nLicense-Expression: MIT":                            Unknown,
 		"License-Expression: MIT\nSummary: " + strings.Repeat("x", 2<<20):                      Unknown,
+		"License-Expression: GPL-invented WITH GCC-exception-3.1":                              Copyleft,
+		"License-Expression: LGPL-invented":                                                    Unknown,
+		"License-Expression: MIT\nLicense-Expression GPL-3.0-only":                             Unknown,
+		"License-Expression: MIT\nSummary: x" + strings.Repeat("\n x", 1<<20):                  Unknown,
 		"License-Expression: SSPL-1.0":                                                         Restricted,
 		"License-Expression: LicenseRef-NVIDIA-Proprietary":                                    Restricted,
 		"License-Expression: LicenseRef-Own":                                                   Unknown,
@@ -50,7 +54,7 @@ func TestLicences(t *testing.T) {
 		"\nLicense-Expression: MIT": Unknown, // in the description
 	} {
 		got := licence(strings.NewReader("Metadata-Version: 2.4\nName: A_b\nVersion: 1\n" + stated + "\n"))
-		if got.Kind != want || got.Name != "a-b" && len(stated) < 1<<20 {
+		if got.Kind != want || got.Name != "a-b" && got.Kind != Unknown {
 			t.Errorf("%.90q is %s, not %s", stated, got.Kind, want)
 		}
 	}

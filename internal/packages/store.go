@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"math"
 	"net/url"
 	"os"
@@ -15,7 +16,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -47,6 +47,7 @@ type Store struct {
 	Folder  string
 	UV      string // the program
 	Python  string // the one that environments have
+	System  string // what they run on, in uv's words, such as x86_64-manylinux_2_35
 	Target  string // its version, the processor and the image: sets for another don't fit
 	Gateway string // host:port. Without it, uv has no way out.
 	Most    int64  // bytes for everything
@@ -55,13 +56,12 @@ type Store struct {
 
 	turn chan struct{} // one download at a time, so that the limits hold
 	now  func() time.Time
-
-	cleaning sync.WaitGroup
 }
 
 const (
-	mostFiles   = 200_000 // in one set
-	longestList = 4 << 20
+	mostFiles    = 200_000 // in one set
+	longestList  = 4 << 20
+	mostPackages = 2000 // in an exact list
 )
 
 var (
@@ -103,10 +103,9 @@ func (s *Store) alone(ctx context.Context, do func(work string) error) error {
 		return err
 	}
 	defer func() {
-		// Aside, so that a large one doesn't keep others waiting.
-		old := work + ".old"
-		if os.Rename(work, old) == nil {
-			s.cleaning.Go(func() { _ = os.RemoveAll(old) })
+		// What stays counts as taken, until the next start removes it.
+		if err := os.RemoveAll(work); err != nil {
+			slog.Error("unfinished work couldn't be removed", "error", err)
 		}
 	}()
 	return do(work)
@@ -132,11 +131,12 @@ func (s *Store) Resolve(ctx context.Context, from Source, wants []Want, before [
 			if _, err := lines(before); err != nil {
 				return err
 			}
-			keep := "lock-version = \"1.0\"\ncreated-by = \"datawell\"\n"
+			var keep strings.Builder
+			keep.WriteString("lock-version = \"1.0\"\ncreated-by = \"datawell\"\n")
 			for _, p := range before {
-				keep += fmt.Sprintf("[[packages]]\nname = %q\nversion = %q\n", p.Name, p.Version)
+				fmt.Fprintf(&keep, "[[packages]]\nname = %q\nversion = %q\n", p.Name, p.Version)
 			}
-			if err := os.WriteFile(exact, []byte(keep), 0o600); err != nil {
+			if err := os.WriteFile(exact, []byte(keep.String()), 0o600); err != nil {
 				return err
 			}
 		}
@@ -174,6 +174,9 @@ var (
 // lines writes an exact list for uv. It checks each part, because the list was
 // stored elsewhere in between, and uv would also follow an address.
 func lines(all []Package) (string, error) {
+	if len(all) > mostPackages {
+		return "", invalid(fmt.Sprintf("a list may have %d packages, with all that they need", mostPackages))
+	}
 	var out strings.Builder
 	for _, p := range all {
 		if !exactName.MatchString(p.Name) || !exactVersion.MatchString(p.Version) || !exactHash.MatchString(p.Hash) {
@@ -376,6 +379,9 @@ func (s *Store) uv(ctx context.Context, work string, most int64, from Source, ar
 	c := exec.CommandContext(ctx, s.UV, append(args, "--quiet", "--no-config", "--no-sources", "--only-binary", ":all:", "--python", s.Python)...)
 	out := &start{most: 64 << 10}
 	c.Dir, c.Stdout, c.Stderr, c.WaitDelay = work, nil, out, 5*time.Second
+	if s.System != "" {
+		c.Args = append(c.Args, "--python-platform", s.System)
+	}
 	// All that it gets. The source with its password isn't an argument, because
 	// other programs can see those.
 	c.Env = []string{
@@ -385,6 +391,9 @@ func (s *Store) uv(ctx context.Context, work string, most int64, from Source, ar
 	}
 	if own := os.Getenv("SSL_CERT_FILE"); own != "" {
 		c.Env = append(c.Env, "SSL_CERT_FILE="+own)
+	}
+	if err := s.within(ctx, work, most); err != nil {
+		return err
 	}
 	watched := make(chan struct{})
 	go func() {
@@ -406,6 +415,9 @@ func (s *Store) uv(ctx context.Context, work string, most int64, from Source, ar
 	<-watched
 	if why != nil {
 		return why
+	}
+	if err == nil {
+		return s.within(context.WithoutCancel(ctx), work, most) // it can be faster than the watch
 	}
 	var ended *exec.ExitError
 	if errors.As(err, &ended) {
@@ -513,7 +525,11 @@ func (s *Store) makeRoom(ctx context.Context, work string, need int64) error {
 	if err != nil {
 		return err
 	}
-	var taken int64
+	// Usually only what this request has, but also what couldn't be removed.
+	taken, _, err := size(ctx, filepath.Join(s.Folder, "work"), math.MaxInt)
+	if err != nil {
+		return err
+	}
 	var free []set
 	for _, d := range all {
 		at, err := d.Info()
@@ -531,6 +547,9 @@ func (s *Store) makeRoom(ctx context.Context, work string, need int64) error {
 	}
 	slices.SortFunc(free, func(a, b set) int { return a.used.Compare(b.used) })
 	for ; taken+need > s.Most; free = free[1:] {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if len(free) == 0 {
 			return ErrFull
 		}

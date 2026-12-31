@@ -1,10 +1,10 @@
 package packages
 
 import (
-	"bufio"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -57,7 +57,7 @@ func kindOf(name string) Kind {
 	switch {
 	case known[name] != "":
 		return known[name]
-	case strings.HasPrefix(name, "lgpl-"):
+	case slices.Contains([]string{"lgpl-2.0", "lgpl-2.1", "lgpl-3.0"}, strings.TrimSuffix(strings.TrimSuffix(name, "-only"), "-or-later")):
 		return Shared
 	case strings.HasPrefix(name, "gpl-"), strings.HasPrefix(name, "agpl-"):
 		return Copyleft
@@ -100,7 +100,7 @@ func expression(text string) Kind {
 		if next() == "WITH" {
 			at++
 			// It allows any use of what a compiler puts into programs.
-			if strings.HasPrefix(word, "GPL-") && next() == "GCC-EXCEPTION-3.1" {
+			if slices.Contains([]string{"GPL-3.0", "GPL-3.0+", "GPL-3.0-ONLY", "GPL-3.0-OR-LATER"}, word) && next() == "GCC-EXCEPTION-3.1" {
 				kind = Open
 			}
 			at++
@@ -154,32 +154,38 @@ func classifier(text string) Kind {
 	return Unknown
 }
 
-const longestLicence = 200
+const (
+	longestLicence = 200
+	longestHeader  = 1 << 20
+)
+
+var goesOn = regexp.MustCompile(`\n[ \t]+`)
 
 // licence reads what the metadata of a package states.
 func licence(metadata io.Reader) (l Licence) {
 	l.Kind = Unknown
 	var classifiers []string
 	var free string
-	in := bufio.NewScanner(metadata)
-	in.Buffer(nil, 1<<20)
-	var fields []string
-	for in.Scan() && in.Text() != "" { // then the description, where an author may write anything
-		if line := in.Text(); len(fields) > 0 && (line[0] == ' ' || line[0] == '\t') {
-			fields[len(fields)-1] += " " + strings.TrimSpace(line)
-		} else {
-			fields = append(fields, line)
-		}
-		if len(fields) > 10_000 {
-			return l
-		}
+	text, err := io.ReadAll(io.LimitReader(metadata, longestHeader+1))
+	if err != nil {
+		return l
 	}
-	if in.Err() != nil {
+	// Then the description, where an author may write anything.
+	head, _, ended := strings.Cut(strings.ReplaceAll(string(text), "\r\n", "\n"), "\n\n")
+	if !ended && len(text) > longestHeader {
+		return l
+	}
+	// A line that begins with a space goes on with the one before.
+	head = goesOn.ReplaceAllString(strings.TrimRight(head, "\n"), " ")
+	if strings.HasPrefix(head, "\n") {
 		return l
 	}
 	stated := 0
-	for _, line := range fields {
-		field, value, _ := strings.Cut(line, ":")
+	for line := range strings.SplitSeq(head, "\n") {
+		field, value, ok := strings.Cut(line, ":")
+		if !ok { // what else is wrong with it?
+			return Licence{Kind: Unknown}
+		}
 		value = strings.TrimSpace(value)
 		switch strings.ToLower(field) {
 		case "name":
