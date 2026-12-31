@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { api, compatible, type Schemas } from '../api/client'
+import { api, compatible, type CompatibleSchemas, type Schemas } from '../api/client'
 import { focusError } from '../app/focus'
 import AppButton from '../ui/AppButton.vue'
 import AppDialog from '../ui/AppDialog.vue'
@@ -24,11 +24,13 @@ const dirty = computed(() => name.value !== before.name || description.value !==
 
 /** A new query, with the parameters of the one it was copied from. */
 async function add(display_name: string) {
-  let parameters
+  let parameters: CompatibleSchemas['SqlQueryParameter'][] | undefined
   if (from?.hasParameters) {
     const original = await compatible.GET('/api/2.0/sql/queries/{id}', { params: { path: { id: from.id } } })
     if (!original.data) return original // A copy without them would be another query.
     parameters = original.data.parameters
+    // Someone changed it since: these parameters don't belong to this text.
+    if (!parameters?.length || original.data.query_text !== from.text) return { data: undefined, response: new Response(null, { status: 409 }) }
   }
   const made = await compatible.POST('/api/2.0/sql/queries', {
     body: { query: { display_name, description: description.value, query_text: text, warehouse_id: warehouse, parameters } },

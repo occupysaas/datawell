@@ -241,7 +241,9 @@ func (s *Service) createQuery(w http.ResponseWriter, r *http.Request, u auth.Use
 			return err
 		}
 		var home string
-		if err := tx.QueryRow(ctx, "SELECT coalesce(email::text, application_id::text, '') FROM users WHERE user_id = $1", u.ID).Scan(&home); err != nil {
+		if err := tx.QueryRow(ctx, "SELECT coalesce(email::text, application_id::text, '') FROM users WHERE user_id = $1 AND active AND NOT removed FOR SHARE", u.ID).Scan(&home); errors.Is(err, pgx.ErrNoRows) {
+			return httpapi.Fail(http.StatusForbidden, "Your account was turned off.")
+		} else if err != nil {
 			return err
 		}
 		if at := strings.TrimSuffix(strings.TrimPrefix(folder, "/Workspace"), "/"); folder != "" && !strings.EqualFold(at, "/Users/"+home) {

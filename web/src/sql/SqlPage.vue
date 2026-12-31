@@ -204,7 +204,11 @@ async function remove() {
     const { response } = await compatible.DELETE('/api/2.0/sql/queries/{id}', { params: { path: { id: query.id } } })
     // 404: someone else deleted it, which is just as good.
     if (opened.value?.id !== query.id) { /* Another one is open by now. */ }
-    else if (response.ok || response.status === 404) {
+    else if ((response.ok || response.status === 404) && dirty.value) {
+      // Someone went on writing meanwhile. The text stays, and can be saved as a copy.
+      deleting.value = false
+      opened.value = { ...opened.value!, trashedAt: new Date().toISOString() }
+    } else if (response.ok || response.status === 404) {
       deleting.value = false
       opened.value = undefined // so that nothing is unsaved any more
       await router.push('/sql')

@@ -209,6 +209,15 @@ func (s *Service) setTo(w http.ResponseWriter, r *http.Request, u auth.User, lis
 	ctx := r.Context()
 	kind, id := object(r)
 	out, err := s.change(ctx, u, kind, id, func(tx pgx.Tx) error {
+		if list != nil {
+			// First everyone who is named. Removing an account takes the account and then what
+			// it may do, and the other way around the two would wait for each other.
+			for _, entry := range *list {
+				if _, _, err := named(ctx, tx, entry); err != nil {
+					return err
+				}
+			}
+		}
 		if replace {
 			if _, err := tx.Exec(ctx, "DELETE FROM object_grants WHERE kind = $1 AND id = $2 AND level <> $3", kind, id, string(owner)); err != nil {
 				return err
