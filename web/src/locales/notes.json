@@ -18,6 +18,8 @@
   "email.forgotten": "Subject and first line of the email with a link to set a new password, for someone who forgot theirs.",
   "email.noPassword": "Subject and first line of an email to someone who asked for a new password but only signs in through a provider.",
   "error.retry": "Repeat an operation that failed.",
+  "export.download": "Button that saves the file.",
+  "export.title": "Button and dialog title. CSV is a file with a table.",
   "field.name": "Generic name input for a project or other named record.",
   "forgotten.again": "Link under the message that a password link has expired. It leads to the page that sends another one.",
   "forgotten.send": "Button that sends an email with a link to set a new password.",

@@ -17,6 +17,7 @@ import FormField from '../ui/FormField.vue'
 import LoadingSpinner from '../ui/LoadingSpinner.vue'
 import PageHeader from '../ui/PageHeader.vue'
 import SelectInput from '../ui/SelectInput.vue'
+import ExportDialog from './ExportDialog.vue'
 import QueriesDialog from './QueriesDialog.vue'
 import QueryDialog from './QueryDialog.vue'
 import ShareDialog from './ShareDialog.vue'
@@ -69,6 +70,9 @@ const options = computed(() => places.value.map((one) => ({ value: one.id, label
 const running = ref<AbortController>()
 const state = ref<'PENDING' | 'RUNNING'>()
 const got = ref<Rows>()
+/** What gave the rows on the page. The text may be another one by now. */
+const ran = ref({ text: '', warehouse: '' })
+const exporting = ref(false)
 const problem = ref<StatementError>()
 const stopped = ref(false)
 const start = ref(0)
@@ -79,8 +83,9 @@ async function run() {
   got.value = problem.value = state.value = undefined
   stopped.value = false
   start.value = 0
+  ran.value = { text: text.value, warehouse: place.value }
   try {
-    got.value = await runStatement(text.value, mine.signal, { warehouse: place.value || undefined, limit: most, onState: (now) => (state.value = now) })
+    got.value = await runStatement(ran.value.text, mine.signal, { warehouse: ran.value.warehouse || undefined, limit: most, onState: (now) => (state.value = now) })
   } catch (error) {
     if (mine.signal.aborted) stopped.value = true
     else problem.value = error instanceof StatementError ? error : new StatementError('catalog.noAnswer')
@@ -120,7 +125,7 @@ async function load() {
 onMounted(load)
 watch(asked, (id) => {
   // A small dialog is about the query that was left.
-  naming.value = sharing.value = deleting.value = false
+  naming.value = sharing.value = deleting.value = exporting.value = false
   if (id && opened.value?.id === id) return // It was just saved, and its result stays.
   stop()
   got.value = problem.value = undefined
@@ -266,10 +271,12 @@ const summary = computed(() => {
     <LoadingSpinner v-if="running" />
     <EmptyState v-else-if="problem" :title="t(problem.key)" :text="problem.said" />
     <template v-else-if="got?.columns.length">
+      <div class="mb-3"><AppButton @click="exporting = true">{{ t('export.title') }}</AppButton></div>
       <DataTable :label="t('sql.result')" :columns="got.columns" :rows="shown" />
       <AppPager v-model:start="start" :total="got.rows.length" :size="size" />
     </template>
   </template>
+  <ExportDialog v-if="exporting && got" v-model:open="exporting" :shown="got" :ran="ran" :name="opened?.name ?? ''" />
   <QueriesDialog v-model:open="listing" @restored="restored" />
   <QueryDialog v-if="naming" :key="form" v-model:open="naming" :from="opened" :copy="copying" :text="text" :warehouse="place" @saved="named" />
   <ShareDialog v-if="sharing && opened" :key="`share-${form}`" v-model:open="sharing" :query="opened" />
