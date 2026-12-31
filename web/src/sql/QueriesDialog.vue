@@ -103,7 +103,7 @@ async function restore(id: string) {
                 <p class="text-sm text-muted"><template v-if="one !== 'mine'"><bdi>{{ q.owner }}</bdi> · </template>{{ t('notebooks.changed', { date: formatTime(q.updatedAt) }) }}</p>
                 <p role="alert" class="text-sm font-bold text-accent">{{ failed === q.id ? t('error.save') : '' }}</p>
               </div>
-              <AppButton v-if="one === 'trash'" :busy="busy === q.id" :aria-describedby="`query-${q.id}`" @click="restore(q.id)">{{ t('sql.restore') }}</AppButton>
+              <AppButton v-if="one === 'trash'" :busy="busy === q.id" :disabled="!!busy && busy !== q.id" :aria-describedby="`query-${q.id}`" @click="restore(q.id)">{{ t('sql.restore') }}</AppButton>
             </li>
           </ul>
           <AppPager v-model:start="start" :total="page.total" :size="size" />
