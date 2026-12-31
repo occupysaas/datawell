@@ -40,6 +40,8 @@ Ask the maintainer before using any other source.
 
 - No paid, commercial or unlicensed packages.
 - No GPL or AGPL packages in what DataWell ships, and none of that code in an AI session that writes DataWell. Check the licence of the storage server before choosing one: some popular ones are AGPL.
+- Nothing that DataWell ships may have a licence that forbids or charges for commercial use, or that conflicts with Apache-2.0. This also covers what comes inside a dependency or a container image that we publish.
+- Packages that people install themselves aren't part of DataWell and have licences of their own. DataWell shows those licences where it can, and never presents such a package as its own.
 - Keep every notice that a dependency's licence requires.
 
 ## Provenance
