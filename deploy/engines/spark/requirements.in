@@ -1,0 +1,10 @@
+# What Spark needs to run Python functions, and Python code needs to reach Spark.
+# To update: uv pip compile --generate-hashes --only-binary :all: --python-version 3.13 \
+#   --exclude-newer '7 days' requirements.in -o requirements.txt
+grpcio>=1.76.0
+grpcio-status>=1.76.0
+googleapis-common-protos>=1.71.0
+numpy>=2
+pandas>=2.2,<3
+pyarrow>=18
+zstandard>=0.25

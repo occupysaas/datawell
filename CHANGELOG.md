@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Environments have Python 3.13 instead of 3.10, which no longer gets fixes and which Spark 4.3 doesn't support. Python functions work in Spark.
 - Get suggestions while writing SQL: the names of catalogs, schemas, tables and columns that you may see.
 - Stop sharing a query, take people out of a group or delete tokens of a service account quickly, one after the other. A click during another removal did nothing. Dialogs now stay open until their action has ended, for the same reason.
 - Draw the result of a query as bars or lines, and keep the chart with a saved query.
