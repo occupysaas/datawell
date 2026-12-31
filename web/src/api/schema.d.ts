@@ -927,6 +927,7 @@ export interface components {
             approved: string[];
             refuseMarked: boolean;
             accepted: string[];
+            revision: string;
         };
         LibrarySettingsChange: {
             url: string;
@@ -939,6 +940,7 @@ export interface components {
             keepSignIn: boolean;
             username?: string;
             password?: string;
+            revision: string;
         };
     };
     responses: never;
@@ -3565,6 +3567,15 @@ export interface operations {
             };
             /** @description Forbidden */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Conflict */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

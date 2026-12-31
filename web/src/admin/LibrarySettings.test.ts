@@ -6,7 +6,7 @@ import LibrarySettings from './LibrarySettings.vue'
 
 const now = {
   ready: true, keepsPasswords: true, signIn: true, url: 'https://mirror.example.com/simple', hosts: [], minAgeDays: 7,
-  onlyApproved: false, approved: [], refuseMarked: false, accepted: [],
+  onlyApproved: false, approved: [], refuseMarked: false, accepted: [], revision: 'r1',
 }
 /** Lets an answer arrive and the page show it. */
 const settle = () => new Promise((resolve) => setTimeout(resolve))
@@ -18,8 +18,11 @@ async function form(saved: object = now) {
   app = createApp({ render: () => h(LibrarySettings) })
   app.use(i18n).mount(document.body.appendChild(document.createElement('div')))
   await settle()
-  ;[...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Edit settings')!.click()
-  await settle()
+  async function edit() {
+    ;[...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Edit settings')!.click()
+    await settle()
+  }
+  await edit()
   async function input(label: string, value: string) {
     const name = [...document.querySelectorAll('label')].find((l) => l.textContent?.trim() === label)!
     const field = document.getElementById(name.htmlFor) as HTMLInputElement
@@ -31,7 +34,13 @@ async function form(saved: object = now) {
     document.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }))
     await settle()
   }
-  return { input, save, put }
+  return { edit, input, save, put }
+}
+
+/** Clears the box that keeps the saved password. */
+async function forget() {
+  document.querySelector<HTMLInputElement>('input[type=checkbox]')!.click()
+  await settle()
 }
 
 afterEach(() => {
@@ -41,17 +50,21 @@ afterEach(() => {
 })
 
 test('the saved password stays with its address only', async () => {
-  const { input, save, put } = await form()
+  const { edit, input, save, put } = await form()
   await input('Address of your own source', 'https://mirror.example.com/simple/')
-  expect(document.body.textContent).toContain('Leave both fields empty to keep')
-  await input('Address of your own source', 'https://other.example.com/simple')
-  expect(document.body.textContent).not.toContain('Leave both fields empty to keep')
+  expect(document.body.textContent).toContain('Keep the saved user name')
   await save()
-  expect(put).toHaveBeenCalledWith(expect.anything(), { body: expect.objectContaining({ url: 'https://other.example.com/simple', keepSignIn: false }) })
+  expect(put).toHaveBeenLastCalledWith(expect.anything(), { body: expect.objectContaining({ keepSignIn: true, revision: 'r1' }) })
+  await edit()
+  await input('Address of your own source', 'https://other.example.com/simple')
+  expect(document.body.textContent).not.toContain('Keep the saved user name')
+  await save()
+  expect(put).toHaveBeenLastCalledWith(expect.anything(), { body: expect.objectContaining({ url: 'https://other.example.com/simple', keepSignIn: false }) })
 })
 
 test('a user name needs a password, and going back to PyPI forgets both', async () => {
   const { input, save, put } = await form()
+  await forget()
   await input('User name', 'ada')
   await save()
   expect(put).not.toHaveBeenCalled()
@@ -62,4 +75,15 @@ test('a user name needs a password, and going back to PyPI forgets both', async 
   const { body } = put.mock.calls[0]![1] as unknown as { body: Record<string, unknown> }
   expect(body).toMatchObject({ url: '', minAgeDays: 14, keepSignIn: false })
   expect(body).not.toHaveProperty('username')
+})
+
+test('the password can go while the address stays, and a slash is no address', async () => {
+  const { edit, input, save, put } = await form()
+  await forget()
+  await save()
+  expect(put).toHaveBeenLastCalledWith(expect.anything(), { body: expect.objectContaining({ url: now.url, keepSignIn: false }) })
+  await edit()
+  await input('Address of your own source', '/')
+  await save()
+  expect(put).toHaveBeenLastCalledWith(expect.anything(), { body: expect.objectContaining({ url: '/' }) })
 })

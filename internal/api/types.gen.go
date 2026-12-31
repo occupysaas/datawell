@@ -295,6 +295,7 @@ type LibrarySettings struct {
 	OnlyApproved   bool     `json:"onlyApproved"`
 	Ready          bool     `json:"ready"`
 	RefuseMarked   bool     `json:"refuseMarked"`
+	Revision       string   `json:"revision"`
 	SignIn         bool     `json:"signIn"`
 	Url            string   `json:"url"`
 }
@@ -309,6 +310,7 @@ type LibrarySettingsChange struct {
 	OnlyApproved bool     `json:"onlyApproved"`
 	Password     *string  `json:"password,omitempty"`
 	RefuseMarked bool     `json:"refuseMarked"`
+	Revision     string   `json:"revision"`
 	Url          string   `json:"url"`
 	Username     *string  `json:"username,omitempty"`
 }

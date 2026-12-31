@@ -34,15 +34,20 @@ func (s *Service) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /datawell/1/library-settings", s.Auth.Require(s.change))
 }
 
+// revision changes with every setting and name, so that nobody saves over what
+// somebody else changed meanwhile.
+const revision = `SELECT md5(concat_ws(' ', (SELECT s::text FROM library_settings s),
+	(SELECT string_agg(l::text, ' ' ORDER BY name) FROM library_names l)))`
+
 func (s *Service) show(w http.ResponseWriter, r *http.Request, u auth.User) error {
 	if !u.Administrator {
 		return adminOnly
 	}
 	out := api.LibrarySettings{Ready: s.Fetcher != nil, KeepsPasswords: s.Key != nil}
 	if err := s.DB.QueryRow(r.Context(), `SELECT url, secret IS NOT NULL, hosts, min_age_days, only_approved, refuse_marked,
-			ARRAY(SELECT name FROM library_names WHERE approved ORDER BY name), ARRAY(SELECT name FROM library_names WHERE accepted ORDER BY name)
+			ARRAY(SELECT name FROM library_names WHERE approved ORDER BY name), ARRAY(SELECT name FROM library_names WHERE accepted ORDER BY name), (`+revision+`)
 		FROM library_settings`).
-		Scan(&out.Url, &out.SignIn, &out.Hosts, &out.MinAgeDays, &out.OnlyApproved, &out.RefuseMarked, &out.Approved, &out.Accepted); err != nil {
+		Scan(&out.Url, &out.SignIn, &out.Hosts, &out.MinAgeDays, &out.OnlyApproved, &out.RefuseMarked, &out.Approved, &out.Accepted, &out.Revision); err != nil {
 		return err
 	}
 	httpapi.JSON(w, http.StatusOK, out)
@@ -153,10 +158,20 @@ func (s *Service) change(w http.ResponseWriter, r *http.Request, u auth.User) er
 	}
 	ctx := r.Context()
 	if err := s.Auth.Administer(ctx, u, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT FROM library_settings FOR UPDATE"); err != nil {
+			return err
+		}
+		var now string // read after the lock, which may have waited for another change
+		if err := tx.QueryRow(ctx, revision).Scan(&now); err != nil {
+			return err
+		}
+		if now != in.Revision {
+			return httpapi.Fail(http.StatusConflict, "Somebody else changed these settings. Read them again first.")
+		}
 		if in.KeepSignIn && secret == nil {
 			// It is sealed for its address, so another one can't get it.
 			var same bool
-			if err := tx.QueryRow(ctx, "SELECT secret, url = $1 FROM library_settings FOR UPDATE", source).Scan(&secret, &same); err != nil {
+			if err := tx.QueryRow(ctx, "SELECT secret, url = $1 FROM library_settings", source).Scan(&secret, &same); err != nil {
 				return err
 			}
 			if secret != nil && !same {

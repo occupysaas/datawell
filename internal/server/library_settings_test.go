@@ -15,9 +15,17 @@ import (
 
 const librarySettings = "/datawell/1/library-settings"
 
+func (c *client) librarySettings(status int, change map[string]any) reply {
+	c.site.t.Helper()
+	if change["revision"] == nil {
+		change["revision"] = c.want(200, "GET", librarySettings, "").at("revision")
+	}
+	return c.want(status, "PUT", librarySettings, libraryChange(change))
+}
+
 func libraryChange(change map[string]any) string {
 	all := map[string]any{"url": "", "hosts": []string{}, "minAgeDays": 7, "onlyApproved": false, "approved": []string{},
-		"refuseMarked": false, "accepted": []string{}, "keepSignIn": true}
+		"refuseMarked": false, "accepted": []string{}, "keepSignIn": true, "revision": ""}
 	maps.Copy(all, change)
 	out, err := json.Marshal(all)
 	if err != nil {
@@ -48,15 +56,15 @@ func TestLibrarySettings(t *testing.T) {
 		"no key":    {"url": "https://mirror.example.com", "username": "ada", "password": "secret"},
 		"with PyPI": {"username": "ada", "password": "secret"},
 	} {
-		if got := s.ada.want(400, "PUT", librarySettings, libraryChange(change)); strings.Contains(got.text(), "secret") {
+		if got := s.ada.librarySettings(400, change); strings.Contains(got.text(), "secret") {
 			t.Errorf("%s: the answer repeats the password: %s", field, got.text())
 		}
 	}
 
-	s.ada.want(204, "PUT", librarySettings, libraryChange(map[string]any{
+	s.ada.librarySettings(204, map[string]any{
 		"url": " https://Mirror.example.com/simple/ ", "hosts": []string{"Files.example.com", "files.example.com:443", "b.example.com:8443"},
 		"onlyApproved": true, "approved": []string{"Big_Lamp", "big-lamp", "oil"}, "refuseMarked": true, "accepted": []string{"oil"},
-	}))
+	})
 	got := s.ada.want(200, "GET", librarySettings, "").text()
 	for _, want := range []string{`"url":"https://mirror.example.com/simple"`, `"hosts":["b.example.com:8443","files.example.com:443"]`,
 		`"approved":["big-lamp","oil"]`, `"accepted":["oil"]`, `"onlyApproved":true`, `"refuseMarked":true`} {
@@ -78,15 +86,26 @@ func TestLibrarySettings(t *testing.T) {
 	if err := s.db.QueryRow(t.Context(), count).Scan(&before); err != nil {
 		t.Fatal(err)
 	}
-	s.ada.want(204, "PUT", librarySettings, libraryChange(map[string]any{
+	s.ada.librarySettings(204, map[string]any{
 		"url": "https://mirror.example.com/simple", "hosts": []string{"files.example.com", "b.example.com:8443"},
 		"onlyApproved": true, "approved": []string{"big-lamp"}, "refuseMarked": true, "accepted": []string{"oil"},
-	}))
+	})
 	if err := s.db.QueryRow(t.Context(), count).Scan(&after); err != nil {
 		t.Fatal(err)
 	}
 	if after != before+1 {
 		t.Errorf("one change to a name made %d entries", after-before)
+	}
+}
+
+func TestTwoWhoChangeLibrarySettings(t *testing.T) {
+	t.Parallel()
+	s := newLibrarySite(t)
+	old := s.ada.want(200, "GET", librarySettings, "").at("revision")
+	s.ada.librarySettings(204, map[string]any{"approved": []string{"lamp"}})
+	s.ada.librarySettings(409, map[string]any{"revision": old, "onlyApproved": true})
+	if got := s.ada.want(200, "GET", librarySettings, "").text(); !strings.Contains(got, `"approved":["lamp"]`) || strings.Contains(got, `"onlyApproved":true`) {
+		t.Errorf("the settings are now %s", got)
 	}
 }
 
@@ -114,7 +133,7 @@ func TestThePasswordOfASource(t *testing.T) {
 		return has
 	}
 
-	ada.want(204, "PUT", librarySettings, libraryChange(map[string]any{"url": mirror, "username": "ada", "password": "open sesame"}))
+	ada.librarySettings(204, map[string]any{"url": mirror, "username": "ada", "password": "open sesame"})
 	if got := ada.want(200, "GET", librarySettings, "").text(); !strings.Contains(got, `"signIn":true`) || strings.Contains(got, "sesame") {
 		t.Errorf("the settings are %s", got)
 	}
@@ -125,13 +144,13 @@ func TestThePasswordOfASource(t *testing.T) {
 	if strings.Contains(kept, "sesame") {
 		t.Error("the password is in the database as it was typed")
 	}
-	ada.want(204, "PUT", librarySettings, libraryChange(map[string]any{"url": mirror + "/", "onlyApproved": true}))
+	ada.librarySettings(204, map[string]any{"url": mirror + "/", "onlyApproved": true})
 	if !secret() {
 		t.Error("another setting took the password away")
 	}
 	// It never goes to another address.
-	ada.want(400, "PUT", librarySettings, libraryChange(map[string]any{"url": other}))
-	ada.want(204, "PUT", librarySettings, libraryChange(map[string]any{"url": other, "keepSignIn": false}))
+	ada.librarySettings(400, map[string]any{"url": other})
+	ada.librarySettings(204, map[string]any{"url": other, "keepSignIn": false})
 	if secret() {
 		t.Error("the password stayed with another address")
 	}

@@ -41,6 +41,41 @@ The page can download a result as CSV. If it shows all the rows, the file has ex
 
 Text that a spreadsheet would run as a formula gets an apostrophe in front, because data from outside can hold such text. A program that needs the exact text should use the API.
 
+## Python packages
+
+People can install packages in their own environments. It's off until you turn it on. For now, only the [compatible API](compat/api.md) installs them, and nothing uses them yet: notebooks and jobs will, once they run.
+
+```bash
+cd deploy/engines
+docker compose -f compose.yaml -f compose.packages.yaml --profile runner build spark runner packages
+docker compose -f compose.yaml -f compose.packages.yaml --profile runner up -d runner packages
+cd ../..
+docker compose -f compose.yaml -f compose.runner.yaml -f compose.packages.yaml up -d
+```
+
+If the catalog is connected, add `compose.datawell.yaml` in `deploy/engines` and `compose.catalog.yaml` here, as [the guide to the engines](engines.md) says.
+
+Then open Administration, then Python packages:
+
+- **Where packages come from.** PyPI, or a source of your own. With your own source, nothing comes from PyPI. Set the names of its servers in `DATAWELL_PACKAGES_HOSTS` too: the page alone can't open the way to another server.
+- **Minimum age.** PyPI's versions have to be 7 days old, because harmful ones are often found in the first days. A source of your own has no such rule, because many don't say how old a version is.
+- **Only approved packages.** People can then only ask for the names in your list. What those need comes with them.
+- **Licences that need a look.** You can refuse packages under the GPL and similar licences, those that aren't open source, and those that state none. A package can state the wrong licence, so this doesn't replace a legal check.
+
+**An environment never gets the internet.** A separate program fetches the packages, and only their finished files: it runs none of their code. The code runs in the environment of the person who asked, with that person's rights. So only that person or an administrator can choose them.
+
+Set these in `deploy/engines/.env`:
+
+| Setting | Meaning | Default |
+|---|---|---|
+| `DATAWELL_PACKAGES_HOSTS` | All servers that packages may come from, with ports and commas between them | `pypi.org:443,files.pythonhosted.org:443` |
+| `DATAWELL_PACKAGES_NETWORKS` | The private network that your source is in, such as `10.1.2.0/24` | None |
+| `DATAWELL_PACKAGES_SPACE` | Space for all packages, in MB. At least twice the next one. | 20480 |
+| `DATAWELL_PACKAGES_SET` | Space for the packages of one environment, in MB | 5120 |
+| `DATAWELL_PACKAGES_SPARE` | What the disk has to keep free, in MB | 2048 |
+
+To keep the password of a source, DataWell needs `DATAWELL_ENCRYPTION_KEY` in the `.env` next to `compose.yaml`.
+
 ## Settings
 
 Set these in `deploy/engines/.env`.

@@ -3050,6 +3050,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "x-source": "DataWell's own operation"
@@ -4219,7 +4229,8 @@
           "onlyApproved",
           "approved",
           "refuseMarked",
-          "accepted"
+          "accepted",
+          "revision"
         ],
         "properties": {
           "ready": {
@@ -4260,6 +4271,9 @@
             "items": {
               "type": "string"
             }
+          },
+          "revision": {
+            "type": "string"
           }
         }
       },
@@ -4273,7 +4287,8 @@
           "approved",
           "refuseMarked",
           "accepted",
-          "keepSignIn"
+          "keepSignIn",
+          "revision"
         ],
         "properties": {
           "url": {
@@ -4313,6 +4328,9 @@
             "type": "string"
           },
           "password": {
+            "type": "string"
+          },
+          "revision": {
             "type": "string"
           }
         }

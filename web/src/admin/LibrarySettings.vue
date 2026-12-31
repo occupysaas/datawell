@@ -25,9 +25,11 @@ const done = ref(false)
 const error = ref('')
 /** The field that the server or this page refused. */
 const wrong = ref('')
-const empty = { url: '', hosts: '', username: '', password: '', age: '', onlyApproved: false, approved: '', refuseMarked: false, accepted: '' }
+const empty = { url: '', hosts: '', keep: true, username: '', password: '', age: '', onlyApproved: false, approved: '', refuseMarked: false, accepted: '' }
 const form = ref({ ...empty })
 const before = ref('')
+/** What the form began with. Somebody else's change makes it another one. */
+let revision = ''
 const dirty = computed(() => JSON.stringify(form.value) !== before.value)
 const lines = (text: string) => text.split(/[\s,;]+/).filter(Boolean)
 const plainUrl = (url: string) => url.trim().replace(/\/+$/, '')
@@ -56,6 +58,7 @@ function start() {
     ...empty, url: now.url, hosts: now.hosts.join('\n'), age: String(now.minAgeDays),
     onlyApproved: now.onlyApproved, approved: now.approved.join('\n'), refuseMarked: now.refuseMarked, accepted: now.accepted.join('\n'),
   }
+  revision = now.revision
   before.value = JSON.stringify(form.value)
   wrong.value = error.value = ''
   done.value = false
@@ -70,21 +73,23 @@ async function save() {
   if (busy.value) return
   wrong.value = error.value = ''
   const f = form.value
-  const own = plainUrl(f.url) !== ''
+  const own = f.url.trim() !== ''
+  const keep = kept.value && f.keep
   if (!own && !/^\d{1,3}$/.test(f.age.trim())) return refuse('minAgeDays')
-  if (own && !f.username !== !f.password) return refuse('signIn')
+  if (own && !keep && !f.username !== !f.password) return refuse('signIn')
   busy.value = true
   try {
     const { response, error: refusal } = await api.PUT(path, { body: {
-      url: plainUrl(f.url),
+      revision,
+      url: f.url.trim(),
       hosts: own ? lines(f.hosts) : [],
       minAgeDays: own ? saved.value?.minAgeDays ?? 7 : Number(f.age),
       onlyApproved: f.onlyApproved,
       approved: lines(f.approved),
       refuseMarked: f.refuseMarked,
       accepted: lines(f.accepted),
-      keepSignIn: kept.value && !f.username,
-      ...(own && f.username ? { username: f.username, password: f.password } : {}),
+      keepSignIn: keep,
+      ...(own && !keep && f.username ? { username: f.username, password: f.password } : {}),
     } })
     if (response.ok) {
       await load()
@@ -94,7 +99,9 @@ async function save() {
       const [field] = Object.keys(((refusal ?? {}) as { errors?: Record<string, string> }).errors ?? {})
       if (field) refuse(field)
       else error.value = 'error.save'
-    } else error.value = 'error.save'
+    } else error.value = response.status === 409 ? 'libraries.stale' : 'error.save'
+    // Closing the form then shows what is saved now.
+    if (response.status === 409) await load()
   } catch {
     error.value = 'error.save'
   } finally {
@@ -143,15 +150,16 @@ async function save() {
               <TextArea v-model="form.hosts" />
             </FormField>
             <p class="mb-4">{{ t('libraries.serverToo') }}</p>
-            <template v-if="saved.keepsPasswords">
-              <FormField :label="t('libraries.username')" :hint="t(kept ? 'libraries.signInKept' : 'libraries.signInHint')" :error="wrong === 'signIn' ? t('libraries.signInWrong') : ''">
+            <CheckBox v-if="kept" v-model="form.keep" :label="t('libraries.signInKeep')" />
+            <template v-if="saved.keepsPasswords && !(kept && form.keep)">
+              <FormField :label="t('libraries.username')" :hint="t('libraries.signInHint')" :error="wrong === 'signIn' ? t('libraries.signInWrong') : ''">
                 <TextInput v-model="form.username" dir="auto" autocomplete="off" />
               </FormField>
               <FormField :label="t('signIn.password')">
                 <TextInput v-model="form.password" type="password" autocomplete="new-password" />
               </FormField>
             </template>
-            <p v-else>{{ t('libraries.noKey') }}</p>
+            <p v-else-if="!saved.keepsPasswords">{{ t('libraries.noKey') }}</p>
           </template>
           <FormField v-else :label="t('libraries.age')" :hint="t('libraries.ageHint')" :error="wrong === 'minAgeDays' ? t('libraries.ageWrong') : ''">
             <TextInput v-model="form.age" inputmode="numeric" autocomplete="off" />
