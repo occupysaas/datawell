@@ -842,62 +842,57 @@ func TestWorkspaceLosingARightWhileAChangeWaits(t *testing.T) {
 	}
 }
 
-// TestWorkspaceReadSnapshotConsistency verifies that exportObject, getVersion,
-// and listVersions run permission checks and content reads in one REPEATABLE READ
-// snapshot: a reader can never mix old secret content with a newly granted share,
-// nor read a version after losing CAN_EDIT.
+// A reader waits between finding a notebook and checking rights. Meanwhile it is cleaned up and shared.
+func TestWorkspaceReadsOneMoment(t *testing.T) {
+	t.Parallel()
+	s, _, mei, noam, _ := newPeopleSite(t)
+	path := "/Users/mei@example.com/moment"
+	mei.want(200, "POST", wsCompat+"import", importJSON(path, "SOURCE", "PYTHON", "# Databricks notebook source\nsecret = 1\n", false))
+	id := number(mei.want(200, "GET", wsCompat+"get-status?path="+url.QueryEscape(path), "").at("object_id"))
+	mei.want(200, "PUT", wsNative+"objects/"+id+"/content", fmt.Sprintf(`{"baseVersion":1,"content":%q}`, b64("# Databricks notebook source\nclean = 1\n")))
+	s.exec("UPDATE workspace_objects SET current_version = 1 WHERE object_id = $1", id) // the clean version isn't there yet
+	noam.want(404, "GET", wsCompat+"export?path="+url.QueryEscape(path), "")            // makes the home folder too
+
+	tx, err := s.db.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	for _, q := range []string{
+		"LOCK TABLE object_grants IN ACCESS EXCLUSIVE MODE",
+		"UPDATE workspace_objects SET current_version = 2 WHERE object_id = " + id,
+		"INSERT INTO object_grants (kind, id, level, user_id) SELECT 'notebooks', '" + id + "', 'CAN_READ', user_id FROM users WHERE email = 'noam@example.com'",
+	} {
+		if _, err := tx.Exec(t.Context(), q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	answered := make(chan int, 1)
+	go func() {
+		status, _ := noam.send("GET", wsCompat+"export?path="+url.QueryEscape(path), "")
+		answered <- status
+	}()
+	for waits := false; !waits && len(answered) == 0; time.Sleep(time.Millisecond) {
+		if err := s.db.QueryRow(t.Context(), "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND relation = 'object_grants'::regclass)").Scan(&waits); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if status := <-answered; status != 404 {
+		t.Errorf("a reader without rights at that moment got %d, want 404", status)
+	}
+	noam.want(200, "GET", wsCompat+"export?path="+url.QueryEscape(path), "")
+}
+
+// TestWorkspaceReadSnapshotConsistency verifies that version reads cannot read
+// a newly saved version after CAN_EDIT is revoked.
 func TestWorkspaceReadSnapshotConsistency(t *testing.T) {
 	t.Parallel()
 	_, _, mei, noam, _ := newPeopleSite(t)
 
-	// 1. Export across content-change + share: Mei creates a notebook with SECRET
-	// content, then replaces it with CLEAN content and shares it with Noam, while
-	// Noam concurrently races export. Noam must only ever see 404 or CLEAN, never SECRET.
-	for i := range 12 {
-		p := fmt.Sprintf("/Users/mei@example.com/snap_export_%d", i)
-		mei.want(200, "POST", wsCompat+"import", importJSON(p, "SOURCE", "PYTHON", "# Databricks notebook source\nSECRET = True\n", false))
-		id := number(mei.want(200, "GET", wsCompat+"get-status?path="+url.QueryEscape(p), "").at("object_id"))
-
-		stop := make(chan struct{})
-		var wg sync.WaitGroup
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for {
-				select {
-				case <-stop:
-					return
-				default:
-					req, _ := http.NewRequestWithContext(t.Context(), "GET", noam.site.url+wsCompat+"export?path="+url.QueryEscape(p), nil)
-					res, err := noam.http.Do(req)
-					if err != nil {
-						return
-					}
-					var body map[string]any
-					_ = json.NewDecoder(res.Body).Decode(&body)
-					_ = res.Body.Close()
-					if res.StatusCode == 200 {
-						decoded, _ := base64.StdEncoding.DecodeString(body["content"].(string))
-						if strings.Contains(string(decoded), "SECRET") {
-							t.Errorf("export mixed old SECRET content with new share on iteration %d: %q", i, string(decoded))
-						}
-					} else if res.StatusCode != 404 {
-						t.Errorf("unexpected export status %d on iteration %d", res.StatusCode, i)
-					}
-				}
-			}
-		}()
-
-		mei.want(200, "PUT", wsNative+"objects/"+id+"/content", fmt.Sprintf(`{"baseVersion":1,"content":%q}`, b64("# Databricks notebook source\nCLEAN = True\n")))
-		mei.want(200, "PATCH", "/api/2.0/permissions/notebooks/"+id, `{"access_control_list":[{"user_name":"noam@example.com","permission_level":"CAN_READ"}]}`)
-		close(stop)
-		wg.Wait()
-		// After share, export cleanly returns CLEAN.
-		got := mustUnb64(t, noam.want(200, "GET", wsCompat+"export?path="+url.QueryEscape(p), "").at("content"))
-		equal(t, "clean content after share", got, "# Databricks notebook source\nCLEAN = True\n")
-	}
-
-	// 2. Version read after losing CAN_EDIT: Mei shares a notebook at CAN_EDIT,
+	// Version read after losing CAN_EDIT: Mei shares a notebook at CAN_EDIT,
 	// then revokes Noam's CAN_EDIT (downgrades to CAN_READ) and saves v2 with
 	// POST_REVOKE_SECRET, while Noam races GET /versions/2 and GET /versions.
 	// Noam must NEVER read v2 (only 404 before v2 exists or 403 after downgrade).
