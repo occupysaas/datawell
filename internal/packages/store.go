@@ -79,12 +79,19 @@ func (e invalid) Is(target error) bool { return target == ErrInvalid }
 // Open prepares the folder.
 func (s *Store) Open() error {
 	s.turn, s.now = make(chan struct{}, 1), time.Now
-	// Left behind if the program was killed.
-	if err := os.RemoveAll(filepath.Join(s.Folder, "work")); err != nil {
-		return err
-	}
+	// The image has them already, because the folder itself belongs to root.
 	for _, name := range []string{"sets", "env", "work"} {
 		if err := os.MkdirAll(filepath.Join(s.Folder, name), 0o755); err != nil {
+			return err
+		}
+	}
+	// Left behind if the program was killed.
+	left, err := os.ReadDir(filepath.Join(s.Folder, "work"))
+	if err != nil {
+		return err
+	}
+	for _, d := range left {
+		if err := os.RemoveAll(filepath.Join(s.Folder, "work", d.Name())); err != nil {
 			return err
 		}
 	}
@@ -270,9 +277,13 @@ func (s *Store) Give(ctx context.Context, from Source, all []Package, environmen
 	return key, s.alone(ctx, func(work string) error {
 		own := filepath.Join(s.Folder, "env", environment)
 		// Not made here: only the runner knows which environments there are.
-		if at, err := os.Lstat(own); err != nil || !at.IsDir() {
+		// Kept open, because fetching takes a while: another environment may have the
+		// same name by then.
+		folder, err := os.OpenFile(own, syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+		if err != nil {
 			return invalid("there is no such environment")
 		}
+		defer folder.Close()
 		if _, err := os.Lstat(filepath.Join(own, key)); err == nil {
 			return nil
 		}
@@ -285,8 +296,25 @@ func (s *Store) Give(ctx context.Context, from Source, all []Package, environmen
 		if err := link(ctx, set, linked); err != nil {
 			return err
 		}
-		return os.Rename(linked, filepath.Join(own, key))
+		return publish(linked, folder, own, key)
 	})
+}
+
+// publish moves what is finished into an open folder, which has to be at path still.
+func publish(from string, folder *os.File, path, name string) error {
+	const here = -100 // AT_FDCWD: from is an ordinary path
+	if err := syscall.Renameat(here, from, int(folder.Fd()), name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	was, err := folder.Stat()
+	if err != nil {
+		return err
+	}
+	if is, err := os.Lstat(path); err != nil || !os.SameFile(was, is) {
+		return invalid("the environment has ended")
+	}
+	_, err = os.Lstat(filepath.Join(path, name))
+	return err
 }
 
 func (s *Store) fetch(ctx context.Context, from Source, all []Package, work, set string) error {

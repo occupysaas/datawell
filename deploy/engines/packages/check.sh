@@ -24,7 +24,7 @@ docker compose up -d --no-deps packages-gateway packages
 for n in $(seq 30); do service -c 'import os; os.stat("/run/datawell-packages/packages.sock")' 2>/dev/null && break; [ "$n" != 30 ] || fail "the service doesn't start"; sleep 1; done
 
 # The runner's part comes later. Until then, this makes the folder of one environment.
-service -c 'import os; os.mkdir("/packages/env/ada")'
+docker compose exec -T -u 0 packages /opt/python/python3 -I -c 'import os; os.mkdir("/packages/env/ada"); os.chmod("/packages/env/ada", 0o777)'
 service - <packages/ask.py
 docker run --rm --network none --read-only --cap-drop ALL --mount "type=volume,src=$volume,dst=/packages,volume-subpath=env/ada,readonly" \
 	"$image" bash -euc 'cd /packages/*/; PYTHONPATH=$PWD python3 -c "import cryptography.hazmat.bindings._rust, humanize; print(\"ok    an environment without a network loads humanize\", humanize.__version__, \"and cryptography\", cryptography.__version__)"'
