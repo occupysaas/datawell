@@ -493,7 +493,7 @@ export interface paths {
         };
         get: operations["findSavedQueries"];
         put?: never;
-        post?: never;
+        post: operations["addSavedQuery"];
         delete?: never;
         options?: never;
         head?: never;
@@ -859,7 +859,9 @@ export interface components {
             level: "CAN_READ" | "CAN_RUN" | "CAN_EDIT" | "CAN_MANAGE";
             /** @description Whether it has parameters, which only the compatible API can set. */
             hasParameters: boolean;
+            chart?: components["schemas"]["QueryChart"];
         };
+        /** @description All of it is saved. Without a chart, the query has none. */
         SavedQueryChange: {
             name: string;
             description: string;
@@ -867,6 +869,7 @@ export interface components {
             warehouseId: string;
             /** @description The version that the person saw. */
             version: number;
+            chart?: components["schemas"]["QueryChart"];
         };
         SharingGroup: {
             /** @description As the operations for permissions call it. */
@@ -875,6 +878,27 @@ export interface components {
         };
         SharingGroups: {
             values: components["schemas"]["SharingGroup"][];
+        };
+        QueryChart: {
+            /** @enum {string} */
+            kind: "bar" | "line";
+            /** @description The column along the axis. */
+            x: string;
+            /** @description Columns with numbers. */
+            y: string[];
+        };
+        NewSavedQuery: {
+            name: string;
+            description: string;
+            text: string;
+            warehouseId: string;
+            chart?: components["schemas"]["QueryChart"];
+            /** @description The query that this is a copy of. The copy has its parameters too. */
+            copyOf?: {
+                id: string;
+                /** @description The version that the person saw. */
+                version: number;
+            };
         };
     };
     responses: never;
@@ -3085,6 +3109,75 @@ export interface operations {
             };
             /** @description Forbidden */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    addSavedQuery: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewSavedQuery"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedQuery"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Conflict */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

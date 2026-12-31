@@ -9,6 +9,8 @@ export interface Options {
   warehouse?: string
   /** At most so many rows. */
   limit?: number
+  /** At most so many bytes. Without it, a result that is too large fails. */
+  bytes?: number
   /** Called while it waits for an environment, and when it runs. */
   onState?: (state: 'PENDING' | 'RUNNING') => void
 }
@@ -43,10 +45,10 @@ const pause = (time: number, signal: AbortSignal) => new Promise<void>((resolve)
 })
 
 /** Runs one statement as the person who is signed in. Ending `signal` cancels it. */
-export async function runStatement(statement: string, signal: AbortSignal, { warehouse, limit, onState }: Options = {}): Promise<Rows> {
+export async function runStatement(statement: string, signal: AbortSignal, { warehouse, limit, bytes, onState }: Options = {}): Promise<Rows> {
   const warehouse_id = warehouse ?? (await warehouses())[0]!.id
   signal.throwIfAborted()
-  const sent = await compatible.POST('/api/2.0/sql/statements', { body: { statement, warehouse_id, wait_timeout: '0s', row_limit: limit } })
+  const sent = await compatible.POST('/api/2.0/sql/statements', { body: { statement, warehouse_id, wait_timeout: '0s', row_limit: limit, byte_limit: bytes } })
   if (!sent.data) throw refusal(sent)
   let answer: Answer = sent.data
   const params = { path: { statement_id: answer.statement_id! } }

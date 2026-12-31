@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Draw the result of a query as bars or lines, and keep the chart with a saved query.
+- Download the result of a query as a CSV file, with up to 100,000 rows or 25 MiB.
 - Save SQL queries, share them with people and groups, and take deleted ones back within 30 days. Sharing gives the text of a query, never the data.
 - Add the places for messages about jobs in the administration, send a test message to each, and see whether the last message arrived.
 - Run a query right after a restart. Within two minutes of the first one it failed, and said that the warehouse ended by itself.

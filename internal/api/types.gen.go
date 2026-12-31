@@ -73,6 +73,24 @@ func (e ProviderSettingsGroupsProblem) Valid() bool {
 	}
 }
 
+// Defines values for QueryChartKind.
+const (
+	QueryChartKindBar  QueryChartKind = "bar"
+	QueryChartKindLine QueryChartKind = "line"
+)
+
+// Valid indicates whether the value is a known member of the QueryChartKind enum.
+func (e QueryChartKind) Valid() bool {
+	switch e {
+	case QueryChartKindBar:
+		return true
+	case QueryChartKindLine:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for SavedQueryLevel.
 const (
 	SavedQueryLevelCANEDIT   SavedQueryLevel = "CAN_EDIT"
@@ -283,6 +301,23 @@ type NewApiToken struct {
 	Name string `json:"name"`
 }
 
+// NewSavedQuery defines model for NewSavedQuery.
+type NewSavedQuery struct {
+	Chart *QueryChart `json:"chart,omitempty"`
+
+	// CopyOf The query that this is a copy of. The copy has its parameters too.
+	CopyOf *struct {
+		Id string `json:"id"`
+
+		// Version The version that the person saw.
+		Version int `json:"version"`
+	} `json:"copyOf,omitempty"`
+	Description string `json:"description"`
+	Name        string `json:"name"`
+	Text        string `json:"text"`
+	WarehouseId string `json:"warehouseId"`
+}
+
 // PasswordChange defines model for PasswordChange.
 type PasswordChange struct {
 	Current  string `json:"current"`
@@ -334,6 +369,20 @@ type ProviderSettings struct {
 // ProviderSettingsGroupsProblem defines model for ProviderSettings.GroupsProblem.
 type ProviderSettingsGroupsProblem string
 
+// QueryChart defines model for QueryChart.
+type QueryChart struct {
+	Kind QueryChartKind `json:"kind"`
+
+	// X The column along the axis.
+	X string `json:"x"`
+
+	// Y Columns with numbers.
+	Y []string `json:"y"`
+}
+
+// QueryChartKind defines model for QueryChart.Kind.
+type QueryChartKind string
+
 // SavedQueriesPage defines model for SavedQueriesPage.
 type SavedQueriesPage struct {
 	MaxResults int          `json:"maxResults"`
@@ -344,8 +393,9 @@ type SavedQueriesPage struct {
 
 // SavedQuery defines model for SavedQuery.
 type SavedQuery struct {
-	ChangedBy   string `json:"changedBy"`
-	Description string `json:"description"`
+	ChangedBy   string      `json:"changedBy"`
+	Chart       *QueryChart `json:"chart,omitempty"`
+	Description string      `json:"description"`
 
 	// HasParameters Whether it has parameters, which only the compatible API can set.
 	HasParameters bool   `json:"hasParameters"`
@@ -369,11 +419,12 @@ type SavedQuery struct {
 // SavedQueryLevel What the person who asks may do with it.
 type SavedQueryLevel string
 
-// SavedQueryChange defines model for SavedQueryChange.
+// SavedQueryChange All of it is saved. Without a chart, the query has none.
 type SavedQueryChange struct {
-	Description string `json:"description"`
-	Name        string `json:"name"`
-	Text        string `json:"text"`
+	Chart       *QueryChart `json:"chart,omitempty"`
+	Description string      `json:"description"`
+	Name        string      `json:"name"`
+	Text        string      `json:"text"`
 
 	// Version The version that the person saw.
 	Version     int    `json:"version"`
@@ -648,6 +699,9 @@ type InvitePersonJSONRequestBody = Invitation
 
 // ChangeAccountJSONRequestBody defines body for ChangeAccount for application/json ContentType.
 type ChangeAccountJSONRequestBody = AccountChange
+
+// AddSavedQueryJSONRequestBody defines body for AddSavedQuery for application/json ContentType.
+type AddSavedQueryJSONRequestBody = NewSavedQuery
 
 // SaveSavedQueryJSONRequestBody defines body for SaveSavedQuery for application/json ContentType.
 type SaveSavedQueryJSONRequestBody = SavedQueryChange
