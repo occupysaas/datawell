@@ -176,6 +176,8 @@ services:
       # Addresses for the environments' networks. Nothing else may use them.
       DATAWELL_RUNNER_RANGE: ${DATAWELL_RUNNER_RANGE:-10.213.0.0/16}
       DATAWELL_RUNNER_MAX: ${DATAWELL_RUNNER_MAX:-10}
+      # Memory for all environments together, in MB. Three quarters of the machine's if empty.
+      DATAWELL_RUNNER_MEMORY: ${DATAWELL_RUNNER_MEMORY:-}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - runner:/run/datawell

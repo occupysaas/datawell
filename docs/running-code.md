@@ -23,10 +23,22 @@ Set these in `deploy/engines/.env`.
 | Setting | Meaning | Default |
 |---|---|---|
 | `DATAWELL_RUNNER_MAX` | How many environments may exist | 10 |
+| `DATAWELL_RUNNER_MEMORY` | Memory for all environments together, in MB | Three quarters of the machine's |
 | `DATAWELL_RUNNER_RUNTIME` | `runsc` to use gVisor | Docker's usual one |
 | `DATAWELL_RUNNER_RANGE` | Addresses for the environments' networks. Nothing else may use them. | 10.213.0.0/16 |
 
-DataWell doesn't yet add up the memory that environments take, nor stop idle ones (K2). Choose the first setting so that all of them fit.
+And these in the `.env` next to `compose.yaml`:
+
+| Setting | Meaning | Default |
+|---|---|---|
+| `DATAWELL_IDLE_MINUTES` | After how many minutes an unused environment stops, from 10 to 43200. `0` means never. A cluster can have a number of its own. | 60 |
+| `DATAWELL_MAX_RUN_HOURS` | How long one query or cell may run, up to 720 hours. Nothing runs queries yet (Q1, B2). | 24 |
+
+An environment that stops loses its variables and temporary tables. Notebooks and tables stay.
+
+## When the server is full
+
+Whoever starts another environment waits, first come, first served, for up to 30 minutes. While someone waits, an environment that nobody used for 10 minutes makes room, unless its own idle time is `0`. If people often wait, use smaller sizes, a shorter idle time or a larger machine.
 
 ## How strong the walls are
 

@@ -174,8 +174,21 @@ for c in "$(container "$id-1")" "$(container "$id2-1")"; do
 done
 for a in $(addresses "$(container "$id2-1")"); do dw_also+=("the-other=$a=15002"); done
 docker exec -i "$(container "$id-1")" python3 - ${DATAWELL_RUNNER_RUNTIME:+gvisor} "${dw_targets[@]}" "${dw_also[@]}" <isolation/escape.py
+# A third has no room. It waits, and starts when the second is gone.
+id3=$(api --json '{"spark_version":"4.3.x-scala2.13"}' $site/api/2.1/clusters/create | python3 -c 'import json, sys; print(json.load(sys.stdin)["cluster_id"])')
+api "$site/api/2.1/clusters/get?cluster_id=$id3" | python3 -c 'import json, sys; c = json.load(sys.stdin); assert c["state"] == "PENDING" and "room" in c["state_message"], c'
+[ -z "$(container "$id3-1")" ] || fail "a third environment started, although only two may"
 api -o /dev/null --json "{\"cluster_id\":\"$id2\"}" $site/api/2.1/clusters/permanent-delete
 [ -z "$(container "$id2-1")" ] || fail "the second environment is still there"
+for _ in $(seq 90); do
+	state3=$(api "$site/api/2.1/clusters/get?cluster_id=$id3" | python3 -c 'import json, sys; print(json.load(sys.stdin)["state"])')
+	[ "$state3" = PENDING ] || break
+	sleep 1
+done
+[ "$state3" = RUNNING ] || fail "the third cluster is $state3"
+applied "$id3-1"
+api -o /dev/null --json "{\"cluster_id\":\"$id3\"}" $site/api/2.1/clusters/permanent-delete
+echo "ok    a cluster waits for room and gets it"
 api -o /dev/null --json "{\"cluster_id\":\"$id\"}" $site/api/2.1/clusters/permanent-delete
 [ -z "$(container "$id-1")" ] || fail "the environment is still there"
 echo "ok    a cluster starts, runs and is deleted"

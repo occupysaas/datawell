@@ -5,6 +5,8 @@ services:
   datawell:
     environment:
       DATAWELL_RUNNER_SOCKET: /run/datawell/runner.sock
+      DATAWELL_IDLE_MINUTES: ${DATAWELL_IDLE_MINUTES:-}
+      DATAWELL_MAX_RUN_HOURS: ${DATAWELL_MAX_RUN_HOURS:-}
     volumes:
       # Only the runner's socket file is in there. It isn't Docker's.
       - runner:/run/datawell:ro

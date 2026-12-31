@@ -29,6 +29,8 @@ func (r *Runner) Handler() http.Handler {
 			status, message = http.StatusBadRequest, err.Error()
 		case errors.Is(err, errBusy):
 			status, message = http.StatusTooManyRequests, err.Error()
+		case errors.Is(err, errLarge):
+			status, message = http.StatusUnprocessableEntity, err.Error()
 		case errors.Is(err, errFull):
 			status, message = http.StatusConflict, err.Error()
 		default:
@@ -42,6 +44,7 @@ func (r *Runner) Handler() http.Handler {
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(body)
 	}
+	mux.HandleFunc("GET /sizes", func(w http.ResponseWriter, _ *http.Request) { answer(w, r.Sizes(), nil) })
 	mux.HandleFunc("GET /environments", func(w http.ResponseWriter, q *http.Request) {
 		all, err := r.List(q.Context())
 		answer(w, all, err)
@@ -146,10 +149,12 @@ func (c Client) dial(ctx context.Context) (net.Conn, error) {
 	return (&net.Dialer{}).DialContext(ctx, "unix", c.Socket)
 }
 
-// ErrMissing says that there is no such environment, ErrFull that no more fit.
+// ErrMissing says that there is no such environment, ErrFull that no more fit now, and
+// ErrLarge that one of this size never will.
 var (
 	ErrMissing = errMissing
 	ErrFull    = errFull
+	ErrLarge   = errLarge
 )
 
 func (c Client) call(ctx context.Context, method, path string, body, into any) error {
@@ -184,8 +189,15 @@ func refusal(reply *http.Response) error {
 		return ErrMissing
 	case http.StatusConflict:
 		return ErrFull
+	case http.StatusUnprocessableEntity:
+		return ErrLarge
 	}
 	return fmt.Errorf("the runner answered %d", reply.StatusCode)
+}
+
+// Sizes names those that fit when nothing else runs.
+func (c Client) Sizes(ctx context.Context) (all []string, err error) {
+	return all, c.call(ctx, http.MethodGet, "/sizes", nil, &all)
 }
 
 // List returns every environment.

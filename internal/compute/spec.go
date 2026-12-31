@@ -37,7 +37,10 @@ func bad(format string, a ...any) error {
 type spec map[string]json.RawMessage
 
 func (s spec) clean() {
-	maps.DeleteFunc(s, func(_ string, v json.RawMessage) bool {
+	maps.DeleteFunc(s, func(name string, v json.RawMessage) bool {
+		if name == "autotermination_minutes" && string(v) == "0" {
+			return false // never, which isn't the same as leaving it out
+		}
 		return slices.Contains([]string{"null", `""`, "{}", "[]", "false", "0"}, string(v))
 	})
 }
@@ -49,9 +52,13 @@ func field[T any](s spec, name string) (value T, err error) {
 	return value, err
 }
 
+// ValidIdle says whether a cluster can stop after so many idle minutes. 0 means never.
+func ValidIdle(minutes int) bool { return minutes == 0 || minutes >= 10 && minutes <= 43200 }
+
 // wish is what a spec means here.
 type wish struct {
 	name, size, person string
+	idle               *int // minutes, 0 for never, nil for the server's default
 }
 
 // One machine is asked for with these, by programs that were written before there
@@ -91,7 +98,14 @@ func (s spec) read() (w wish, err error) {
 		case "num_workers", "autoscale":
 			return w, bad("DataWell runs a cluster on one machine. Leave out %s, or use 0 workers.", name)
 		case "autotermination_minutes":
-			return w, bad("DataWell can't stop idle clusters yet. Leave out autotermination_minutes, or use 0.")
+			minutes, err := field[int](s, name)
+			if err != nil {
+				return w, err
+			}
+			if !ValidIdle(minutes) {
+				return w, bad("autotermination_minutes must be between 10 and 43200, or 0 for never.")
+			}
+			w.idle = &minutes
 		default:
 			return w, bad("DataWell doesn't support %s.", name)
 		}
