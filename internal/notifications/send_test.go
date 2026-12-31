@@ -529,3 +529,50 @@ func TestCheckAndQueueLimits(t *testing.T) {
 		t.Error("an unknown event is accepted")
 	}
 }
+
+func TestATrialIsTriedOnce(t *testing.T) {
+	t.Parallel()
+	s, r := newService(t), newReceiver(t)
+	smtp := mailtest.New(t)
+	var err error
+	if s.Mail, err = mail.New(mail.Config{Addr: smtp.Addr, From: "datawell@example.com", TLS: "off"}, s.URL); err != nil {
+		t.Fatal(err)
+	}
+	trial := func(id string) {
+		t.Helper()
+		req := httptest.NewRequest("POST", "/", nil)
+		req.SetPathValue("id", id)
+		if err := s.test(httptest.NewRecorder(), req, auth.User{Administrator: true}); err != nil {
+			t.Fatal(err)
+		}
+		s.once(t)
+	}
+	hook := s.add(t, "WEBHOOK", r.URL+"/hook", "", "")
+	trial(hook)
+	trial(s.add(t, "SLACK", r.URL+"/chat", "", ""))
+	want := []string{`{"event_type":"datawell.test","links":[],"workspace_id":"1"}`, `{"text":"This is a test message from DataWell."}`}
+	if !slices.Equal(r.bodies, want) {
+		t.Errorf("bodies = %q", r.bodies)
+	}
+	var list string
+	if err := s.DB.QueryRow(t.Context(), "INSERT INTO notification_destinations (name, type, addresses) VALUES ('x', 'EMAIL', '{a@example.com,b@example.com}') RETURNING destination_id::text").Scan(&list); err != nil {
+		t.Fatal(err)
+	}
+	trial(list)
+	if got := smtp.Messages(); len(got) != 2 {
+		t.Fatalf("%d emails", len(got))
+	} else if _, text, _ := mailtest.Read(t, got[0].Data); !strings.Contains(text, "This is a test message.") || strings.Contains(text, "job") {
+		t.Errorf("text = %s", text)
+	}
+
+	r.answer(503)
+	trial(hook)
+	s.due(t)
+	if n := s.once(t); n != 0 {
+		t.Errorf("tried %d more times", n)
+	}
+	var problem string
+	if err := s.DB.QueryRow(t.Context(), "SELECT problem FROM notifications WHERE done_at IS NOT NULL ORDER BY created_at DESC LIMIT 1").Scan(&problem); err != nil || !strings.Contains(problem, "503") {
+		t.Errorf("problem = %q, %v", problem, err)
+	}
+}

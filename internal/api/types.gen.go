@@ -7,6 +7,27 @@ import (
 	"time"
 )
 
+// Defines values for DestinationType.
+const (
+	DestinationTypeEMAIL   DestinationType = "EMAIL"
+	DestinationTypeSLACK   DestinationType = "SLACK"
+	DestinationTypeWEBHOOK DestinationType = "WEBHOOK"
+)
+
+// Valid indicates whether the value is a known member of the DestinationType enum.
+func (e DestinationType) Valid() bool {
+	switch e {
+	case DestinationTypeEMAIL:
+		return true
+	case DestinationTypeSLACK:
+		return true
+	case DestinationTypeWEBHOOK:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for EmailSettingsSignIn.
 const (
 	EmailSettingsSignInNone     EmailSettingsSignIn = "none"
@@ -119,6 +140,46 @@ type CreatedApiToken struct {
 	Id    string `json:"id"`
 	Name  string `json:"name"`
 	Token string `json:"token"`
+}
+
+// Destination A place that messages about jobs go to. The address, name and password of a webhook are never shown.
+type Destination struct {
+	// Addresses For EMAIL.
+	Addresses []string `json:"addresses"`
+	Id        string   `json:"id"`
+
+	// Last What became of the last message, which can have gone to several addresses.
+	Last *DestinationResult `json:"last,omitempty"`
+	Name string             `json:"name"`
+
+	// SignIn Whether a webhook gets a name and password.
+	SignIn bool            `json:"signIn"`
+	Type   DestinationType `json:"type"`
+}
+
+// DestinationType defines model for Destination.Type.
+type DestinationType string
+
+// DestinationResult What became of the last message, which can have gone to several addresses.
+type DestinationResult struct {
+	At time.Time `json:"at"`
+
+	// Problem Why it could not be sent, in English. Empty if there was no problem.
+	Problem string `json:"problem"`
+
+	// Waiting Whether it still has to be sent, or sent again.
+	Waiting bool `json:"waiting"`
+}
+
+// DestinationsPage defines model for DestinationsPage.
+type DestinationsPage struct {
+	MaxResults int           `json:"maxResults"`
+	StartAt    int64         `json:"startAt"`
+	Total      int64         `json:"total"`
+	Values     []Destination `json:"values"`
+
+	// Webhooks Whether this server can keep the addresses of webhooks.
+	Webhooks bool `json:"webhooks"`
 }
 
 // EmailSettings The server and the sender are empty if email isn't set up.
@@ -395,6 +456,12 @@ type ListGroupMembersParams struct {
 
 // SetLanguageJSONBody defines body for SetLanguage for application/json ContentType.
 type SetLanguageJSONBody = string
+
+// GetManagedDestinationsParams defines parameters for GetManagedDestinations.
+type GetManagedDestinationsParams struct {
+	StartAt    *int `form:"startAt,omitempty" json:"startAt,omitempty"`
+	MaxResults *int `form:"maxResults,omitempty" json:"maxResults,omitempty"`
+}
 
 // UnlinkOidcJSONBody defines body for UnlinkOidc for application/json ContentType.
 type UnlinkOidcJSONBody struct {

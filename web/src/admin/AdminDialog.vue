@@ -7,6 +7,7 @@ import AppDialog from '../ui/AppDialog.vue'
 import TabPanel from '../ui/TabPanel.vue'
 import EmailSettings from './EmailSettings.vue'
 import GroupsPanel from './GroupsPanel.vue'
+import NotificationsPanel from './NotificationsPanel.vue'
 import PeoplePanel from './PeoplePanel.vue'
 import ServicesPanel from './ServicesPanel.vue'
 import SignInSettings from './SignInSettings.vue'
@@ -15,8 +16,8 @@ const emit = defineEmits<{ close: [] }>()
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
-const names = { people: 'people.title', groups: 'groups.title', services: 'services.title', 'sign-in': 'signIn.settings', email: 'email.title' }
-const panels = { people: PeoplePanel, groups: GroupsPanel, services: ServicesPanel, 'sign-in': SignInSettings, email: EmailSettings }
+const names = { people: 'people.title', groups: 'groups.title', services: 'services.title', 'sign-in': 'signIn.settings', email: 'email.title', notifications: 'destinations.title' }
+const panels = { people: PeoplePanel, groups: GroupsPanel, services: ServicesPanel, 'sign-in': SignInSettings, email: EmailSettings, notifications: NotificationsPanel }
 const tabs = computed(() => adminTabs.map((key) => ({ key, label: t(names[key]) })))
 // The open tab is in the address. The dialog empties it when it closes.
 const tab = computed({

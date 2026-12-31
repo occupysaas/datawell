@@ -53,6 +53,8 @@ A `WEBHOOK` destination gets this as JSON when something happens to a run. The s
 
 The header `X-DataWell-Message` has an ID that stays the same if a message is sent again. `X-DataWell-Time` says when it happened. A `SLACK` destination gets one `text`, as Slack's incoming webhooks take it.
 
+A test message from the administration has the `event_type` `datawell.test` and no `run` or `job`. That one is DataWell's own.
+
 ## Differences to know
 
 - **Permissions** of jobs, notebooks and others use one operation with the kind of thing in its path: `/api/2.0/permissions/{kind}/{id}`.

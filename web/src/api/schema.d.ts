@@ -148,6 +148,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/datawell/1/notification-destination": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getManagedDestinations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/datawell/1/notification-destination/{destinationId}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["testDestination"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/datawell/1/oidc": {
         parameters: {
             query?: never;
@@ -685,6 +717,37 @@ export interface components {
         };
         WorkspaceRestoreRequest: {
             baseVersion: number;
+        };
+        /** @description A place that messages about jobs go to. The address, name and password of a webhook are never shown. */
+        Destination: {
+            id: string;
+            name: string;
+            /** @enum {string} */
+            type: "EMAIL" | "SLACK" | "WEBHOOK";
+            /** @description For EMAIL. */
+            addresses: string[];
+            /** @description Whether a webhook gets a name and password. */
+            signIn: boolean;
+            last?: components["schemas"]["DestinationResult"];
+        };
+        /** @description What became of the last message, which can have gone to several addresses. */
+        DestinationResult: {
+            /** Format: date-time */
+            at: string;
+            /** @description Whether it still has to be sent, or sent again. */
+            waiting: boolean;
+            /** @description Why it could not be sent, in English. Empty if there was no problem. */
+            problem: string;
+        };
+        DestinationsPage: {
+            values: components["schemas"]["Destination"][];
+            /** Format: int64 */
+            startAt: number;
+            maxResults: number;
+            /** Format: int64 */
+            total: number;
+            /** @description Whether this server can keep the addresses of webhooks. */
+            webhooks: boolean;
         };
     };
     responses: never;
@@ -1304,6 +1367,112 @@ export interface operations {
             };
             /** @description Unauthorized */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    getManagedDestinations: {
+        parameters: {
+            query?: {
+                startAt?: number;
+                maxResults?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DestinationsPage"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    testDestination: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                destinationId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Conflict */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
