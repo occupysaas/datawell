@@ -30,9 +30,12 @@ func (s *Service) managed(w http.ResponseWriter, r *http.Request, u auth.User) e
 	rows, err := s.DB.Query(ctx, `WITH page AS (
 			SELECT destination_id, name, type, addresses, sign_in FROM notification_destinations
 			ORDER BY lower(name), destination_id OFFSET $1 LIMIT $2
+		), ids AS (
+			SELECT coalesce(array_agg(destination_id), '{}') AS all FROM page
 		), told AS (
 			SELECT id, created_at, done_at, problem, rank() OVER (PARTITION BY id ORDER BY created_at DESC) AS place
-			FROM notifications, unnest(through || destination_id) id WHERE id IN (SELECT destination_id FROM page)
+			FROM notifications, unnest(through || destination_id) id
+			WHERE (destination_id = ANY((SELECT ids.all FROM ids)::uuid[]) OR through && (SELECT ids.all FROM ids)) AND id IN (SELECT destination_id FROM page)
 		), last AS (
 			SELECT id, max(coalesce(done_at, created_at)) AS at, bool_or(done_at IS NULL) AS waiting, max(problem) AS problem
 			FROM told WHERE place = 1 GROUP BY id
@@ -60,7 +63,7 @@ func (s *Service) managed(w http.ResponseWriter, r *http.Request, u auth.User) e
 }
 
 // test adds a message like those about jobs, so it also shows that sending works.
-// While one waits, there is no second one.
+// It takes the place of one that still waits, whose addresses can be old.
 func (s *Service) test(w http.ResponseWriter, r *http.Request, u auth.User) error {
 	if !u.Administrator {
 		return adminOnly
@@ -75,14 +78,13 @@ func (s *Service) test(w http.ResponseWriter, r *http.Request, u auth.User) erro
 		if err != nil {
 			return err
 		}
-		var again bool
-		var waiting int
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM notifications WHERE done_at IS NULL AND event = $2 AND (destination_id = $1 OR $1 = ANY(through))),
-			(SELECT count(*) FROM (SELECT FROM notifications WHERE done_at IS NULL LIMIT $3) w)`, id, string(trial), mostWaiting).Scan(&again, &waiting); err != nil {
+		if _, err := tx.Exec(ctx, `DELETE FROM notifications WHERE done_at IS NULL AND taken = 0 AND event = $2
+			AND (destination_id = $1 OR through @> ARRAY[$1::uuid])`, id, string(trial)); err != nil {
 			return err
 		}
-		if again {
-			return nil
+		var waiting int
+		if err := tx.QueryRow(ctx, "SELECT count(*) FROM (SELECT FROM notifications WHERE done_at IS NULL LIMIT $1) w", mostWaiting).Scan(&waiting); err != nil {
+			return err
 		}
 		if waiting >= mostWaiting {
 			return httpapi.Fail(http.StatusConflict, "Too many messages wait already.")

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { compatible, type CompatibleSchemas, type Schemas } from '../api/client'
 import { focusError } from '../app/focus'
@@ -37,6 +37,8 @@ const kinds = computed(() => [
   { value: 'WEBHOOK', label: t('destinations.webhook') },
 ])
 const dirty = computed(() => name.value !== before.name || kind.value !== before.kind || addresses.value !== before.addresses || !!(url.value || username.value || password.value))
+// What was typed for one kind of webhook must never go to another, or stay around.
+watch([kind, open], () => { url.value = username.value = password.value = '' })
 /** Without the server's key only email works. */
 const blocked = computed(() => kind.value !== 'EMAIL' && !webhooks)
 

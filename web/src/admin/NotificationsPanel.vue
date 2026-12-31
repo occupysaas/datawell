@@ -27,14 +27,19 @@ const deleting = ref(false)
 const actionFailed = ref(false)
 const testFailed = ref('')
 const busy = ref('')
+const removing = ref(false)
 /** Counts the forms, so that each one starts empty. */
 const form = ref(0)
+const refreshing = ref(false)
 let latest = 0
-let gone = false
+let timer: ReturnType<typeof setTimeout> | undefined
+/** How often the list looked again since the last test. */
+let looks = 0
 
-async function load() {
+async function load(quiet = false) {
+  clearTimeout(timer)
   const mine = ++latest
-  failed.value = false
+  if (!quiet) failed.value = false
   let data
   try {
     data = (await api.GET('/datawell/1/notification-destination', { params: { query: { startAt: start.value, maxResults: size } } })).data
@@ -42,15 +47,20 @@ async function load() {
     // Handled below, like an answer without data.
   }
   if (mine !== latest) return
-  failed.value = !data
-  if (!data) return
+  // While something waits, the list looks for the result by itself.
+  if ((data ?? page.value)?.values.some((d) => d.last?.waiting)) timer = setTimeout(() => load(true), looks++ < 20 ? 2000 : 15_000)
+  if (!data) return void (failed.value ||= !quiet)
+  failed.value = false
   // The last destination on a page can be gone.
   if (!data.values.length && start.value) return void (start.value = Math.max(0, start.value - size))
   page.value = data
 }
-onMounted(load)
-onUnmounted(() => { gone = true })
-watch(start, load)
+onMounted(() => load())
+onUnmounted(() => {
+  latest++
+  clearTimeout(timer)
+})
+watch(start, () => load())
 
 function edit(destination?: Destination) {
   chosen.value = destination
@@ -58,9 +68,11 @@ function edit(destination?: Destination) {
   editing.value = true
 }
 async function saved() {
-  await load()
   editing.value = false
   void catchFocus(() => top.value?.querySelector('button'))
+  refreshing.value = true
+  await load()
+  refreshing.value = false
 }
 function askDelete(destination: Destination) {
   chosen.value = destination
@@ -68,8 +80,8 @@ function askDelete(destination: Destination) {
   deleting.value = true
 }
 async function remove() {
-  if (busy.value || !chosen.value) return
-  busy.value = 'delete'
+  if (removing.value || !chosen.value) return
+  removing.value = true
   actionFailed.value = false
   try {
     const { response } = await compatible.DELETE('/api/2.0/notification-destinations/{id}', { params: { path: { id: chosen.value.id } } })
@@ -82,7 +94,7 @@ async function remove() {
   } catch {
     actionFailed.value = true
   }
-  busy.value = ''
+  removing.value = false
 }
 
 async function test(destination: Destination) {
@@ -91,19 +103,13 @@ async function test(destination: Destination) {
   testFailed.value = ''
   try {
     const { response } = await api.POST('/datawell/1/notification-destination/{destinationId}/test', { params: { path: { destinationId: destination.id } } })
-    if (response.ok) await follow(destination.id, 20)
+    looks = 0
+    if (response.ok) await load(true)
     else testFailed.value = destination.id
   } catch {
     testFailed.value = destination.id
   }
   busy.value = ''
-}
-/** Looks for the result, for as long as one try can take. */
-async function follow(id: string, times: number) {
-  await load()
-  if (!times || gone || !page.value?.values.find((d) => d.id === id)?.last?.waiting) return
-  await new Promise((resolve) => setTimeout(resolve, 2000))
-  await follow(id, times - 1)
 }
 </script>
 
@@ -112,15 +118,15 @@ async function follow(id: string, times: number) {
     <p class="mb-4 max-w-prose text-muted">{{ t('destinations.about') }}</p>
     <AppButton variant="primary" :disabled="!page" @click="edit()">{{ t('destinations.add') }}</AppButton>
   </div>
-  <EmptyState v-if="failed" :title="t('error.title')" :text="t('error.text')"><AppButton @click="load">{{ t('error.retry') }}</AppButton></EmptyState>
-  <LoadingSpinner v-else-if="!page" />
+  <EmptyState v-if="failed" :title="t('error.title')" :text="t('error.text')"><AppButton @click="load()">{{ t('error.retry') }}</AppButton></EmptyState>
+  <LoadingSpinner v-else-if="!page || refreshing" />
   <EmptyState v-else-if="!page.values.length" quiet :title="t('destinations.empty')" />
   <template v-else>
     <ul>
       <li v-for="d in page.values" :key="d.id" class="flex flex-wrap items-center gap-2 border-t border-hair py-3 wrap-anywhere">
         <div class="min-w-0 grow basis-64">
           <p :id="`destination-${d.id}`" class="font-bold"><bdi>{{ d.name }}</bdi></p>
-          <p class="text-sm text-muted">{{ t(kinds[d.type]) }}<template v-if="d.addresses.length"> · <bdi dir="ltr">{{ d.addresses.slice(0, 3).join(', ') }}</bdi><template v-if="d.addresses.length > 3"> {{ t('destinations.more', { count: d.addresses.length - 3 }) }}</template></template></p>
+          <p class="text-sm text-muted">{{ t(kinds[d.type]) }}<template v-if="d.addresses.length"> · <bdi dir="ltr">{{ d.addresses.slice(0, 3).join(', ') }}</bdi><template v-if="d.addresses.length > 3">{{ ' ' + t('destinations.more', { count: d.addresses.length - 3 }) }}</template></template></p>
           <div role="status" class="text-sm">
             <p v-if="!d.last" class="text-muted">{{ t('destinations.unused') }}</p>
             <p v-else-if="d.last.waiting" class="text-muted">{{ t('destinations.waiting') }}</p>
@@ -144,7 +150,7 @@ async function follow(id: string, times: number) {
     <p role="alert" class="font-bold text-accent">{{ actionFailed ? t('error.save') : '' }}</p>
     <template #footer="{ close }">
       <AppButton @click="close">{{ t('action.cancel') }}</AppButton>
-      <AppButton variant="danger" :busy="busy === 'delete'" @click="remove">{{ t('action.delete') }}</AppButton>
+      <AppButton variant="danger" :busy="removing" @click="remove">{{ t('action.delete') }}</AppButton>
     </template>
   </AppDialog>
 </template>

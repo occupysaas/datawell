@@ -40,7 +40,7 @@ func TestManagedDestinations(t *testing.T) {
 	}
 	ada.want(400, "GET", managedPath+"?startAt=x", "")
 
-	// A test waits once, and is one message for each address.
+	// A test takes the place of one that waits, and is one message for each address.
 	for range 2 {
 		ada.want(202, "POST", managedPath+"/"+ids["Alpha"]+"/test", "")
 	}
@@ -61,6 +61,10 @@ func TestManagedDestinations(t *testing.T) {
 	if last("gamma") != nil {
 		t.Error("a destination without messages has a last one")
 	}
+	// A test after a change goes to the new addresses only.
+	ada.want(200, "PATCH", destinationPath+"/"+ids["Alpha"], `{"config":{"email":{"addresses":["mei@example.com","new@example.com"]}}}`)
+	ada.want(202, "POST", managedPath+"/"+ids["Alpha"]+"/test", "")
+	equal(t, "waiting", s.one(`SELECT string_agg(address, ',' ORDER BY address) FROM notifications`), "mei@example.com,new@example.com")
 	// One address that fails is a problem of the whole list, until a newer message works.
 	s.one(`WITH done AS (UPDATE notifications SET done_at = now(), problem = CASE address WHEN 'mei@example.com' THEN 'refused' ELSE '' END RETURNING 1) SELECT count(*)::text FROM done`)
 	if l := last("Alpha"); l["waiting"] != false || l["problem"] != "refused" {

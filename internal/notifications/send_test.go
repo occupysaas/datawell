@@ -565,6 +565,22 @@ func TestATrialIsTriedOnce(t *testing.T) {
 		t.Errorf("text = %s", text)
 	}
 
+	// A server that ended before it could note the result: nobody sends it again.
+	req := httptest.NewRequest("POST", "/", nil)
+	req.SetPathValue("id", hook)
+	if err := s.test(httptest.NewRecorder(), req, auth.User{Administrator: true}); err != nil {
+		t.Fatal(err)
+	}
+	if m, err := s.take(t.Context(), nil, false); err != nil || !s.begin(t.Context(), &m) {
+		t.Fatalf("take: %v", err)
+	}
+	s.due(t)
+	sent := r.count()
+	s.once(t)
+	if r.count() != sent {
+		t.Error("the test was sent again")
+	}
+
 	r.answer(503)
 	trial(hook)
 	s.due(t)

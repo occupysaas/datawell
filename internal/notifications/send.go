@@ -237,11 +237,15 @@ func (s *Service) take(ctx context.Context, busy []string, mailBusy bool) (m mes
 // begin counts a try just before it. It says no if another server took the message
 // meanwhile, or if every try was used without anyone noting how the last one went.
 func (s *Service) begin(ctx context.Context, m *message) bool {
+	again := len(waits)
+	if m.Event == trial {
+		again = 0
+	}
 	err := s.DB.QueryRow(ctx, `UPDATE notifications SET tries = tries + 1, next_at = now() + $3::interval
-		WHERE notification_id = $1 AND taken = $2 AND done_at IS NULL AND tries <= $4 RETURNING tries`, m.id, m.taken, taking, len(waits)).Scan(&m.tries)
+		WHERE notification_id = $1 AND taken = $2 AND done_at IS NULL AND tries <= $4 RETURNING tries`, m.id, m.taken, taking, again).Scan(&m.tries)
 	if errors.Is(err, pgx.ErrNoRows) {
 		_, err = s.DB.Exec(ctx, `UPDATE notifications SET done_at = now(), problem = 'nobody knows whether the last try arrived'
-			WHERE notification_id = $1 AND taken = $2 AND done_at IS NULL AND tries > $3`, m.id, m.taken, len(waits))
+			WHERE notification_id = $1 AND taken = $2 AND done_at IS NULL AND tries > $3`, m.id, m.taken, again)
 		if err == nil {
 			return false
 		}
