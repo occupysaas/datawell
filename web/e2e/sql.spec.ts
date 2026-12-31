@@ -101,6 +101,45 @@ test('the page works on a phone, in Hebrew and in the dark', async ({ page }) =>
   await checkPage(page)
 })
 
+test('the editor suggests names that this person may see', async ({ page }) => {
+  await pretend(page)
+  const refused: string[] = []
+  page.on('console', (message) => { if (/Content.Security.Policy/i.test(message.text())) refused.push(message.text()) })
+  const names = '**/api/2.1/unity-catalog/'
+  await page.route(names + 'catalogs?*', (route) => route.fulfill({ json: { catalogs: [{ name: 'main' }, { name: 'my data' }] } }))
+  await page.route(names + 'schemas?*', (route) => route.fulfill({ json: { schemas: [{ name: 'shop' }] } }))
+  await page.route(names + 'tables?*', (route) => route.fulfill({ json: { tables: [{ name: 'bikes' }, { name: '<b>x</b>' }] } }))
+  await page.route(names + 'tables/main.shop.bikes', (route) => route.fulfill({ json: { columns: [{ name: 'frame_size' }] } }))
+  await open(page, '/sql', 'en', 'dark')
+  const [editor, list] = [page.getByRole('textbox', { name: 'Query' }), page.getByRole('listbox')]
+  const pick = async (name: string) => {
+    await expect(list.getByRole('option', { name, exact: true })).toHaveAttribute('aria-selected', 'true')
+    await page.waitForTimeout(100) // It ignores keys that were meant for the text just before it opened.
+    await page.keyboard.press('Enter')
+    await expect(list).toHaveCount(0)
+  }
+  await write(page, 'SELECT * FROM mai')
+  await pick('main')
+  await page.keyboard.type('.')
+  await pick('shop')
+  await page.keyboard.type('.')
+  await expect(list.getByRole('option', { name: '<b>x</b>' })).toBeVisible()
+  await checkPage(page)
+  await page.keyboard.type('bi')
+  await pick('bikes')
+  await page.keyboard.type(' WHERE fra')
+  await pick('frame_size')
+  await expect(editor).toHaveText('SELECT * FROM main.shop.bikes WHERE frame_size')
+  // Without a list, Enter begins a new line. Tab leaves the editor, with a list or without.
+  await page.keyboard.press('Enter')
+  await page.keyboard.type('gro')
+  await expect(list).toBeVisible()
+  await page.keyboard.press('Tab')
+  await expect(page.getByRole('button', { name: 'Run' })).toBeFocused()
+  await expect(editor).toHaveText('SELECT * FROM main.shop.bikes WHERE frame_sizegro')
+  expect(refused).toEqual([])
+})
+
 test('without the runner, the page says so', async ({ page }) => {
   await open(page, '/sql')
   await write(page, 'SELECT 1')

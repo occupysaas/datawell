@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { autocompletion, completionKeymap, type CompletionSource } from '@codemirror/autocomplete'
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands'
 import { python } from '@codemirror/lang-python'
 import { sql } from '@codemirror/lang-sql'
@@ -13,7 +14,8 @@ import { onBeforeUnmount, onMounted, useTemplateRef, watch } from 'vue'
 
 // Code with colors, for one cell. Tab moves on to the next control, as it does
 // everywhere else. With `runs`, Ctrl+Enter or Cmd+Enter asks to run it.
-const props = defineProps<{ label: string; language: string; readonly?: boolean; runs?: boolean }>()
+// With `names`, it suggests those and the words of the language: Enter takes one.
+const props = defineProps<{ label: string; language: string; readonly?: boolean; runs?: boolean; names?: CompletionSource }>()
 const emit = defineEmits<{ run: [] }>()
 const model = defineModel<string>({ required: true })
 const host = useTemplateRef<HTMLElement>('host')
@@ -38,8 +40,15 @@ const look = EditorView.theme({
   '.cm-line': { padding: '0 0.75rem' },
   '.cm-cursor': { borderLeftColor: 'var(--ink)' },
   '.cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground': { backgroundColor: 'var(--hair)' },
+  '.cm-tooltip': { color: 'var(--ink)', backgroundColor: 'var(--bg)', border: '1px solid var(--rule)', borderRadius: '0.25rem' },
+  '.cm-tooltip.cm-tooltip-autocomplete > ul': { fontFamily: 'inherit', maxWidth: 'min(24rem, 90vw)' },
+  '.cm-tooltip.cm-tooltip-autocomplete > ul > li': { padding: '0.375rem 0.75rem' },
+  '.cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected]': { color: 'var(--selected-ink)', backgroundColor: 'var(--selected)' },
+  '.cm-completionMatchedText': { textDecoration: 'none', fontWeight: 'bold' },
   '&.cm-focused .cm-matchingBracket': { backgroundColor: 'var(--selected)' },
 })
+/** Before the other keys, so that Enter and the arrows work in the list. */
+const suggesting = () => (props.names ? [autocompletion({ icons: false }), EditorState.languageData.of(() => [{ autocomplete: props.names }]), keymap.of(completionKeymap)] : [])
 const support = () => languages[props.language]?.() ?? []
 const about = () => EditorView.contentAttributes.of({ 'aria-label': props.label, 'aria-readonly': String(!!props.readonly), spellcheck: 'false' })
 
@@ -55,6 +64,7 @@ onMounted(() => {
       extensions: [
         history(), drawSelection(), indentOnInput(), bracketMatching(), indentUnit.of('    '), EditorView.lineWrapping,
         keymap.of(props.runs ? [{ key: 'Mod-Enter', run: () => { emit('run'); return true } }] : []),
+        suggesting(),
         keymap.of([...defaultKeymap, ...historyKeymap]), syntaxHighlighting(colors), look,
         language.of(support()), attributes.of(about()), EditorState.readOnly.of(!!props.readonly),
         EditorView.updateListener.of((update) => { if (update.docChanged) model.value = update.state.doc.toString() }),
