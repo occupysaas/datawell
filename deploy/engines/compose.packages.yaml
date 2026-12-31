@@ -9,6 +9,20 @@ x-locked: &locked
   restart: unless-stopped
 
 services:
+  # It gives each environment a folder of its own in the volume.
+  runner:
+    environment:
+      DATAWELL_RUNNER_PACKAGES: ${COMPOSE_PROJECT_NAME}_packages
+      DATAWELL_RUNNER_PACKAGES_FOLDER: /packages
+    # The files belong to the package service, and the runner has to remove them.
+    # Whoever has Docker's socket gets nothing new from this.
+    cap_add: [DAC_OVERRIDE]
+    # Also because a new volume takes its owner from the first that uses it.
+    depends_on:
+      packages: {condition: service_started}
+    volumes:
+      - packages:/packages
+
   # Only the gateway shares a network with it, and that one is internal: no internet.
   packages:
     <<: *locked

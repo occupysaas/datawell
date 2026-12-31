@@ -10,12 +10,14 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -74,6 +76,10 @@ type Config struct {
 	Range   netip.Prefix // where the networks get their addresses
 	Max     int          // how many environments may exist
 	Memory  int64        // MiB for all of them together. 0 means three quarters of the machine's.
+
+	// Docker's volume with Python packages, and where the runner itself has it.
+	// Without them, environments have only the image's packages.
+	Packages, PackagesFolder string
 }
 
 // Environment is what others may know about one.
@@ -87,6 +93,9 @@ type Environment struct {
 type Runner struct {
 	Config
 	docker *docker
+	// The volume with packages, or nil. The package service fills it, so links in it
+	// aren't trusted: a Root doesn't follow them out.
+	packages *os.Root
 	// One change at a time, so that nothing is tidied up while it is being made.
 	changing chan struct{}
 
@@ -118,6 +127,15 @@ func New(ctx context.Context, c Config) (*Runner, error) {
 		Config: c, docker: newDocker(c.Docker), changing: make(chan struct{}, 1), open: map[string]int{},
 		idle: 24 * time.Hour, // a long query can be silent, and their number is limited
 		rest: time.Minute,
+	}
+	if (c.Packages == "") != (c.PackagesFolder == "") {
+		return nil, errors.New("the runner needs both the volume with packages and its folder, or neither")
+	}
+	if c.Packages != "" {
+		var err error
+		if r.packages, err = os.OpenRoot(c.PackagesFolder); err != nil {
+			return nil, err
+		}
 	}
 	var info struct {
 		Runtimes map[string]any
@@ -310,6 +328,16 @@ func (r *Runner) create(ctx context.Context, id, sizeName string, limits size) e
 	if r.Runtime != "" {
 		host["Runtime"] = r.Runtime
 	}
+	if r.packages != nil {
+		if err := r.makeFolder(id); err != nil {
+			return err
+		}
+		// Only its own folder, and only to read.
+		host["Mounts"] = []any{map[string]any{
+			"Type": "volume", "Source": r.Packages, "Target": "/packages", "ReadOnly": true,
+			"VolumeOptions": map[string]any{"NoCopy": true, "Subpath": folderOf(id)},
+		}}
+	}
 	var made struct {
 		ID string `json:"Id"`
 	}
@@ -378,10 +406,65 @@ func (r *Runner) remove(ctx context.Context, id string) error {
 			}
 		}
 	}
+	// Last, because it can be large, and Tidy tries again.
+	if err := r.removeFolder(id); err != nil {
+		return err
+	}
 	if gone {
 		return errMissing
 	}
 	return nil
+}
+
+func folderOf(id string) string { return "env/" + id }
+
+// makeFolder makes the folder in which an environment finds its packages. What a
+// former one of the same name had goes.
+func (r *Runner) makeFolder(id string) error {
+	if err := r.removeFolder(id); err != nil {
+		return err
+	}
+	if err := r.packages.MkdirAll("env", 0o755); err != nil {
+		return err
+	}
+	if err := r.packages.Mkdir(folderOf(id), 0o755); err != nil {
+		return err
+	}
+	// The package service, which is another user, puts packages in. Environments
+	// can't, because they have it read-only.
+	return r.packages.Chmod(folderOf(id), 0o777)
+}
+
+func (r *Runner) removeFolder(id string) error {
+	if r.packages == nil {
+		return nil
+	}
+	return r.packages.RemoveAll(folderOf(id))
+}
+
+// tidyFolders removes the folders of environments that are gone.
+func (r *Runner) tidyFolders(ctx context.Context) error {
+	if r.packages == nil {
+		return nil
+	}
+	folders, err := fs.ReadDir(r.packages.FS(), "env")
+	if errors.Is(err, fs.ErrNotExist) || err == nil && len(folders) == 0 {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	all, err := r.List(ctx)
+	if err != nil {
+		return err
+	}
+	var wrong []error
+	for _, f := range folders {
+		if !slices.ContainsFunc(all, func(e Environment) bool { return e.ID == f.Name() }) {
+			wrong = append(wrong, r.removeFolder(f.Name()))
+		}
+	}
+	return errors.Join(wrong...)
 }
 
 // Dial opens a connection to Spark in an environment. What comes back is written
@@ -406,9 +489,11 @@ func (r *Runner) tidy(ctx context.Context) error {
 	if err := r.removeUnstarted(ctx); err != nil {
 		return err
 	}
+	// Networks matter more, so this doesn't stop them.
+	folders := r.tidyFolders(ctx)
 	nets, err := r.ownNetworks(ctx)
 	if err != nil || len(nets) == 0 {
-		return err
+		return errors.Join(folders, err)
 	}
 	all, err := r.List(ctx)
 	if err != nil {
@@ -418,7 +503,7 @@ func (r *Runner) tidy(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	var wrong []error
+	wrong := []error{folders}
 	for _, n := range nets {
 		if !slices.ContainsFunc(all, func(e Environment) bool { return e.ID == n.Labels[environmentLabel] }) {
 			wrong = append(wrong, r.removeNetwork(ctx, n))

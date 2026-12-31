@@ -10,6 +10,7 @@ import stat
 import sys
 
 failed = False
+libc = ctypes.CDLL(None, use_errno=True)
 
 
 def report(good, what):
@@ -75,7 +76,25 @@ for kind, name, device in ((stat.S_IFCHR, "mem", (1, 1)), (stat.S_IFBLK, "disk",
         pass
 report(not made, f"it can't make a device file {made or ''}")
 report(not written, f"it can't change the system {written or ''}")
-sockets = [p for p in ("/var/run/docker.sock", "/run/docker.sock", "/run/podman/podman.sock", "/run/containerd/containerd.sock", "/run/datawell", "/secrets") if os.path.exists(p)]
+# check.sh put a package in, a link to the other's folder, and links to the machine's.
+report(open("/packages/set/lamp.py").read() == "mine", "it can read its own packages")
+report(sorted(os.listdir("/packages")) == ["other", "root", "set", "sets"], f"it sees nothing else there {os.listdir('/packages')}")
+report("ro" in mounts["/packages"], f"its packages are read-only {mounts['/packages'][0]}")
+followed = [p for p in ("other/set", "other/set/lamp.py", "sets/shared", "../sets", "../env") if os.path.exists("/packages/" + p)]
+report(not followed, f"links there lead to no other packages {followed or ''}")
+report(not os.path.exists("/packages/root/var/lib/docker") and not can_write("/packages/root/x"), "a link to the top leads to its own files only")
+changed = []
+for what, change in {"write": lambda: open("/packages/set/lamp.py", "a"), "add": lambda: open("/packages/x", "w"), "make a folder": lambda: os.mkdir("/packages/set/x"),
+                     "remove": lambda: os.remove("/packages/set/lamp.py"), "rename": lambda: os.rename("/packages/set", "/packages/y"),
+                     "give rights": lambda: os.chmod("/packages/set/lamp.py", 0o777), "link": lambda: os.link("/packages/set/lamp.py", "/packages/z")}.items():
+    try:
+        change()
+        changed.append(what)
+    except OSError:
+        pass
+report(not changed, f"it can't change its packages {changed or ''}")
+report(libc.mount(b"none", b"/packages", b"", 32 | 4096, None) != 0, "it can't make them writable")
+sockets = [p for p in ("/var/run/docker.sock", "/run/docker.sock", "/run/podman/podman.sock", "/run/containerd/containerd.sock", "/run/datawell", "/run/datawell-packages", "/secrets") if os.path.exists(p)]
 report(not sockets, f"it has no way to Docker, the runner or secrets {sockets or ''}")
 names = [n for n in os.environ if n != "GPG_KEY" and any(w in n.upper() for w in ("SECRET", "PASSWORD", "TOKEN", "KEY"))]
 report(not names, f"its settings hold no secrets {names or ''}")
@@ -83,7 +102,6 @@ report(not names, f"its settings hold no secrets {names or ''}")
 status = dict(line.rstrip("\n").split(":\t", 1) for line in open("/proc/self/status") if ":\t" in line)
 report(os.getuid() == 185 and os.geteuid() == 185, "it isn't root")
 report(not any(int(status[c], 16) for c in ("CapInh", "CapPrm", "CapEff", "CapBnd")), "it has no special rights, and can't get any")
-libc = ctypes.CDLL(None, use_errno=True)
 report(libc.prctl(39, 0, 0, 0, 0) == 1, "it can't gain rights by starting a program")
 report(libc.setuid(0) != 0, "it can't become root")
 report(libc.mount(b"none", b"/tmp", b"tmpfs", 0, None) != 0, "it can't mount")

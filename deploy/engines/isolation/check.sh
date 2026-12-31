@@ -6,7 +6,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-export COMPOSE_PROJECT_NAME=datawell-isolation-check COMPOSE_FILE=compose.yaml:isolation/compose.yaml COMPOSE_PROFILES=runner
+export COMPOSE_PROJECT_NAME=datawell-isolation-check COMPOSE_FILE=compose.yaml:compose.packages.yaml:isolation/compose.yaml COMPOSE_PROFILES=runner
 export DATAWELL_RUNNER_RUNTIME=${1:-} DATAWELL_RUNNER_MAX=2 DATAWELL_RUNNER_RANGE=10.214.0.0/24
 ask() { docker compose run --rm -T --no-deps asker "$@"; }
 server() { DATAWELL_RUNNER_VOLUME=${COMPOSE_PROJECT_NAME}_runner DATAWELL_CATALOG_NETWORK=${COMPOSE_PROJECT_NAME}_catalog DATAWELL_PORT=18998 COMPOSE_FILE='' COMPOSE_PROFILES='' docker compose -p "$COMPOSE_PROJECT_NAME-server" -f ../../compose.yaml -f ../../compose.runner.yaml -f ../../compose.catalog.yaml "$@"; }
@@ -36,9 +36,30 @@ expect() { # expect <start of the answer> <arguments for ask>...
 	echo "ok    $* gives $want"
 }
 applied() { docker inspect "$(container "$1")" | python3 isolation/applied.py "$DATAWELL_RUNNER_RUNTIME"; }
+# Plays the package service, which has the files of all environments.
+packages() { docker compose exec -T packages /opt/python/python3 -I - "$@"; }
+plant() { # plant <environment> <the other one>
+	packages "$@" <<-'PYTHON'
+		import os, sys
+		own, other = sys.argv[1:]
+		assert os.listdir(f"/packages/env/{own}") == [], "it doesn't begin empty"
+		os.makedirs("/packages/sets/shared", exist_ok=True)
+		os.mkdir(f"/packages/env/{own}/set")
+		open(f"/packages/env/{own}/set/lamp.py", "w").write("mine")
+		for name, to in {"other": f"../{other}", "sets": "../../sets", "root": "/"}.items():
+		    os.symlink(to, f"/packages/env/{own}/{name}")
+	PYTHON
+	echo "ok    the package service can give $1 packages"
+}
+folders() { # folders <those that should be there>...
+	local got
+	got=$(packages <<<'import os; print(*sorted(os.listdir("/packages/env")))')
+	[ "$got" = "$*" ] || fail "the folders for packages are '$got', not '$*'"
+	echo "ok    the folders for packages are '$*'"
+}
 trap finish EXIT
 
-docker compose build -q spark runner asker
+docker compose build -q spark runner asker packages
 docker compose up -d --wait --wait-timeout 200 catalog files
 docker compose up -d runner
 # With the labels that Compose gives it, because the catalog joins it later.
@@ -58,6 +79,9 @@ for who in ada ben; do
 done
 ask spark ada
 ask spark ben
+folders ada ben
+plant ada ben
+plant ben ada
 
 echo "Trying to get out"
 # Something on this machine that listens on every address, as SSH does.
@@ -123,6 +147,7 @@ for what in programs memory; do
 	expect "200 {'id': 'ada', 'size': 'small', 'state': 'running'}" wait ada
 	applied ada
 	ask spark ada
+	plant ada ben # which also checks that the old packages are gone
 done
 
 echo "Nothing is left"
@@ -131,6 +156,7 @@ expect 200 DELETE /environments/ben
 expect 404 GET /environments/ada
 left=$(docker ps -aq "${ours[@]}" && docker network ls -q "${ours[@]}")
 [ -z "$left" ] || fail "something is left: $left"
+folders
 
 echo "DataWell itself asks the runner"
 server up -d --no-build datawell
@@ -169,6 +195,8 @@ for _ in $(seq 90); do
 done
 [ "$state2" = RUNNING ] || fail "the second cluster is $state2"
 [ -n "$(container "$id2-1")" ] || fail "there is no environment for the second cluster"
+plant "$id-1" "$id2-1"
+plant "$id2-1" "$id-1"
 dw_also=()
 for c in "$(container "$id-1")" "$(container "$id2-1")"; do
 	for a in $(addresses "$c"); do dw_also+=("the-machine=${a%.*}.$((${a##*.} - 3))=$port"); done
@@ -203,4 +231,5 @@ echo 'correct horse battery' | server exec -T datawell /datawell add-user -email
 python3 -u isolation/sql.py $site
 left=$(docker ps -aq "${ours[@]}")
 [ -z "$left" ] || fail "something is left: $left"
+folders
 echo "All good"
