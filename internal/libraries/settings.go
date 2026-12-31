@@ -67,10 +67,11 @@ func address(text string) (string, bool) {
 	if err != nil || at.Scheme != "https" || at.User != nil || at.RawQuery != "" || at.ForceQuery || at.Fragment != "" || len(text) > 1000 {
 		return "", false
 	}
-	if _, ok := host(at.Host); !ok {
+	name, ok := host(at.Host)
+	if !ok {
 		return "", false
 	}
-	at.Host = strings.ToLower(at.Host)
+	at.Host = strings.TrimSuffix(name, ":443")
 	return strings.TrimRight(at.String(), "/"), true
 }
 
@@ -85,6 +86,16 @@ func host(text string) (string, bool) {
 		return "", false
 	}
 	return name + ":" + strconv.Itoa(n), true
+}
+
+// ofPyPI says if a host belongs to PyPI. As a source of one's own, the minimum age
+// wouldn't count for it.
+func ofPyPI(host string) bool {
+	name, _, _ := strings.Cut(host, ":")
+	name = strings.TrimSuffix(name, ".")
+	return slices.ContainsFunc([]string{"pypi.org", "pythonhosted.org", "pypi.python.org"}, func(own string) bool {
+		return name == own || strings.HasSuffix(name, "."+own)
+	})
 }
 
 func plain(all []string) ([]string, bool) {
@@ -113,10 +124,13 @@ func (s *Service) change(w http.ResponseWriter, r *http.Request, u auth.User) er
 	if !ok {
 		return wrong("url", "Enter an address that begins with https://, without a password in it.")
 	}
+	if at, err := url.Parse(source); err != nil || ofPyPI(at.Host) {
+		return wrong("url", "Leave this empty to use PyPI.")
+	}
 	hosts := []string{}
 	for _, h := range in.Hosts {
 		h, ok := host(h)
-		if !ok {
+		if !ok || ofPyPI(h) {
 			return wrong("hosts", "Enter names such as files.example.com or files.example.com:8443.")
 		}
 		hosts = append(hosts, h)

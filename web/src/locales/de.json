@@ -206,7 +206,7 @@
   "libraries.title": "Python-Pakete",
   "libraries.url": "Adresse Ihrer eigenen Quelle",
   "libraries.urlHint": "Lassen Sie dies leer, um PyPI zu verwenden. Mit einer eigenen Quelle kommt nichts von PyPI.",
-  "libraries.urlWrong": "Geben Sie eine Adresse ein, die mit https:// beginnt.",
+  "libraries.urlWrong": "Geben Sie eine Adresse ein, die mit https:// beginnt. Lassen Sie dies für PyPI leer.",
   "libraries.username": "Benutzername",
   "nav.catalog": "Katalog",
   "nav.home": "Startseite",

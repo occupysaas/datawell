@@ -303,7 +303,7 @@ test('an administrator says where Python packages come from and which are allowe
   await edit.getByLabel('Address of your own source').fill('http://packages.example.com/simple')
   await expect(edit.getByText('This server can’t keep a password.')).toBeVisible()
   await edit.getByRole('button', { name: 'Save' }).click()
-  await expect(edit.getByText('Enter an address that begins with https://.')).toBeVisible()
+  await expect(edit.getByText('Enter an address that begins with https://')).toBeVisible()
   await checkPage(page)
   await edit.getByLabel('Address of your own source').fill('https://packages.example.com/simple')
   await edit.getByRole('tab', { name: 'What is allowed' }).click()

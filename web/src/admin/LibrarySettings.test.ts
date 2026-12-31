@@ -77,6 +77,17 @@ test('a user name needs a password, and going back to PyPI forgets both', async 
   expect(body).not.toHaveProperty('username')
 })
 
+test('what was typed for one address never goes to another', async () => {
+  const { input, save, put } = await form({ ...now, signIn: false })
+  await input('User name', 'ada')
+  await input('Password', 'secret')
+  await input('Address of your own source', 'https://other.example.com/simple')
+  await save()
+  const { body } = put.mock.calls[0]![1] as unknown as { body: Record<string, unknown> }
+  expect(body).toMatchObject({ url: 'https://other.example.com/simple', keepSignIn: false })
+  expect(body).not.toHaveProperty('password')
+})
+
 test('the password can go while the address stays, and a slash is no address', async () => {
   const { edit, input, save, put } = await form()
   await forget()

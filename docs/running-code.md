@@ -58,7 +58,7 @@ If the catalog is connected, add `compose.datawell.yaml` in `deploy/engines` and
 Then open Administration, then Python packages:
 
 - **Where packages come from.** PyPI, or a source of your own. With your own source, nothing comes from PyPI. Set the names of its servers in `DATAWELL_PACKAGES_HOSTS` too: the page alone can't open the way to another server.
-- **Minimum age.** PyPI's versions have to be 7 days old, because harmful ones are often found in the first days. A source of your own has no such rule, because many don't say how old a version is.
+- **Minimum age.** PyPI's versions have to be 7 days old, unless you change that, because harmful ones are often found in the first days. A source of your own has no such rule, because many don't say how old a version is. So PyPI itself can't be entered as one.
 - **Only approved packages.** People can then only ask for the names in your list. What those need comes with them.
 - **Licences that need a look.** You can refuse packages under the GPL and similar licences, those that aren't open source, and those that state none. A package can state the wrong licence, so this doesn't replace a legal check.
 

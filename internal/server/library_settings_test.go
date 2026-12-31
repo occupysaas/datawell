@@ -52,6 +52,8 @@ func TestLibrarySettings(t *testing.T) {
 		"age":       {"minAgeDays": -1},
 		"version":   {"approved": []string{"lamp==1"}},
 		"accepted":  {"accepted": []string{"../lamp"}},
+		"PyPI":      {"url": "https://PyPI.org:0443/simple"},
+		"PyPI too":  {"url": "https://mirror.example.com", "hosts": []string{"files.pythonhosted.org"}},
 		"one":       {"url": "https://mirror.example.com", "username": "ada"},
 		"no key":    {"url": "https://mirror.example.com", "username": "ada", "password": "secret"},
 		"with PyPI": {"username": "ada", "password": "secret"},
@@ -62,7 +64,7 @@ func TestLibrarySettings(t *testing.T) {
 	}
 
 	s.ada.librarySettings(204, map[string]any{
-		"url": " https://Mirror.example.com/simple/ ", "hosts": []string{"Files.example.com", "files.example.com:443", "b.example.com:8443"},
+		"url": " https://Mirror.example.com:000443/simple/ ", "hosts": []string{"Files.example.com", "files.example.com:443", "b.example.com:8443"},
 		"onlyApproved": true, "approved": []string{"Big_Lamp", "big-lamp", "oil"}, "refuseMarked": true, "accepted": []string{"oil"},
 	})
 	got := s.ada.want(200, "GET", librarySettings, "").text()

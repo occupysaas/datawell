@@ -69,6 +69,29 @@ echo "ok    a table can be made without saying its format"
 if query ben 'SELECT * FROM main.bike_shop.mine' 2>"$work/refused"; then echo "FAILED Ben can read a table that nobody shared" >&2; exit 1; fi
 same "a new table beside the samples isn't shared" "$(grep -c '"state": *"FAILED"' "$work/refused")" 1
 
+echo "Packages come from PyPI, and only into the environment of the one who asked"
+api() { # api <name> <path> [body]
+	curl -sS --fail -b "$work/$1" ${3:+-H 'Content-Type: application/json' --data "$3"} "$site/api/$2"
+}
+id=$(api ada 2.1/clusters/create '{"spark_version":"4.3.x-scala2.13"}' | jq -r .cluster_id)
+api ada 2.0/libraries/install "{\"cluster_id\":\"$id\",\"libraries\":[{\"pypi\":{\"package\":\"humanize==4.12.3\"}}]}" >/dev/null
+for _ in $(seq 180); do
+	said=$(api ada "2.0/libraries/cluster-status?cluster_id=$id" | jq -c '.library_statuses[0] | [.status, .messages]')
+	case $said in *PENDING* | *RESOLVING* | *INSTALLING*) sleep 1 ;; *) break ;; esac
+done
+[[ "$said" == *'"INSTALLED"'* ]] || { echo "FAILED the package is $said" >&2; exit 1; }
+folder=$(docker compose -p datawell-preview exec -T db psql -U datawell -Atc "SELECT library_folder FROM clusters WHERE cluster_id = '$id'" </dev/null)
+environment=$(docker ps -q --filter label=com.occupysaas.datawell.install=datawell-preview-engines --filter "label=com.occupysaas.datawell.environment=$id-1")
+[ -n "$environment" ] || { echo "FAILED the cluster has no environment" >&2; exit 1; }
+load=(/opt/python/python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import humanize; print(humanize.intcomma(5000))' "/packages/$folder")
+same "the environment has it, and it works" "$(docker exec "$environment" "${load[@]}")" "5,000"
+for other in $(docker ps -q --filter label=com.occupysaas.datawell.install=datawell-preview-engines --filter label=com.occupysaas.datawell.environment); do
+	[ "$other" = "$environment" ] && continue
+	if docker exec "$other" "${load[@]}" >/dev/null 2>&1; then echo "FAILED another environment has it too" >&2; exit 1; fi
+done
+echo "ok    no other environment has it"
+api ada 2.1/clusters/permanent-delete "{\"cluster_id\":\"$id\"}" >/dev/null
+
 echo "Stopping keeps the data"
 ./preview.sh stop </dev/null
 same "nothing runs" "$(left ps)" ""

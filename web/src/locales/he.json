@@ -206,7 +206,7 @@
   "libraries.title": "חבילות Python",
   "libraries.url": "הכתובת של מקור משלכם",
   "libraries.urlHint": "השאירו ריק כדי להשתמש ב־PyPI. עם מקור משלכם, שום דבר לא מגיע מ־PyPI.",
-  "libraries.urlWrong": "הזינו כתובת שמתחילה ב־https://.",
+  "libraries.urlWrong": "הזינו כתובת שמתחילה ב־https://. השאירו ריק בשביל PyPI.",
   "libraries.username": "שם משתמש",
   "nav.catalog": "קטלוג",
   "nav.home": "דף הבית",

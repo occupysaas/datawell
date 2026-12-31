@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, type Schemas } from '../api/client'
 import { focusError } from '../app/focus'
@@ -35,6 +35,8 @@ const lines = (text: string) => text.split(/[\s,;]+/).filter(Boolean)
 const plainUrl = (url: string) => url.trim().replace(/\/+$/, '')
 /** Whether the saved password still belongs to the address in the form. */
 const kept = computed(() => !!saved.value?.signIn && plainUrl(form.value.url) === saved.value.url)
+// What was typed for one address never goes to another.
+watch(() => plainUrl(form.value.url), () => { form.value.username = form.value.password = '' })
 const tabs = computed(() => [
   { key: 'source', label: t('libraries.source'), error: ['url', 'hosts', 'signIn', 'minAgeDays'].includes(wrong.value) },
   { key: 'rules', label: t('libraries.rules'), error: ['approved', 'accepted'].includes(wrong.value) },
