@@ -1,6 +1,10 @@
 package packages
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -58,5 +62,24 @@ func TestLicences(t *testing.T) {
 		if got.Kind != want || got.Name != "a-b" && got.Kind != Unknown {
 			t.Errorf("%.90q is %s, not %s", stated, got.Kind, want)
 		}
+	}
+}
+
+func TestOnlyWhatWasAskedForIsKept(t *testing.T) {
+	set := t.TempDir()
+	for folder, text := range map[string]string{
+		"lamp-1": "Name: lamp\nVersion: " + strings.Repeat("1", 1<<19) + "\nLicense-Expression: MIT\n",
+		"bulb-1": "Name: bulb\nLicense-Expression: MIT\n", "bulb-2": "Name: bulb\nLicense-Expression: GPL-3.0-only\n",
+		"other-1": "Name: other\nLicense-Expression: MIT\n",
+	} {
+		dir := filepath.Join(set, folder+".dist-info")
+		if err := errors.Join(os.Mkdir(dir, 0o755), os.WriteFile(filepath.Join(dir, "METADATA"), []byte(text), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := licences(t.Context(), set, []Package{{Name: "lamp", Version: "1"}, {Name: "bulb", Version: "1"}, {Name: "none", Version: "1"}})
+	want := []Licence{{Name: "lamp", Version: "1", Licence: "MIT", Kind: Open}, {Name: "bulb", Version: "1", Kind: Unknown}, {Name: "none", Version: "1", Kind: Unknown}}
+	if err != nil || !slices.Equal(got, want) {
+		t.Errorf("got %v, %v", got, err)
 	}
 }
