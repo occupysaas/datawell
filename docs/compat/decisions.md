@@ -62,6 +62,24 @@ Where the [permitted sources](../../CLEAN_ROOM.md#permitted-sources) leave somet
 | Versions | Full copy per save stored as raw nbformat v4 bytes in PostgreSQL (preserving U+0000, key order, and unknown fields; deduplicated by SHA-256), with `language` recorded on each version. Retains the last 100 versions and all versions from the last 30 days. Viewing old versions requires `CAN_EDIT`. Restoring creates a new version with the target version's language, requires `CAN_EDIT`, and checks `baseVersion` (409 on conflict), like a save. |
 | Moving, renaming, versions, shared list, locking | Under `/datawell/1/workspace/...` in `api/openapi.json`. One PostgreSQL advisory lock covers the workspace: moves, deletes, and A1 permission changes on `directories`/`notebooks` take it exclusively; creates and saves share it and check rights after acquiring it. Notebook content and outputs are returned only as JSON, never served as an HTML page. |
 
+## Catalog (C1)
+
+| What | DataWell |
+|---|---|
+| Where permissions live | DataWell keeps grants in `catalog_grants` and answers Unity Catalog's OPA-format permission questions on an unpublished internal port (`DATAWELL_CATALOG_POLICY_ADDR`). When DataWell is down, Unity Catalog refuses everything. |
+| Matching people in the catalog | Strictly by DataWell's numeric `user_id` stored as `external_id`. Before exchanging a token, DataWell reads the catalog account for that address and refuses if `external_id` differs. Service accounts use `<application_id>@service.invalid`, and no ordinary account may use `@service.invalid` or `admin`. |
+| Invisible catalogs, schemas and tables | Return `404` (`RESOURCE_DOES_NOT_EXIST`) on reads, changes, deletes, parent-scoped lists and temporary table credentials, and `table_exists: false` on `tables/{full_name}/exists`. Visible objects without sufficient rights return `403`. |
+| Default catalog access | Everyone has `USE_CATALOG` on `main`, and sees nothing inside unless owned or granted. Administrators can do everything and lose access on the next request when administrator status is removed. Owning a table does not include `USE_SCHEMA` or `USE_CATALOG`. |
+| Creating tables through the API | Only `EXTERNAL` tables, by administrators, with `storage_location` inside a registered external location and not overlapping any existing catalog, schema or table. `MANAGED` tables are created from Spark (which requires owning the schema or being an administrator). |
+| `columns` and `comment` on table creation | `columns` may be omitted for `DELTA` tables (sent as `[]` to Unity Catalog). `comment` is refused by name because it is not in the compatible request contract. |
+| Updating a table | Owner changes only; returns `{}` to match the compatible contract. |
+| Unsupported fields vs detail switches | Behavior-changing fields Unity Catalog 0.8.0 does not honor (`connection_name`, `provider_name`, `share_name`, `options`, `isolation_mode`, `enable_predictive_optimization`, `custom_max_retention_hours`, `managed_encryption_settings`, `secret_storage`) are refused by name (`400`). Read switches that only add optional detail (`include_browse`, `include_unbound`, `include_delta_metadata`, `include_manifest_capabilities`) are ignored. |
+| `current-metastore-assignment` | Implemented by DataWell; `workspace_id` is always `1` and `default_catalog_name` is `main`. |
+| `table-summaries` | Implemented by DataWell over visible schemas and tables, sorted by schema then table, with SQL `LIKE` matching (`%`, `_`, `\` escape) and cursor pagination (`max_results <= 100`). |
+| Temporary table credentials | Compatible endpoint `/api/2.0/unity-catalog/temporary-table-credentials` is forwarded to Unity Catalog's `/api/2.1/unity-catalog/temporary-table-credentials`. |
+| Ownership lookup cache | Table owners are listed once per schema as `datawell@service.invalid` and cached for 5 seconds; changes made through DataWell invalidate the cache immediately. |
+| Catalog not configured | All 20 catalog operations return `503 TEMPORARILY_UNAVAILABLE` with a clear message; `/.well-known/openid-configuration` stays `404`. |
+
 ## Notifications (N1)
 
 | What | DataWell |

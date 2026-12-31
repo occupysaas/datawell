@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/occupysaas/datawell/internal/access"
 	"github.com/occupysaas/datawell/internal/auth"
+	"github.com/occupysaas/datawell/internal/catalog"
 	"github.com/occupysaas/datawell/internal/compute"
 	"github.com/occupysaas/datawell/internal/httpapi"
 	"github.com/occupysaas/datawell/internal/mail"
@@ -45,6 +46,8 @@ type Config struct {
 	Notifications *notifications.Service
 	// Runner starts environments. Nil means that running code isn't set up.
 	Runner compute.Runner
+	// Catalog talks to Unity Catalog. Nil means that the catalog isn't set up.
+	Catalog *catalog.Client
 }
 
 // New returns the handler for the whole site.
@@ -94,6 +97,10 @@ func New(c Config) (http.Handler, error) {
 	(&access.Service{DB: c.DB, Auth: accounts}).Routes(mux)
 	(&compute.Service{DB: c.DB, Auth: accounts, Runner: c.Runner}).Routes(mux)
 	(&workspace.Service{DB: c.DB, Auth: accounts}).Routes(mux)
+	(&catalog.Service{DB: c.DB, Auth: accounts, Client: c.Catalog}).Routes(mux)
+	if c.Catalog != nil && c.Catalog.Keys != nil {
+		c.Catalog.Keys.DiscoveryRoutes(mux, c.Catalog.Issuer)
+	}
 	told := notifications.Service{DB: c.DB}
 	if c.Notifications != nil {
 		told = *c.Notifications
