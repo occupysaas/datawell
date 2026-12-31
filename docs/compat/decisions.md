@@ -73,7 +73,7 @@ Where the [permitted sources](../../CLEAN_ROOM.md#permitted-sources) leave somet
 | Matching people in the catalog | Strictly by DataWell's numeric `user_id` stored as `external_id`. Before exchanging a token, DataWell reads the catalog account for that address and refuses if `external_id` differs. Service accounts use `<application_id>@service.invalid`, and no ordinary account may use `@service.invalid` or `admin`. |
 | Invisible catalogs, schemas and tables | Return `404` (`RESOURCE_DOES_NOT_EXIST`) on reads, changes, deletes, parent-scoped lists and temporary table credentials, and `table_exists: false` on `tables/{full_name}/exists`. Visible objects without sufficient rights return `403`. |
 | Default catalog access | Everyone has `USE_CATALOG` on `main`, and sees nothing inside unless owned or granted. Administrators can do everything and lose access on the next request when administrator status is removed. Owning a table does not include `USE_SCHEMA` or `USE_CATALOG`. |
-| Creating tables through the API | Only `EXTERNAL` tables, by administrators, with `storage_location` inside a registered external location and not overlapping any existing catalog, schema or table. `MANAGED` tables are created from Spark (which requires owning the schema, being an administrator, or `MANAGE` with `CREATE_TABLE`). |
+| Creating tables through the API | Only `EXTERNAL` tables, by administrators, with `storage_location` inside a registered external location and not overlapping any existing catalog, schema or table. `MANAGED` tables are created from Spark (which requires owning the schema, being an administrator, or `MANAGE` with `ALL_PRIVILEGES`). |
 | `columns` and `comment` on table creation | `columns` may be omitted for `DELTA` tables (sent as `[]` to Unity Catalog). `comment` is refused by name because it is not in the compatible request contract. |
 | Updating a table | Owner changes only; returns `{}` to match the compatible contract. |
 | Unsupported fields vs detail switches | Behavior-changing fields Unity Catalog 0.8.0 does not honor (`connection_name`, `provider_name`, `share_name`, `options`, `isolation_mode`, `enable_predictive_optimization`, `custom_max_retention_hours`, `managed_encryption_settings`, `secret_storage`) are refused by name (`400`). Read switches that only add optional detail (`include_browse`, `include_unbound`, `include_delta_metadata`, `include_manifest_capabilities`) are ignored. |
@@ -89,12 +89,12 @@ Where the [permitted sources](../../CLEAN_ROOM.md#permitted-sources) leave somet
 |---|---|
 | Who may share | The owner of a thing or of something above it, whoever has `MANAGE` on either, and administrators. |
 | `ALL_PRIVILEGES` | Every right that can be given by name, except `MANAGE`. Someone who has it can't share. |
-| `MANAGE` | Share, change, delete and give away. Reading isn't included, but the holder can give themselves `SELECT`, which the history shows. |
-| `CREATE_TABLE` | Refused for someone without `MANAGE` on the same schema or catalog. The catalog doesn't say who made an unfinished table, so others could open it. |
+| `MANAGE` | Share, change, delete and give away. Reading isn't included, but the holder can give themselves `SELECT`, which the history shows. They can also become the owner, and stay it after losing `MANAGE`. The history has that if it went through DataWell. A change sent straight to the catalog, as Spark can, is only in the log of the catalog. |
+| `CREATE_TABLE` | Refused for someone without `MANAGE`, `USE_SCHEMA`, `SELECT` and `MODIFY` on the same schema or catalog. The catalog doesn't say who made an unfinished table, so others could open it. |
 | Rights that DataWell doesn't have, such as `BROWSE` | Refused by name. |
 | The catalog `main` | Everyone has `USE_CATALOG`, shown for `account users`. It can't be removed. |
 | Names for everyone | `account users` and `users`. Answers say `account users`. |
-| Who sees rights | Whoever may share sees all. Others who may see the thing see their own and those of their groups. |
+| Who sees rights | Whoever may share sees all. Others who may see the thing see their own and those of their groups, and can ask only about those. The effective list treats each level above a thing the same way. |
 | Removing a right that isn't there | Fine. One that comes from above stays, and the effective list says where from. |
 | `max_results` for grants | Counts people and groups, not rights. Without it, all are returned. |
 | A removed account | Loses the rights that others gave it, also if it is made again. What it owns stays its own until an administrator gives that to someone else, as for notebooks. |

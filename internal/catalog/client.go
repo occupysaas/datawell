@@ -168,9 +168,9 @@ func (a accountRow) catalogEmail() (string, error) {
 	return strings.ToLower(a.Email), nil
 }
 
-func (c *Client) loadAccount(ctx context.Context, userID int64) (accountRow, bool, error) {
+func (c *Client) loadAccount(ctx context.Context, db querier, userID int64) (accountRow, bool, error) {
 	var a accountRow
-	err := c.DB.QueryRow(ctx, `SELECT user_id, coalesce(email::text, ''), coalesce(application_id::text, ''),
+	err := db.QueryRow(ctx, `SELECT user_id, coalesce(email::text, ''), coalesce(application_id::text, ''),
 		display_name, active, removed, administrator FROM users WHERE user_id = $1`, userID).
 		Scan(&a.ID, &a.Email, &a.ApplicationID, &a.DisplayName, &a.Active, &a.Removed, &a.Administrator)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -187,7 +187,7 @@ func (c *Client) loadAccount(ctx context.Context, userID int64) (accountRow, boo
 // matching external_id before exchanging, and caches the resulting UC token in
 // memory until shortly before expiry.
 func (c *Client) Token(ctx context.Context, userID int64) (string, error) {
-	acct, ok, err := c.loadAccount(ctx, userID)
+	acct, ok, err := c.loadAccount(ctx, c.DB, userID)
 	if err != nil {
 		return "", err
 	}

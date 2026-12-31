@@ -94,7 +94,7 @@ func (c *Client) Allow(ctx context.Context, in opaInput) (bool, error) {
 	if err != nil || userID <= 0 {
 		return false, nil
 	}
-	acct, ok, err := c.loadAccount(ctx, userID)
+	acct, ok, err := c.loadAccount(ctx, c.DB, userID)
 	if err != nil {
 		return false, err
 	}
@@ -124,8 +124,8 @@ func (c *Client) Allow(ctx context.Context, in opaInput) (bool, error) {
 	}
 
 	// 6. Tables have a special rule for unfinalized staging tables: only an
-	// owner of the catalog or schema above, or someone with MANAGE on it, may touch an
-	// unfinished table.
+	// owner of the catalog or schema above, or someone with MANAGE on it and the right
+	// itself, may touch an unfinished table.
 	if resType == "table" {
 		return c.allowTable(ctx, acct.ID, expectedEmail, in.Resource, priv)
 	}
@@ -133,10 +133,12 @@ func (c *Client) Allow(ctx context.Context, in opaInput) (bool, error) {
 	// 7. Grants in catalog_grants on this object or any ancestor (for user or group).
 	// OWNER is never granted via catalog_grants (only ownership determines OWNER).
 	if priv != "OWNER" {
-		granted, err := c.hasGrant(ctx, acct.ID, in.Resource, priv)
-		if err == nil && granted && priv == "CREATE_TABLE" {
-			// Without MANAGE they couldn't finish it (see allowTable), so don't let them start.
-			granted, err = c.hasGrant(ctx, acct.ID, in.Resource, "MANAGE")
+		var granted bool
+		if priv == "CREATE_TABLE" {
+			// Without the others they couldn't finish it (see allowTable), so don't let them start.
+			granted, err = c.mayMake(ctx, acct.ID, in.Resource)
+		} else {
+			granted, err = c.hasGrant(ctx, c.DB, acct.ID, in.Resource, priv)
 		}
 		if err != nil {
 			return false, err
@@ -177,7 +179,7 @@ func collectTargets(res opaResource) []grantTarget {
 
 // hasGrant looks on a thing and above it. ALL_PRIVILEGES stands for the rights that can
 // be given by name, without MANAGE.
-func (c *Client) hasGrant(ctx context.Context, userID int64, res opaResource, priv string) (bool, error) {
+func (c *Client) hasGrant(ctx context.Context, db querier, userID int64, res opaResource, priv string) (bool, error) {
 	targets := collectTargets(res)
 	if len(targets) == 0 {
 		return false, nil
@@ -189,7 +191,7 @@ func (c *Client) hasGrant(ctx context.Context, userID int64, res opaResource, pr
 		ids[i] = t.securableID
 	}
 	var granted bool
-	err := c.DB.QueryRow(ctx, `
+	err := db.QueryRow(ctx, `
 		SELECT EXISTS (
 			SELECT 1
 			FROM catalog_grants g
@@ -199,6 +201,18 @@ func (c *Client) hasGrant(ctx context.Context, userID int64, res opaResource, pr
 			  AND (g.user_id = $1 OR g.group_id IN (SELECT group_id FROM group_people WHERE user_id = $1))
 		)`, userID, types, ids, priv, priv != "MANAGE" && slices.Contains(grantable["catalog"], priv)).Scan(&granted)
 	return granted, err
+}
+
+// makes is what someone needs to make a table in a schema.
+var makes = []string{"MANAGE", "CREATE_TABLE", "USE_SCHEMA", "SELECT", "MODIFY"}
+
+func (c *Client) mayMake(ctx context.Context, user int64, schema opaResource) (bool, error) {
+	for _, right := range makes {
+		if has, err := c.hasGrant(ctx, c.DB, user, schema, right); err != nil || !has {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 func resourceLineage(res opaResource) (catalogID, catalogName, schemaID, schemaName string) {
@@ -260,15 +274,17 @@ func (c *Client) allowTable(ctx context.Context, userID int64, personEmail strin
 		return false, err
 	}
 	if !exists {
-		if priv == "OWNER" {
-			return false, nil
-		}
 		above := opaResource{Type: "schema", ID: schemaID, Parents: []opaResource{{Type: "catalog", ID: catalogID}}}
-		manages, err := c.hasGrant(ctx, userID, above, "MANAGE")
+		if priv == "OWNER" {
+			// The catalog gives its maker the key to write it only as its owner. Whoever has
+			// all of these can read, change and delete what is there anyway.
+			return c.mayMake(ctx, userID, above)
+		}
+		manages, err := c.hasGrant(ctx, c.DB, userID, above, "MANAGE")
 		if err != nil || !manages {
 			return false, err
 		}
-		return c.hasGrant(ctx, userID, above, priv)
+		return c.hasGrant(ctx, c.DB, userID, above, priv)
 	}
 	if owner != "" && strings.EqualFold(owner, personEmail) {
 		return true, nil
@@ -276,7 +292,7 @@ func (c *Client) allowTable(ctx context.Context, userID int64, personEmail strin
 	if priv == "OWNER" {
 		return false, nil
 	}
-	return c.hasGrant(ctx, userID, res, priv)
+	return c.hasGrant(ctx, c.DB, userID, res, priv)
 }
 
 func (c *Client) isOwnerOfOrAbove(ctx context.Context, personEmail string, res opaResource) (bool, error) {

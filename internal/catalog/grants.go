@@ -131,12 +131,24 @@ func (s *Service) find(ctx context.Context, u auth.User, kind, name string) ([]t
 			return nil, errors.New("the catalog answered without an ID")
 		}
 	}
+	if kind != "catalog" {
+		// Each answer was about a name. If something above got a new one in between, its
+		// owner has nothing to say about this.
+		id := found.TableID + found.SchemaID
+		found.TableID, found.SchemaID = "", ""
+		if err := s.fetch(ctx, tok, "/"+kind+"s/"+url.PathEscape(name), &found); err != nil {
+			return nil, err
+		}
+		if found.TableID+found.SchemaID != id {
+			return nil, &httpapi.Error{Status: http.StatusConflict, Code: "ABORTED", Message: "Something was renamed in the meantime. Try again."}
+		}
+	}
 	return append(all, above...), nil
 }
 
 // mayShare says whether someone may change who has access to the first of these things.
-func (c *Client) mayShare(ctx context.Context, user int64, up []thing) (bool, error) {
-	acct, ok, err := c.loadAccount(ctx, user)
+func (c *Client) mayShare(ctx context.Context, db querier, user int64, up []thing) (bool, error) {
+	acct, ok, err := c.loadAccount(ctx, db, user)
 	if err != nil || !ok || !acct.Active || acct.Removed {
 		return false, err
 	}
@@ -156,7 +168,7 @@ func (c *Client) mayShare(ctx context.Context, user int64, up []thing) (bool, er
 			res.Parents = append(res.Parents, opaResource{Type: t.kind, ID: t.id})
 		}
 	}
-	return c.hasGrant(ctx, user, res, "MANAGE")
+	return c.hasGrant(ctx, db, user, res, "MANAGE")
 }
 
 // principal is a person, a service account or a group.
@@ -173,18 +185,24 @@ type querier interface {
 // principal finds one by name. In a transaction it can't be removed until that ends.
 func (s *Service) principal(ctx context.Context, db querier, name string) (p principal, err error) {
 	name = strings.TrimSpace(name)
+	group := name
+	if strings.EqualFold(name, everyone) {
+		group = "users"
+	}
 	if name != "" {
 		err = db.QueryRow(ctx, "SELECT user_id FROM users WHERE (email_matches(email, $1) OR application_id::text = lower($1)) AND NOT removed FOR SHARE", name).Scan(&p.user)
-		if errors.Is(err, pgx.ErrNoRows) {
-			if strings.EqualFold(name, everyone) {
-				err = db.QueryRow(ctx, "SELECT group_id FROM groups WHERE built_in = 'everyone' FOR SHARE").Scan(&p.group)
-			} else {
-				err = db.QueryRow(ctx, "SELECT group_id FROM groups g WHERE lower(group_name(g)) = lower($1) FOR SHARE", name).Scan(&p.group)
+		if err == nil || errors.Is(err, pgx.ErrNoRows) {
+			err = db.QueryRow(ctx, "SELECT group_id FROM groups g WHERE lower(group_name(g)) = lower($1) FOR SHARE", group).Scan(&p.group)
+			if errors.Is(err, pgx.ErrNoRows) && p.user != nil {
+				err = nil
 			}
 		}
 	}
 	if name == "" || errors.Is(err, pgx.ErrNoRows) {
 		return p, httpapi.Fail(http.StatusBadRequest, "The principal must be the email address, application ID or group name of someone who exists.")
+	}
+	if p.user != nil && p.group != nil {
+		return principal{}, httpapi.Fail(http.StatusBadRequest, "A person and a group both have this name. Give the group another one.")
 	}
 	return p, err
 }
@@ -240,8 +258,9 @@ func (s *Service) rights(ctx context.Context, db querier, things []thing, asks i
 // question is what both reading operations have in common.
 type question struct {
 	up     []thing
-	asks   int64
+	shares int // of how many of these, from the first on, the person may see all rights
 	only   *principal
+	other  bool // only is another person
 	start  int
 	length int // 0 for all
 }
@@ -259,19 +278,30 @@ func (s *Service) question(r *http.Request, u auth.User) (q question, err error)
 	if q.up, err = s.find(ctx, u, r.PathValue("securable_type"), r.PathValue("full_name")); err != nil {
 		return q, err
 	}
-	all, err := s.Client.mayShare(ctx, u.ID, q.up)
-	if err != nil {
-		return q, err
-	}
-	if !all {
-		q.asks = u.ID
+	for ; q.shares < len(q.up); q.shares++ {
+		if may, err := s.Client.mayShare(ctx, s.DB, u.ID, q.up[q.shares:]); err != nil {
+			return q, err
+		} else if !may {
+			break
+		}
 	}
 	if name := query.Get("principal"); name != "" {
 		p, err := s.principal(ctx, s.DB, name)
-		if err != nil {
+		var unknown *httpapi.Error
+		if err != nil && (q.shares > 0 || !errors.As(err, &unknown)) {
 			return q, err
 		}
-		q.only = &p
+		own := p.user != nil && *p.user == u.ID
+		if p.group != nil {
+			if err := s.DB.QueryRow(ctx, "SELECT EXISTS (SELECT FROM group_people WHERE group_id = $1 AND user_id = $2)", p.group, u.ID).Scan(&own); err != nil {
+				return q, err
+			}
+		}
+		if q.shares == 0 && !own {
+			// The same answer whether or not they exist.
+			return q, &httpapi.Error{Status: http.StatusForbidden, Code: "PERMISSION_DENIED", Message: "You can ask only about yourself and your groups."}
+		}
+		q.only, q.other = &p, p.user != nil && !own
 	}
 	return q, nil
 }
@@ -305,12 +335,24 @@ func assignments(parts [][]right) *[]compatible.CatalogPrivilegeAssignment {
 	return &out
 }
 
+// seen reads what the person may know: all rights on the things that they may share, and
+// their own and those of their groups on the rest.
+func (s *Service) seen(ctx context.Context, u auth.User, q question, things []thing, through bool) ([]right, error) {
+	n := min(q.shares, len(things))
+	all, err := s.rights(ctx, s.DB, things[:n], 0, q.only, through)
+	if err != nil || n == len(things) || q.other {
+		return all, err
+	}
+	own, err := s.rights(ctx, s.DB, things[n:], u.ID, q.only, through)
+	return append(all, own...), err
+}
+
 func (s *Service) getGrants(w http.ResponseWriter, r *http.Request, u auth.User) error {
 	q, err := s.question(r, u)
 	if err != nil {
 		return err
 	}
-	all, err := s.rights(r.Context(), s.DB, q.up[:1], q.asks, q.only, false)
+	all, err := s.seen(r.Context(), u, q, q.up[:1], false)
 	if err != nil {
 		return err
 	}
@@ -328,7 +370,7 @@ func (s *Service) getEffectiveGrants(w http.ResponseWriter, r *http.Request, u a
 	if len(things) > 1 { // rights on the metastore are about nothing inside
 		things = things[:len(things)-1]
 	}
-	all, err := s.rights(r.Context(), s.DB, things, q.asks, q.only, true)
+	all, err := s.seen(r.Context(), u, q, things, true)
 	if err != nil {
 		return err
 	}
@@ -360,11 +402,6 @@ func (s *Service) updateGrants(w http.ResponseWriter, r *http.Request, u auth.Us
 	if err != nil {
 		return err
 	}
-	if may, err := s.Client.mayShare(ctx, u.ID, up); err != nil {
-		return err
-	} else if !may {
-		return errMayNotShare
-	}
 	changes := []compatible.CatalogPermissionsChange{}
 	if in.Changes != nil {
 		changes = *in.Changes
@@ -374,6 +411,15 @@ func (s *Service) updateGrants(w http.ResponseWriter, r *http.Request, u auth.Us
 	}
 	out := compatible.CatalogUpdatePermissionsResponse{}
 	if err := pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+		// One at a time, so that nobody shares with a right that is just being taken away.
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtext('catalog grants'))"); err != nil {
+			return err
+		}
+		if may, err := s.Client.mayShare(ctx, tx, u.ID, up); err != nil {
+			return err
+		} else if !may {
+			return errMayNotShare
+		}
 		if err := audit.Record(ctx, tx, u.ID, "api"); err != nil {
 			return err
 		}
@@ -461,7 +507,8 @@ func (s *Service) change(ctx context.Context, tx pgx.Tx, up []thing, c compatibl
 	return err
 }
 
-// mayCreate refuses a change that gives CREATE_TABLE to someone without MANAGE.
+// mayCreate refuses a change that gives CREATE_TABLE to someone who still couldn't make
+// a table.
 func (s *Service) mayCreate(ctx context.Context, tx pgx.Tx, up []thing, c compatible.CatalogPermissionsChange) error {
 	if c.Add == nil || !slices.ContainsFunc(*c.Add, func(p compatible.CatalogPrivilege) bool { return normalizePrivilege(string(p)) == "CREATE_TABLE" }) {
 		return nil
@@ -474,14 +521,16 @@ func (s *Service) mayCreate(ctx context.Context, tx pgx.Tx, up []thing, c compat
 	for _, t := range up {
 		kinds, ids = append(kinds, t.kind), append(ids, t.id)
 	}
-	var manages bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM catalog_grants g JOIN unnest($1::text[], $2::text[]) t (kind, id) ON g.securable_type = t.kind AND g.securable_id = t.id
-		WHERE g.privilege = 'MANAGE' AND (g.user_id = $3 OR g.group_id = $4 OR g.group_id IN (SELECT group_id FROM group_people WHERE user_id = $3)))`,
-		kinds, ids, who.user, who.group).Scan(&manages); err != nil {
+	var missing []string
+	if err := tx.QueryRow(ctx, `SELECT coalesce(array_agg(need), '{}') FROM unnest($5::text[]) need WHERE NOT EXISTS (
+		SELECT FROM catalog_grants g JOIN unnest($1::text[], $2::text[]) t (kind, id) ON g.securable_type = t.kind AND g.securable_id = t.id
+		WHERE (g.privilege = need OR g.privilege = 'ALL_PRIVILEGES' AND need <> 'MANAGE')
+			AND (g.user_id = $3 OR g.group_id = $4 OR g.group_id IN (SELECT group_id FROM group_people WHERE user_id = $3)))`,
+		kinds, ids, who.user, who.group, makes).Scan(&missing); err != nil {
 		return err
 	}
-	if !manages {
-		return httpapi.Fail(http.StatusBadRequest, "CREATE_TABLE works only together with MANAGE on the same schema or catalog. Add both, or make them the owner of a schema.")
+	if len(missing) > 0 {
+		return httpapi.Fail(http.StatusBadRequest, "CREATE_TABLE works only together with others on the same schema or catalog. Add "+strings.Join(missing, ", ")+" too, or make them the owner of a schema.")
 	}
 	return nil
 }

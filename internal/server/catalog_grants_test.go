@@ -100,6 +100,14 @@ func TestSharingTables(t *testing.T) {
 	key(mei, "READ", 403)
 	mei.share(200, table, robotID, "SELECT", "")
 	mei.share(403, schema, "noam@example.com", "USE_SCHEMA", "")
+	ada.share(200, schema, robotID, "MODIFY", "")
+	if got := mei.want(200, "GET", ucAPI+"/effective-permissions/"+table, "").has(); strings.Contains(got, "MODIFY") || !strings.Contains(got, robotID+": SELECT") || !strings.Contains(got, "USE_SCHEMA<SCHEMA") {
+		t.Errorf("on the table and above it, Mei sees %s", got)
+	}
+	if got := mei.want(200, "GET", ucAPI+"/effective-permissions/"+table+"?principal="+robotID, "").has(); got != robotID+": SELECT" {
+		t.Errorf("of the service account, Mei sees %s", got)
+	}
+	ada.share(200, schema, robotID, "", "MODIFY")
 	if got := mei.want(200, "GET", grantsAPI+table, ""); got.has() != robotID+": SELECT; mei@example.com: MANAGE" && got.has() != "mei@example.com: MANAGE; "+robotID+": SELECT" {
 		t.Errorf("whoever manages it sees %s", got.has())
 	}
@@ -118,6 +126,13 @@ func TestSharingTables(t *testing.T) {
 	if all.has() != "" {
 		t.Errorf("Noam sees rights of others: %s", all.has())
 	}
+	for _, name := range []string{"ada@example.com", "nobody@example.com", "admins", "no-such-group"} {
+		if got := noam.want(403, "GET", grantsAPI+table+"?principal="+name, "").at("message"); got != "You can ask only about yourself and your groups." {
+			t.Errorf("about %s, Noam hears %v", name, got)
+		}
+	}
+	noam.want(200, "GET", grantsAPI+table+"?principal=noam@example.com", "")
+	noam.want(200, "GET", grantsAPI+table+"?principal=users", "")
 	if got := ada.want(200, "GET", ucAPI+"/effective-permissions/"+table+"?principal=mei@example.com", "").has(); !strings.Contains(got, "mei@example.com: MANAGE USE_SCHEMA<SCHEMA main.sales") || !strings.Contains(got, "account users: ") || strings.Contains(got, robotID) {
 		t.Errorf("Mei has %s", got)
 	}
@@ -140,6 +155,11 @@ func TestSharingTables(t *testing.T) {
 
 	// An owner, and an owner above.
 	ada.want(200, "PATCH", ucAPI+"/schemas/main.sales", `{"owner":"noam@example.com"}`)
+	noamID := noam.want(200, "GET", scimPath+"Me", "").at("id").(string)
+	var from, to string
+	if err := s.db.QueryRow(t.Context(), "SELECT changes->0->>'changedFrom', changes->0->>'changedTo' FROM audit_entries WHERE object_type = 'catalog_owner' AND object_name = 'main.sales'").Scan(&from, &to); err != nil || from != s.ada || to != noamID {
+		t.Errorf("the history says that the owner went from %q to %q: %v", from, to, err)
+	}
 	noam.share(200, table, "mei@example.com", "", "MANAGE")
 	mei.want(404, "GET", grantsAPI+table, "")
 	noam.share(403, "catalog/main", "noam@example.com", "MANAGE", "")
@@ -194,6 +214,13 @@ func TestRightsThatDontExist(t *testing.T) {
 	ada.want(400, "GET", grantsAPI+"volume/main.sales.x", "")
 	ada.want(400, "GET", grantsAPI+table+"?principal=nobody", "")
 	ada.want(400, "GET", grantsAPI+table+"?page_token=x", "")
+
+	// A name means one thing.
+	ada.want(201, "POST", scimPath+"Groups", `{"displayName":"zoe@example.com"}`)
+	ada.share(200, table, "zoe@example.com", "SELECT", "")
+	ada.want(201, "POST", scimPath+"Users", `{"userName":"zoe@example.com","displayName":"Zoe Lind"}`)
+	ada.share(400, table, "zoe@example.com", "", "SELECT")
+	ada.want(409, "POST", scimPath+"Groups", `{"displayName":"Account Users"}`)
 
 	// Everyone may use main.
 	if got := noam.want(200, "GET", grantsAPI+"catalog/main", "").has(); got != "account users: USE_CATALOG" {
@@ -250,45 +277,72 @@ func TestUnfinishedTables(t *testing.T) {
 	order(400, `"add":["CREATE_TABLE"]`, `"remove":["MANAGE"]`)
 	may("mei@example.com", "CREATE_TABLE", team, true)
 	may("mei@example.com", "SELECT", unfinished, true)
-	may("mei@example.com", "OWNER", unfinished, false)
+	may("mei@example.com", "OWNER", unfinished, true) // or the catalog gives no key to write it
+	may("mei@example.com", "OWNER", team, false)
 	ada.share(200, schema, "noam@example.com", "MANAGE", "")
 	may("noam@example.com", "SELECT", unfinished, false) // MANAGE alone shows no data
+	may("noam@example.com", "OWNER", unfinished, false)
+	may("noam@example.com", "CREATE_TABLE", team, false)
+	if got := ada.share(400, schema, "noam@example.com", "CREATE_TABLE SELECT", ""); !strings.Contains(fmt.Sprint(got.at("message")), "Add USE_SCHEMA, MODIFY too") {
+		t.Errorf("Ada hears %v", got.body)
+	}
+	ada.share(200, schema, "noam@example.com", "CREATE_TABLE USE_SCHEMA SELECT MODIFY", "")
+	may("noam@example.com", "OWNER", unfinished, true)
+	ada.share(200, schema, "noam@example.com", "", "SELECT") // one less, and it ends
+	may("noam@example.com", "OWNER", unfinished, false)
 	may("noam@example.com", "CREATE_TABLE", team, false)
 }
 
-// Someone shares with an account while someone else removes it.
-func TestSharingWithAnAccountThatGoes(t *testing.T) {
-	t.Parallel()
-	s, _, _, ada, mei, _, _, _ := newCatalogSite(t)
-	mei.want(200, "GET", ucAPI+"/catalogs", "")
-	ada.want(200, "POST", ucAPI+"/schemas", `{"catalog_name":"main","name":"sales"}`)
-	tx, err := s.db.Begin(t.Context())
+// during runs a request while another transaction has made a change and not ended yet. It
+// returns once that ended and the request got its status.
+func (s *site) during(change, waitsFor string, request func()) {
+	s.t.Helper()
+	ctx := s.t.Context()
+	tx, err := s.db.Begin(ctx)
 	if err != nil {
-		t.Fatal(err)
+		s.t.Fatal(err)
 	}
-	defer func() { _ = tx.Rollback(t.Context()) }()
-	if _, err := tx.Exec(t.Context(), "UPDATE users SET removed = true, active = false, password_hash = '' WHERE email = 'mei@example.com'"); err != nil {
-		t.Fatal(err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, change); err != nil {
+		s.t.Fatal(err)
 	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		ada.share(400, "schema/main.sales", "mei@example.com", "SELECT", "")
+		request()
 	}()
 	for waiting := false; !waiting; {
 		select {
 		case <-done:
-			t.Fatal("it didn't wait for the removal")
-		case <-t.Context().Done():
-			t.Fatal("nothing waits for the removal")
+			s.t.Fatal("it didn't wait")
 		default:
 		}
-		if err := s.db.QueryRow(t.Context(), "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%NOT removed FOR SHARE%')").Scan(&waiting); err != nil {
-			t.Fatal(err)
+		if err := s.db.QueryRow(ctx, "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND strpos(query, $1) > 0)", waitsFor).Scan(&waiting); err != nil {
+			s.t.Fatal(err)
 		}
 	}
-	if err := tx.Commit(t.Context()); err != nil {
-		t.Fatal(err)
+	if err := tx.Commit(ctx); err != nil {
+		s.t.Fatal(err)
 	}
 	<-done
+}
+
+func TestSharingWhileARightEnds(t *testing.T) {
+	t.Parallel()
+	s, _, _, ada, mei, _, _, _ := newCatalogSite(t)
+	mei.want(200, "GET", ucAPI+"/catalogs", "")
+	ada.want(200, "POST", ucAPI+"/schemas", `{"catalog_name":"main","name":"sales"}`)
+	const schema = "schema/main.sales"
+	ada.share(200, schema, "mei@example.com", "MANAGE", "")
+	// Someone takes the right away, and Mei tries to give it back to themself.
+	s.during(`DO $$ BEGIN
+		PERFORM pg_advisory_xact_lock(hashtext('catalog grants'));
+		DELETE FROM catalog_grants WHERE privilege = 'MANAGE';
+	END $$`, "hashtext('catalog grants')", func() { mei.share(403, schema, "mei@example.com", "MANAGE SELECT", "") })
+	if got := ada.want(200, "GET", grantsAPI+schema, "").has(); got != "" {
+		t.Errorf("after losing everything, there is %s", got)
+	}
+	// Someone removes the account that gets a right.
+	s.during("UPDATE users SET removed = true, active = false, password_hash = '' WHERE email = 'mei@example.com'", "NOT removed FOR SHARE",
+		func() { ada.share(400, schema, "mei@example.com", "SELECT", "") })
 }
