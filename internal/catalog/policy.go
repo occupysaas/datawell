@@ -259,9 +259,36 @@ func (c *Client) allowTable(ctx context.Context, userID int64, personEmail strin
 	catalogID, catalogName, schemaID, schemaName := resourceLineage(res)
 	// Ancestor owner (catalog or schema) may do everything, including unfinished
 	// staging tables, without listing tables.
-	ownsAncestor, err := c.ownsCatalogOrSchema(ctx, personEmail, catalogID, catalogName, schemaID)
-	if err != nil || ownsAncestor {
-		return ownsAncestor, err
+	ownsCatalog, err := c.ownsCatalogOrSchema(ctx, personEmail, catalogID, "", "")
+	if err != nil || ownsCatalog {
+		return ownsCatalog, err
+	}
+	// The catalog gives a key for a table that is or was unfinished to its OWNER, and then
+	// asks nothing about what is above. So an owner also needs the use of that.
+	above := opaResource{Type: "schema", ID: schemaID, Parents: []opaResource{{Type: "catalog", ID: catalogID}}}
+	mayUse := func(rights ...string) (bool, error) {
+		for _, right := range rights {
+			on := above
+			if right == "USE_CATALOG" {
+				if on = above.Parents[0]; catalogName == "main" {
+					continue
+				}
+			}
+			if has, err := c.hasGrant(ctx, c.DB, userID, on, right); err != nil || !has {
+				return false, err
+			}
+		}
+		return true, nil
+	}
+	ownsSchema, err := c.ownsCatalogOrSchema(ctx, personEmail, "", catalogName, schemaID)
+	if err != nil {
+		return false, err
+	}
+	if ownsSchema && priv == "OWNER" {
+		return mayUse("USE_CATALOG")
+	}
+	if ownsSchema {
+		return true, nil
 	}
 	if catalogName == "" || schemaName == "" || res.ID == "" {
 		return false, nil
@@ -274,11 +301,14 @@ func (c *Client) allowTable(ctx context.Context, userID int64, personEmail strin
 		return false, err
 	}
 	if !exists {
-		above := opaResource{Type: "schema", ID: schemaID, Parents: []opaResource{{Type: "catalog", ID: catalogID}}}
 		if priv == "OWNER" {
-			// The catalog gives its maker the key to write it only as its owner. Whoever has
-			// all of these can read, change and delete what is there anyway.
-			return c.mayMake(ctx, userID, above)
+			// Its maker gets the key to write it only as its owner. Whoever has all of these
+			// can read, change and delete every finished table there. A managed table that was
+			// deleted also counts as unfinished, until the catalog removes its files.
+			if may, err := c.mayMake(ctx, userID, above); err != nil || !may {
+				return false, err
+			}
+			return mayUse("USE_CATALOG")
 		}
 		manages, err := c.hasGrant(ctx, c.DB, userID, above, "MANAGE")
 		if err != nil || !manages {
@@ -286,11 +316,15 @@ func (c *Client) allowTable(ctx context.Context, userID int64, personEmail strin
 		}
 		return c.hasGrant(ctx, c.DB, userID, above, priv)
 	}
-	if owner != "" && strings.EqualFold(owner, personEmail) {
-		return true, nil
-	}
+	owns := owner != "" && strings.EqualFold(owner, personEmail)
 	if priv == "OWNER" {
-		return false, nil
+		if !owns {
+			return false, nil
+		}
+		return mayUse("USE_CATALOG", "USE_SCHEMA")
+	}
+	if owns {
+		return true, nil
 	}
 	return c.hasGrant(ctx, c.DB, userID, res, priv)
 }

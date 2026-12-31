@@ -342,7 +342,68 @@ func TestSharingWhileARightEnds(t *testing.T) {
 	if got := ada.want(200, "GET", grantsAPI+schema, "").has(); got != "" {
 		t.Errorf("after losing everything, there is %s", got)
 	}
+	// Someone takes the role of an administrator away, and Mei tries to keep a right.
+	if _, err := s.db.Exec(t.Context(), "UPDATE users SET administrator = true WHERE email = 'mei@example.com'"); err != nil {
+		t.Fatal(err)
+	}
+	s.during(`DO $$ BEGIN
+		PERFORM pg_advisory_xact_lock(hashtext('account administration'));
+		UPDATE users SET administrator = false WHERE email = 'mei@example.com';
+	END $$`, "hashtext('account administration')", func() { mei.share(403, schema, "mei@example.com", "MANAGE", "") })
 	// Someone removes the account that gets a right.
 	s.during("UPDATE users SET removed = true, active = false, password_hash = '' WHERE email = 'mei@example.com'", "NOT removed FOR SHARE",
 		func() { ada.share(400, schema, "mei@example.com", "SELECT", "") })
+}
+
+// The catalog gives a key to the owner of a table that is or was unfinished, and asks for
+// nothing else. So being an owner has to include the use of what is above.
+func TestOwnersNeedTheUseOfWhatIsAbove(t *testing.T) {
+	t.Parallel()
+	_, uc, _, ada, mei, noam, _, _ := newCatalogSite(t)
+	mei.want(200, "GET", ucAPI+"/catalogs", "")
+	noam.want(200, "GET", ucAPI+"/catalogs", "")
+	ada.want(200, "POST", ucAPI+"/catalogs", `{"name":"other"}`)
+	uc.mu.Lock()
+	catalog := uc.catalogs["other"].ID
+	uc.mu.Unlock()
+	team := ada.want(200, "POST", ucAPI+"/schemas", `{"catalog_name":"other","name":"team"}`).at("schema_id").(string)
+	above := []any{map[string]any{"id": catalog, "type": "CATALOG", "name": "other", "parents": []any{}}}
+	schema := map[string]any{"id": team, "type": "SCHEMA", "name": "team", "parents": above}
+	table := func(id string) map[string]any {
+		return map[string]any{"id": id, "type": "TABLE", "name": "any", "parents": append([]any{schema}, above...)}
+	}
+	owner := func(email string, on map[string]any, want bool) {
+		t.Helper()
+		uc.mu.Lock()
+		u := *uc.users[email]
+		uc.mu.Unlock()
+		if got := uc.askOPA(&u, "OWNER", on); got != want {
+			t.Errorf("%s as owner of %v: %v", email, on["id"], got)
+		}
+	}
+
+	// Someone who may make tables.
+	ada.share(200, "schema/other.team", "mei@example.com", "ALL_PRIVILEGES MANAGE", "")
+	owner("mei@example.com", table("staged-1"), false)
+	ada.share(200, "catalog/other", "mei@example.com", "USE_CATALOG", "")
+	owner("mei@example.com", table("staged-1"), true)
+
+	// A table that was finished a moment ago isn't taken for an unfinished one.
+	orders := ada.want(200, "POST", ucAPI+"/tables", `{"catalog_name":"other","schema_name":"team","name":"orders","table_type":"EXTERNAL","data_source_format":"DELTA","storage_location":"s3://datawell/ext/other"}`).at("table_id").(string)
+	owner("mei@example.com", table(orders), false)
+
+	// The owner of a table.
+	ada.want(200, "PATCH", ucAPI+"/tables/other.team.orders", `{"owner":"noam@example.com"}`)
+	owner("noam@example.com", table(orders), false)
+	ada.share(200, "catalog/other", "noam@example.com", "USE_CATALOG", "")
+	owner("noam@example.com", table(orders), false)
+	ada.share(200, "schema/other.team", "noam@example.com", "USE_SCHEMA", "")
+	owner("noam@example.com", table(orders), true)
+
+	// The owner of a schema.
+	ada.want(200, "PATCH", ucAPI+"/schemas/other.team", `{"owner":"noam@example.com"}`)
+	owner("noam@example.com", table("staged-1"), true)
+	ada.share(200, "catalog/other", "noam@example.com", "", "USE_CATALOG")
+	owner("noam@example.com", table("staged-1"), false)
+	owner("noam@example.com", table(orders), false)
 }

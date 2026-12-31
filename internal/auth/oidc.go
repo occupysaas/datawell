@@ -245,7 +245,7 @@ func (o *openID) callback(w http.ResponseWriter, r *http.Request, id string) err
 	}
 	err = o.accounts.startSession(w, r, person.issuer, func(tx pgx.Tx) (int64, time.Duration, error) {
 		// Another administrator may be signing in and losing the rights too.
-		if err := lockAdministration(ctx, tx); err != nil {
+		if err := LockAdministration(ctx, tx); err != nil {
 			return 0, 0, err
 		}
 		id, err := p.linkedAccount(ctx, tx, person)

@@ -464,6 +464,11 @@ func TestClientTokenExternalIDCheckAndPolicyCache(t *testing.T) {
 		}
 	}
 
+	// A table that the list doesn't have may have been finished since, so each of these reads it again.
+	if got := tableListCalls.Load(); got != 4 {
+		t.Fatalf("three questions about an unfinished table led to %d UC list calls in all, want 4", got)
+	}
+
 	// Advancing clock past 5s triggers a fresh list call (check OWNER so it bypasses catalog_grants).
 	now = now.Add(6 * time.Second)
 	if !askPolicy(opaRequest{Input: opaInput{
@@ -481,8 +486,8 @@ func TestClientTokenExternalIDCheckAndPolicyCache(t *testing.T) {
 	}}) {
 		t.Fatal("owner check after TTL expiry should still allow")
 	}
-	if got := tableListCalls.Load(); got != 2 {
-		t.Fatalf("after 6s TTL expiry expected 2 UC list calls, got %d", got)
+	if got := tableListCalls.Load(); got != 5 {
+		t.Fatalf("after 6s TTL expiry expected 5 UC list calls, got %d", got)
 	}
 
 	// Malformed JSON to PolicyHandler fails closed.

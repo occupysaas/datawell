@@ -411,6 +411,10 @@ func (s *Service) updateGrants(w http.ResponseWriter, r *http.Request, u auth.Us
 	}
 	out := compatible.CatalogUpdatePermissionsResponse{}
 	if err := pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+		// A role or a group can end at the same moment too. This lock comes before any other.
+		if err := auth.LockAdministration(ctx, tx); err != nil {
+			return err
+		}
 		// One at a time, so that nobody shares with a right that is just being taken away.
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtext('catalog grants'))"); err != nil {
 			return err

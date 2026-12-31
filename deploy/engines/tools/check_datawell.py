@@ -189,7 +189,14 @@ def main():
         sp_ben.sql("INSERT INTO main.sales.bens VALUES (5)")
         rows = [tuple(r) for r in sp_ben.sql("SELECT * FROM main.sales.bens").collect()]
         expect(rows == [(5,)], "Ben makes a table in a schema that they manage", rows)
+        st, made, _ = http_call(DATAWELL, "GET", f"{UC}/tables/main.sales.bens", token=ada_tok)
+        expect(st == 200 and made.get("table_id"), "Ada sees Ben's table", (st, made))
+        maker_key = f"{UC}/delta/v1/staging-tables/{made['table_id']}/credentials"
+        st, _, _ = http_call(CATALOG, "GET", maker_key, token=ben_uc)
+        expect(st == 200, "the maker of a table gets a key for it", st)
         share(ada_tok, schema, "ben@example.com", remove=["ALL_PRIVILEGES", "MANAGE"])
+        st, _, _ = http_call(CATALOG, "GET", maker_key, token=ben_uc)
+        expect(st == 403, "without the use of the schema, its maker gets no key", st)
         spark_refused(lambda: sp_ben.sql(orders).collect(), "without MANAGE and the rest, Ben reads nothing of Ada's")
 
         # Now this one table only, for reading.

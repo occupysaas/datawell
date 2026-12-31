@@ -872,9 +872,11 @@ func (c *Client) tableOwnerByID(ctx context.Context, catalogName, schemaName, ta
 	key := catalogName + "\x00" + schemaName
 	c.ownerMu.Lock()
 	if entry, ok := c.tableOwners[key]; ok && now.Before(entry.expiresAt) {
-		owner, exists := entry.byID[tableID]
-		c.ownerMu.Unlock()
-		return owner, exists, nil
+		if owner, exists := entry.byID[tableID]; exists {
+			c.ownerMu.Unlock()
+			return owner, true, nil
+		}
+		// It may have been finished since, so ask again.
 	}
 	c.ownerMu.Unlock()
 

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -169,7 +170,7 @@ func (s *Service) authorizeOwnerChange(ctx context.Context, u auth.User, kind, n
 // also runs if the person has gone. The history keeps no addresses, so it has their ID.
 func (s *Service) ownerChanged(ctx context.Context, u auth.User, on thing, owner string) error {
 	ctx = context.WithoutCancel(ctx)
-	return pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
 		if err := audit.Record(ctx, tx, u.ID, "api"); err != nil {
 			return err
 		}
@@ -177,6 +178,10 @@ func (s *Service) ownerChanged(ctx context.Context, u auth.User, on thing, owner
 			jsonb_build_object('id', $1::text, 'name', $2::text, 'user_id', (SELECT user_id FROM users WHERE email_matches(email, $4) OR application_id::text || '@service.invalid' = $4)), ARRAY[]::text[], NULL)`, on.kind+"/"+on.id, on.name, on.owner, owner)
 		return err
 	})
+	if err != nil {
+		slog.Error("an owner changed, and the history doesn't have it", "error", err, "object", on.kind+"/"+on.id, "by", u.ID)
+	}
+	return err
 }
 
 func (s *Service) ensureOwnerProvisioned(ctx context.Context, ownerEmail string) (string, error) {
