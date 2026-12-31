@@ -35,6 +35,8 @@ let latest = 0
 let timer: ReturnType<typeof setTimeout> | undefined
 /** How often the list looked again since the last test. */
 let looks = 0
+/** How many times in a row looking again failed. */
+let misses = 0
 
 async function load(quiet = false) {
   clearTimeout(timer)
@@ -47,10 +49,11 @@ async function load(quiet = false) {
     // Handled below, like an answer without data.
   }
   if (mine !== latest) return
+  misses = data ? 0 : misses + 1
+  failed.value = !data && (!quiet || misses > 2)
   // While something waits, the list looks for the result by itself.
-  if ((data ?? page.value)?.values.some((d) => d.last?.waiting)) timer = setTimeout(() => load(true), looks++ < 20 ? 2000 : 15_000)
-  if (!data) return void (failed.value ||= !quiet)
-  failed.value = false
+  if (!failed.value && (!data || data.values.some((d) => d.last?.waiting))) timer = setTimeout(() => load(true), looks++ < 20 ? 2000 : 15_000)
+  if (!data) return
   // The last destination on a page can be gone.
   if (!data.values.length && start.value) return void (start.value = Math.max(0, start.value - size))
   page.value = data
@@ -80,19 +83,23 @@ function askDelete(destination: Destination) {
   deleting.value = true
 }
 async function remove() {
-  if (removing.value || !chosen.value) return
+  const target = chosen.value
+  if (removing.value || !target) return
   removing.value = true
   actionFailed.value = false
   try {
-    const { response } = await compatible.DELETE('/api/2.0/notification-destinations/{id}', { params: { path: { id: chosen.value.id } } })
+    const { response } = await compatible.DELETE('/api/2.0/notification-destinations/{id}', { params: { path: { id: target.id } } })
     // 404: someone else deleted it, which is just as good.
     if (response.ok || response.status === 404) {
       await load()
-      deleting.value = false
-      void catchFocus(() => top.value?.querySelector('button'))
-    } else actionFailed.value = true
+      // Meanwhile the dialog can be about another destination.
+      if (chosen.value === target) {
+        deleting.value = false
+        void catchFocus(() => top.value?.querySelector('button'))
+      }
+    } else actionFailed.value = chosen.value === target
   } catch {
-    actionFailed.value = true
+    actionFailed.value = chosen.value === target
   }
   removing.value = false
 }

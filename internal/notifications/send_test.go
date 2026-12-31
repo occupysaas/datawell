@@ -538,11 +538,16 @@ func TestATrialIsTriedOnce(t *testing.T) {
 	if s.Mail, err = mail.New(mail.Config{Addr: smtp.Addr, From: "datawell@example.com", TLS: "off"}, s.URL); err != nil {
 		t.Fatal(err)
 	}
+	s.Auth = &auth.Service{DB: s.DB}
+	ada := auth.User{Administrator: true}
+	if err := s.DB.QueryRow(t.Context(), "INSERT INTO users (email, display_name, password_hash, administrator) VALUES ('ada@example.com', 'Ada', '', true) RETURNING user_id").Scan(&ada.ID); err != nil {
+		t.Fatal(err)
+	}
 	trial := func(id string) {
 		t.Helper()
 		req := httptest.NewRequest("POST", "/", nil)
 		req.SetPathValue("id", id)
-		if err := s.test(httptest.NewRecorder(), req, auth.User{Administrator: true}); err != nil {
+		if err := s.test(httptest.NewRecorder(), req, ada); err != nil {
 			t.Fatal(err)
 		}
 		s.once(t)
@@ -568,7 +573,7 @@ func TestATrialIsTriedOnce(t *testing.T) {
 	// A server that ended before it could note the result: nobody sends it again.
 	req := httptest.NewRequest("POST", "/", nil)
 	req.SetPathValue("id", hook)
-	if err := s.test(httptest.NewRecorder(), req, auth.User{Administrator: true}); err != nil {
+	if err := s.test(httptest.NewRecorder(), req, ada); err != nil {
 		t.Fatal(err)
 	}
 	if m, err := s.take(t.Context(), nil, false); err != nil || !s.begin(t.Context(), &m) {

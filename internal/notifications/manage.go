@@ -73,7 +73,7 @@ func (s *Service) test(w http.ResponseWriter, r *http.Request, u auth.User) erro
 		return err
 	}
 	ctx := r.Context()
-	err = pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+	err = s.Auth.Administer(ctx, u, func(tx pgx.Tx) error {
 		d, err := find(ctx, tx, id, " FOR UPDATE")
 		if err != nil {
 			return err
