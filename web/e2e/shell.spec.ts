@@ -19,7 +19,7 @@ test.describe('signed out', () => {
     for (const name of ['Notebooks', 'SQL editor', 'Jobs', 'Catalog']) {
       await page.getByRole('navigation').getByRole('link', { name }).click()
       await expect(page.getByRole('heading', { level: 1, name })).toBeVisible()
-      await expect(page.getByRole('navigation').getByRole('link', { name })).toHaveAttribute('aria-current', 'page')
+      await expect(page.getByRole('navigation').getByRole('link', { name, exact: true })).toHaveAttribute('aria-current', 'page')
     }
     await expect(page.getByRole('button', { name: 'Your account' })).toContainText('Ada Bello')
 

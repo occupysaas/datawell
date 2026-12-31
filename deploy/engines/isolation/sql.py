@@ -71,6 +71,21 @@ ada.rows("INSERT INTO main.shop.orders VALUES (1, :note), (2, NULL)", parameters
 got = ada.rows("SELECT * FROM orders WHERE id < :most ORDER BY id", catalog="main", schema="shop", parameters=[{"name": "most", "type": "INT", "value": "3"}])
 ok("a table is made, filled and read, and parameters stay values", got == [["1", "it's; DROP TABLE a --"], ["2", None]], got)
 
+
+def columns(person, statement):
+    answer = person.wait(person.send(statement))
+    if answer["status"]["state"] != "SUCCEEDED":
+        raise SystemExit(f"FAILED {statement}: {answer['status']}")
+    names = [c["name"] for c in answer["manifest"]["schema"]["columns"]]
+    return [dict(zip(names, row)) for row in answer["result"]["data_array"]]
+
+
+# The page for the catalog shows these (web/src/catalog/TableDialog.vue).
+detail = columns(ada, "DESCRIBE DETAIL `main`.`shop`.`orders`")[0]
+history = columns(ada, "DESCRIBE HISTORY `main`.`shop`.`orders` LIMIT 100")
+ok("a table tells its size and history", int(detail["sizeInBytes"]) > 0 and int(detail["numFiles"]) > 0 and detail["lastModified"][:2] == "20"
+   and [h["version"] for h in history] == ["1", "0"] and history[0]["operation"] == "WRITE" and history[0]["timestamp"][:2] == "20", (detail, history))
+
 no = ("PERMISSION_DENIED", "Access denied", "TABLE_OR_VIEW_NOT_FOUND", "403", "cannot be found")
 ben.refused("SELECT * FROM main.shop.orders", *no)
 ok("someone else doesn't get it from the same warehouse")
