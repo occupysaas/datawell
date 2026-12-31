@@ -88,7 +88,7 @@ Where the [permitted sources](../../CLEAN_ROOM.md#permitted-sources) leave somet
 | What | DataWell |
 |---|---|
 | Who may share | The owner of a thing or of something above it, whoever has `MANAGE` on either, and administrators. |
-| `ALL_PRIVILEGES` | Every right except `MANAGE`. Someone who has it can't share. |
+| `ALL_PRIVILEGES` | Every right that can be given by name, except `MANAGE`. Someone who has it can't share. |
 | `MANAGE` | Share, change, delete and give away. Reading isn't included, but the holder can give themselves `SELECT`, which the history shows. |
 | `CREATE_TABLE` | Refused for someone without `MANAGE` on the same schema or catalog. The catalog doesn't say who made an unfinished table, so others could open it. |
 | Rights that DataWell doesn't have, such as `BROWSE` | Refused by name. |
@@ -97,7 +97,7 @@ Where the [permitted sources](../../CLEAN_ROOM.md#permitted-sources) leave somet
 | Who sees rights | Whoever may share sees all. Others who may see the thing see their own and those of their groups. |
 | Removing a right that isn't there | Fine. One that comes from above stays, and the effective list says where from. |
 | `max_results` for grants | Counts people and groups, not rights. Without it, all are returned. |
-| A removed account | Loses its rights, also if it is made again. |
+| A removed account | Loses the rights that others gave it, also if it is made again. What it owns stays its own until an administrator gives that to someone else, as for notebooks. |
 
 ## Notifications (N1)
 

@@ -206,6 +206,9 @@ func TestRightsThatDontExist(t *testing.T) {
 	mei.share(403, store, "mei@example.com", "CREATE_CATALOG", "")
 	ada.share(200, store, "mei@example.com", "CREATE_CATALOG", "")
 	mei.want(200, "POST", ucAPI+"/catalogs", `{"name":"mine"}`)
+	if got := ada.want(200, "GET", ucAPI+"/effective-permissions/"+table+"?principal=mei@example.com", "").has(); got != "account users: USE_CATALOG<CATALOG main" {
+		t.Errorf("on a table, Mei has %s", got)
+	}
 	ada.want(404, "GET", grantsAPI+"metastore/other", "")
 }
 
@@ -233,15 +236,59 @@ func TestUnfinishedTables(t *testing.T) {
 		}
 	}
 	may("mei@example.com", "SELECT", team, true)
+	may("mei@example.com", "BROWSE", team, false) // nobody can be given this
 	may("mei@example.com", "CREATE_TABLE", team, false)
 	may("mei@example.com", "SELECT", unfinished, false)
 	may("mei@example.com", "MANAGE", team, false)
 
-	ada.share(200, schema, "mei@example.com", "MANAGE", "")
+	// Only the end counts, not the order.
+	order := func(status int, first, second string) {
+		t.Helper()
+		ada.want(status, "PATCH", grantsAPI+schema, `{"changes":[{"principal":"mei@example.com",`+first+`},{"principal":"mei@example.com",`+second+`}]}`)
+	}
+	order(200, `"add":["CREATE_TABLE"]`, `"add":["MANAGE"]`)
+	order(400, `"add":["CREATE_TABLE"]`, `"remove":["MANAGE"]`)
 	may("mei@example.com", "CREATE_TABLE", team, true)
 	may("mei@example.com", "SELECT", unfinished, true)
 	may("mei@example.com", "OWNER", unfinished, false)
 	ada.share(200, schema, "noam@example.com", "MANAGE", "")
 	may("noam@example.com", "SELECT", unfinished, false) // MANAGE alone shows no data
 	may("noam@example.com", "CREATE_TABLE", team, false)
+}
+
+// Someone shares with an account while someone else removes it.
+func TestSharingWithAnAccountThatGoes(t *testing.T) {
+	t.Parallel()
+	s, _, _, ada, mei, _, _, _ := newCatalogSite(t)
+	mei.want(200, "GET", ucAPI+"/catalogs", "")
+	ada.want(200, "POST", ucAPI+"/schemas", `{"catalog_name":"main","name":"sales"}`)
+	tx, err := s.db.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(t.Context()) }()
+	if _, err := tx.Exec(t.Context(), "UPDATE users SET removed = true, active = false, password_hash = '' WHERE email = 'mei@example.com'"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ada.share(400, "schema/main.sales", "mei@example.com", "SELECT", "")
+	}()
+	for waiting := false; !waiting; {
+		select {
+		case <-done:
+			t.Fatal("it didn't wait for the removal")
+		case <-t.Context().Done():
+			t.Fatal("nothing waits for the removal")
+		default:
+		}
+		if err := s.db.QueryRow(t.Context(), "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%NOT removed FOR SHARE%')").Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	<-done
 }

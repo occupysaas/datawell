@@ -12,5 +12,6 @@ END;
 $$;
 CREATE TRIGGER record_change AFTER INSERT OR DELETE OR UPDATE ON catalog_grants
     FOR EACH ROW EXECUTE FUNCTION audit_catalog_grants();
--- Accounts that were removed before this keep no rights.
+-- Accounts that were removed before this keep no rights. The history says that
+-- they were removed, and not this repair.
 DELETE FROM catalog_grants WHERE user_id IN (SELECT user_id FROM users WHERE removed);

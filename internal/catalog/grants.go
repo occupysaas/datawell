@@ -164,17 +164,22 @@ type principal struct {
 	user, group *int64
 }
 
-func (s *Service) principal(ctx context.Context, db interface {
+// querier is the database or a transaction.
+type querier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}, name string) (p principal, err error) {
+}
+
+// principal finds one by name. In a transaction it can't be removed until that ends.
+func (s *Service) principal(ctx context.Context, db querier, name string) (p principal, err error) {
 	name = strings.TrimSpace(name)
 	if name != "" {
-		err = db.QueryRow(ctx, "SELECT user_id FROM users WHERE (email_matches(email, $1) OR application_id::text = lower($1)) AND NOT removed", name).Scan(&p.user)
+		err = db.QueryRow(ctx, "SELECT user_id FROM users WHERE (email_matches(email, $1) OR application_id::text = lower($1)) AND NOT removed FOR SHARE", name).Scan(&p.user)
 		if errors.Is(err, pgx.ErrNoRows) {
 			if strings.EqualFold(name, everyone) {
-				err = db.QueryRow(ctx, "SELECT group_id FROM groups WHERE built_in = 'everyone'").Scan(&p.group)
+				err = db.QueryRow(ctx, "SELECT group_id FROM groups WHERE built_in = 'everyone' FOR SHARE").Scan(&p.group)
 			} else {
-				err = db.QueryRow(ctx, "SELECT group_id FROM groups g WHERE lower(group_name(g)) = lower($1)", name).Scan(&p.group)
+				err = db.QueryRow(ctx, "SELECT group_id FROM groups g WHERE lower(group_name(g)) = lower($1) FOR SHARE", name).Scan(&p.group)
 			}
 		}
 	}
@@ -192,7 +197,7 @@ type right struct {
 // rights reads those on some things. asks is who wants to know: 0 for all rights, or
 // a person, who gets their own and those of their groups. only is one principal, or
 // with through also the groups that they are in.
-func (s *Service) rights(ctx context.Context, things []thing, asks int64, only *principal, through bool) ([]right, error) {
+func (s *Service) rights(ctx context.Context, db querier, things []thing, asks int64, only *principal, through bool) ([]right, error) {
 	kinds, ids := make([]string, len(things)), make([]string, len(things))
 	for i, t := range things {
 		kinds[i], ids[i] = t.kind, t.id
@@ -200,7 +205,7 @@ func (s *Service) rights(ctx context.Context, things []thing, asks int64, only *
 	if only == nil {
 		only = &principal{}
 	}
-	rows, err := s.DB.Query(ctx, `
+	rows, err := db.Query(ctx, `
 		SELECT g.securable_type, g.securable_id, g.privilege,
 			coalesce(u.email::text, u.application_id::text, CASE WHEN r.built_in = 'everyone' THEN $7 ELSE group_name(r) END) AS principal
 		FROM catalog_grants g JOIN unnest($1::text[], $2::text[]) t (kind, id) ON g.securable_type = t.kind AND g.securable_id = t.id
@@ -221,7 +226,7 @@ func (s *Service) rights(ctx context.Context, things []thing, asks int64, only *
 			continue
 		}
 		var group int64
-		if err := s.DB.QueryRow(ctx, "SELECT group_id FROM groups WHERE built_in = 'everyone'").Scan(&group); err != nil {
+		if err := db.QueryRow(ctx, "SELECT group_id FROM groups WHERE built_in = 'everyone'").Scan(&group); err != nil {
 			return nil, err
 		}
 		always := right{t.kind, t.id, "USE_CATALOG", everyone}
@@ -305,7 +310,7 @@ func (s *Service) getGrants(w http.ResponseWriter, r *http.Request, u auth.User)
 	if err != nil {
 		return err
 	}
-	all, err := s.rights(r.Context(), q.up[:1], q.asks, q.only, false)
+	all, err := s.rights(r.Context(), s.DB, q.up[:1], q.asks, q.only, false)
 	if err != nil {
 		return err
 	}
@@ -319,7 +324,11 @@ func (s *Service) getEffectiveGrants(w http.ResponseWriter, r *http.Request, u a
 	if err != nil {
 		return err
 	}
-	all, err := s.rights(r.Context(), q.up, q.asks, q.only, true)
+	things := q.up
+	if len(things) > 1 { // rights on the metastore are about nothing inside
+		things = things[:len(things)-1]
+	}
+	all, err := s.rights(r.Context(), s.DB, things, q.asks, q.only, true)
 	if err != nil {
 		return err
 	}
@@ -363,6 +372,7 @@ func (s *Service) updateGrants(w http.ResponseWriter, r *http.Request, u auth.Us
 	if len(changes) > 100 {
 		return httpapi.Fail(http.StatusBadRequest, "One request can have 100 changes.")
 	}
+	out := compatible.CatalogUpdatePermissionsResponse{}
 	if err := pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
 		if err := audit.Record(ctx, tx, u.ID, "api"); err != nil {
 			return err
@@ -372,18 +382,24 @@ func (s *Service) updateGrants(w http.ResponseWriter, r *http.Request, u auth.Us
 				return err
 			}
 		}
-		return nil
-	}); err != nil {
-		return err
-	}
-	out := compatible.CatalogUpdatePermissionsResponse{}
-	if in.OmitPermissionsInResponse == nil || !*in.OmitPermissionsInResponse {
-		all, err := s.rights(ctx, up[:1], 0, nil, false)
+		// Only now, so that the order of the changes doesn't matter.
+		for _, c := range changes {
+			if err := s.mayCreate(ctx, tx, up, c); err != nil {
+				return err
+			}
+		}
+		if in.OmitPermissionsInResponse != nil && *in.OmitPermissionsInResponse {
+			return nil
+		}
+		all, err := s.rights(ctx, tx, up[:1], 0, nil, false)
 		if err != nil {
 			return err
 		}
 		parts, _ := grouped(all, 0, 0)
 		out.PrivilegeAssignments = assignments(parts)
+		return nil
+	}); err != nil {
+		return err
 	}
 	httpapi.JSON(w, http.StatusOK, out)
 	return nil
@@ -440,12 +456,19 @@ func (s *Service) change(ctx context.Context, tx pgx.Tx, up []thing, c compatibl
 		AND user_id IS NOT DISTINCT FROM $4 AND group_id IS NOT DISTINCT FROM $5`, on.kind, on.id, remove, who.user, who.group); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO catalog_grants (securable_type, securable_id, privilege, user_id, group_id)
-		SELECT $1, $2, p, $4, $5 FROM (SELECT DISTINCT unnest($3::text[])) x (p) ON CONFLICT DO NOTHING`, on.kind, on.id, add, who.user, who.group); err != nil {
-		return err
-	}
-	if !slices.Contains(add, "CREATE_TABLE") {
+	_, err = tx.Exec(ctx, `INSERT INTO catalog_grants (securable_type, securable_id, privilege, user_id, group_id)
+		SELECT $1, $2, p, $4, $5 FROM (SELECT DISTINCT unnest($3::text[])) x (p) ON CONFLICT DO NOTHING`, on.kind, on.id, add, who.user, who.group)
+	return err
+}
+
+// mayCreate refuses a change that gives CREATE_TABLE to someone without MANAGE.
+func (s *Service) mayCreate(ctx context.Context, tx pgx.Tx, up []thing, c compatible.CatalogPermissionsChange) error {
+	if c.Add == nil || !slices.ContainsFunc(*c.Add, func(p compatible.CatalogPrivilege) bool { return normalizePrivilege(string(p)) == "CREATE_TABLE" }) {
 		return nil
+	}
+	who, err := s.principal(ctx, tx, *c.Principal)
+	if err != nil {
+		return err
 	}
 	kinds, ids := []string{}, []string{}
 	for _, t := range up {

@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -174,6 +175,8 @@ func collectTargets(res opaResource) []grantTarget {
 	return targets
 }
 
+// hasGrant looks on a thing and above it. ALL_PRIVILEGES stands for the rights that can
+// be given by name, without MANAGE.
 func (c *Client) hasGrant(ctx context.Context, userID int64, res opaResource, priv string) (bool, error) {
 	targets := collectTargets(res)
 	if len(targets) == 0 {
@@ -192,9 +195,9 @@ func (c *Client) hasGrant(ctx context.Context, userID int64, res opaResource, pr
 			FROM catalog_grants g
 			JOIN unnest($2::text[], $3::text[]) AS t(securable_type, securable_id)
 			  ON g.securable_type = t.securable_type AND g.securable_id = t.securable_id
-			WHERE (g.privilege = $4 OR g.privilege = 'ALL_PRIVILEGES' AND $4 NOT IN ('MANAGE', 'READ_METADATA'))
+			WHERE (g.privilege = $4 OR g.privilege = 'ALL_PRIVILEGES' AND $5)
 			  AND (g.user_id = $1 OR g.group_id IN (SELECT group_id FROM group_people WHERE user_id = $1))
-		)`, userID, types, ids, priv).Scan(&granted)
+		)`, userID, types, ids, priv, priv != "MANAGE" && slices.Contains(grantable["catalog"], priv)).Scan(&granted)
 	return granted, err
 }
 
