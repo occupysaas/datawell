@@ -228,15 +228,17 @@ func (s *Service) uninstall(w http.ResponseWriter, r *http.Request, u auth.User)
 				names[i] = want.Name
 			}
 			// Code that runs may have loaded it, so it stays until the cluster starts again.
-			if _, err := tx.Exec(ctx, "UPDATE cluster_libraries SET removed = true WHERE cluster_id = $1 AND name = ANY ($2) AND run = $3 AND $4 AND status = 'INSTALLED'",
-				c.ID, names, c.Run, c.Wanted && !c.Waits); err != nil {
+			// That is what worked, also if a newer version was asked for since.
+			kept, err := tx.Exec(ctx, "UPDATE cluster_libraries SET removed = true, asked = worked, status = 'INSTALLED', message = '' WHERE cluster_id = $1 AND name = ANY ($2) AND run = $3 AND $4 AND present",
+				c.ID, names, c.Run, c.Wanted && !c.Waits)
+			if err != nil {
 				return err
 			}
 			gone, err := tx.Exec(ctx, "DELETE FROM cluster_libraries WHERE cluster_id = $1 AND name = ANY ($2) AND NOT removed", c.ID, names)
 			if err != nil {
 				return err
 			}
-			if err := forgetRemoved(ctx, tx, c); err != nil || gone.RowsAffected() == 0 {
+			if err := forgetRemoved(ctx, tx, c); err != nil || gone.RowsAffected()+kept.RowsAffected() == 0 {
 				return err
 			}
 			return again(ctx, tx, c)
@@ -383,7 +385,10 @@ func (s *Service) fill(ctx context.Context, t try, before string) error {
 		if _, err := tx.Exec(ctx, "UPDATE clusters SET library_list = $2, library_folder = $3, library_run = run, library_next = NULL WHERE cluster_id = $1", t.id, list.ID, folder); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, "UPDATE cluster_libraries SET status = 'INSTALLED', message = '', worked = asked WHERE cluster_id = $1 AND (status = 'INSTALLING' OR status = 'FAILED' AND asked = worked)", t.id)
+		if _, err := tx.Exec(ctx, "UPDATE cluster_libraries SET status = 'INSTALLED', message = '', worked = asked WHERE cluster_id = $1 AND (status = 'INSTALLING' OR status = 'FAILED' AND asked = worked)", t.id); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, "UPDATE cluster_libraries SET present = worked <> '' WHERE cluster_id = $1", t.id)
 		return err
 	})
 }
@@ -397,7 +402,7 @@ func begin(ctx context.Context, tx pgx.Tx, t try) (asked []string, err error) {
 	if _, err := tx.Exec(ctx, "DELETE FROM cluster_libraries WHERE cluster_id = $1 AND run <> $2 AND removed", t.id, t.run); err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE cluster_libraries l SET run = $2, status = CASE WHEN blamed THEN 'FAILED' ELSE 'PENDING' END, message = CASE WHEN blamed THEN message ELSE '' END
+	if _, err := tx.Exec(ctx, `UPDATE cluster_libraries l SET run = $2, present = false, status = CASE WHEN blamed THEN 'FAILED' ELSE 'PENDING' END, message = CASE WHEN blamed THEN message ELSE '' END
 		FROM (SELECT name AS n, status = 'FAILED' AND asked <> worked AND bool_or(worked <> '') OVER () AS blamed FROM cluster_libraries WHERE cluster_id = $1) b
 		WHERE cluster_id = $1 AND run <> $2 AND name = n`, t.id, t.run); err != nil {
 		return nil, err
@@ -439,19 +444,14 @@ func (s *Service) noteFailure(ctx context.Context, t try, why error) error {
 		return errors.Join(why, err)
 	}
 	err := s.during(ctx, t, func(tx pgx.Tx) error {
-		// If not even what worked before is possible, it can't stand in any more.
 		tag, err := tx.Exec(ctx, `UPDATE cluster_libraries SET status = 'FAILED', message = $2 WHERE cluster_id = $1 AND status IN ('RESOLVING', 'INSTALLING')`, t.id, string(said))
 		if err != nil {
 			return err
 		}
-		if tag.RowsAffected() == 0 {
-			if _, err := tx.Exec(ctx, "UPDATE cluster_libraries SET worked = '' WHERE cluster_id = $1 AND status = 'FAILED'", t.id); err != nil {
-				return err
-			}
-		}
 		// What the environment has already stays. One that has nothing yet gets what
-		// worked before.
-		_, err = tx.Exec(ctx, "UPDATE clusters SET library_next = CASE WHEN library_run <> run THEN now() END WHERE cluster_id = $1", t.id)
+		// worked before. If this was that, only a change helps, such as removing the one
+		// that the message names. Then the others come back.
+		_, err = tx.Exec(ctx, "UPDATE clusters SET library_next = CASE WHEN library_run <> run AND $2 THEN now() END WHERE cluster_id = $1", t.id, tag.RowsAffected() > 0)
 		return err
 	})
 	if errors.Is(err, errOver) {

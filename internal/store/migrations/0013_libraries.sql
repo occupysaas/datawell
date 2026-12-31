@@ -37,6 +37,7 @@ CREATE TABLE cluster_libraries (
     name       text NOT NULL,
     asked      text NOT NULL, -- with the version, such as pandas>=2,<3
     worked     text NOT NULL DEFAULT '', -- what was asked for when it last worked. It stands in while asked fails.
+    present    boolean NOT NULL DEFAULT false, -- whether the environment has what worked
     run        integer NOT NULL, -- the environment that status is about
     status     text NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'RESOLVING', 'INSTALLING', 'INSTALLED', 'FAILED')),
     message    text NOT NULL DEFAULT '',

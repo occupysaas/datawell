@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -75,19 +76,28 @@ func (s *Service) settings(ctx context.Context) (c settings, err error) {
 	if c.secret == nil {
 		return c, nil
 	}
-	if s.Key == nil {
-		return c, errors.New("the package source has a password, but DATAWELL_ENCRYPTION_KEY is not set")
-	}
-	raw, err := s.Key.Open(place(c.from.URL), c.secret)
+	in, err := s.open(c)
 	if err != nil {
-		return c, fmt.Errorf("the password of the package source: %w", err)
-	}
-	var in signIn
-	if err := json.Unmarshal(raw, &in); err != nil {
-		return c, errors.New("the password of the package source can't be read")
+		// Trying again doesn't help, so it isn't like a source that doesn't answer.
+		slog.Error("the password of the package source can't be read", "error", err)
+		return c, Refused("The password of the package source can't be read. An administrator has to enter it again.")
 	}
 	c.from.User, c.from.Password = in.User, in.Password
 	return c, nil
+}
+
+func (s *Service) open(c settings) (in signIn, err error) {
+	if s.Key == nil {
+		return in, errors.New("DATAWELL_ENCRYPTION_KEY is not set")
+	}
+	raw, err := s.Key.Open(place(c.from.URL), c.secret)
+	if err != nil {
+		return in, err
+	}
+	if json.Unmarshal(raw, &in) != nil { // whose error could quote it
+		return in, errors.New("it isn't one that DataWell saved")
+	}
+	return in, nil
 }
 
 // Read reads names and versions, and refuses those that aren't approved.
@@ -148,26 +158,35 @@ func (s *Service) Prepare(ctx context.Context, asked []string, before string) (l
 }
 
 // Give puts a list into an environment, and returns the name of its folder there.
-// It asks for the administrators' rules once more, because fetching takes a while
-// and the list can be an old one.
+// The administrators' rules count as they are now, because fetching takes a while and
+// the list can be an old one. If they change while it is put in, it lies there, but
+// nobody is told to use it.
 func (s *Service) Give(ctx context.Context, l List, environment string) (string, error) {
-	if _, err := Read(ctx, s.DB, l.asked); err != nil {
+	if err := s.allowed(ctx, l); err != nil {
 		return "", err
+	}
+	folder, err := s.Fetcher.Give(ctx, l.from, l.Packages, environment)
+	if err != nil {
+		return "", refused(err)
+	}
+	return folder, s.allowed(ctx, l)
+}
+
+func (s *Service) allowed(ctx context.Context, l List) error {
+	if _, err := Read(ctx, s.DB, l.asked); err != nil {
+		return err
 	}
 	c, err := s.settings(ctx)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if c.from.URL != l.from.URL {
-		return "", errors.New("the package source was changed meanwhile")
+		return errors.New("the package source was changed meanwhile")
 	}
 	if c.refuseLicences {
-		if err := s.licences(ctx, l); err != nil {
-			return "", err
-		}
+		return s.licences(ctx, l)
 	}
-	folder, err := s.Fetcher.Give(ctx, l.from, l.Packages, environment)
-	return folder, refused(err)
+	return nil
 }
 
 func digest(url, target string, lines []string) []byte {

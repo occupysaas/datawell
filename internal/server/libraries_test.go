@@ -473,6 +473,61 @@ func TestTheVersionThatWorkedStandsIn(t *testing.T) {
 	s.want(id, "lamp==2 PENDING")
 }
 
+func TestRemovingAnUpgradeThatFailed(t *testing.T) {
+	t.Parallel()
+	s := newLibrarySite(t)
+	id := s.mei.cluster("")
+	s.mei.want(200, "POST", libraryPath+"install", pypi(id, "lamp==1", "oil"))
+	s.fill()
+	for _, tried := range []bool{true, false} {
+		s.mei.want(200, "POST", libraryPath+"install", pypi(id, "lamp==9"))
+		if tried {
+			s.fill()
+		}
+		s.mei.want(200, "POST", libraryPath+"uninstall", pypi(id, "lamp"))
+		s.want(id, "lamp==1 UNINSTALL_ON_RESTART, oil INSTALLED")
+		s.fill()
+		s.want(id, "lamp==1 UNINSTALL_ON_RESTART, oil INSTALLED")
+	}
+	s.mei.want(200, "POST", clusterPath+"restart", body(id))
+	s.fill()
+	s.want(id, "oil INSTALLED")
+	s.has(id+"-2", "oil 1.0")
+}
+
+func TestOneThatIsForbiddenLater(t *testing.T) {
+	t.Parallel()
+	s := newLibrarySite(t)
+	id := s.mei.cluster("")
+	s.mei.want(200, "POST", libraryPath+"install", pypi(id, "gpl-lamp", "oil"))
+	s.fill()
+	s.set("UPDATE library_settings SET refuse_marked = true")
+	s.mei.want(200, "POST", clusterPath+"restart", body(id))
+	s.fill()
+	if said := s.want(id, "gpl-lamp FAILED, oil FAILED"); !strings.Contains(said, "gpl-lamp (GPL") {
+		t.Errorf("it says %q", said)
+	}
+	s.mei.want(200, "POST", libraryPath+"uninstall", pypi(id, "gpl-lamp"))
+	s.fill()
+	s.want(id, "oil INSTALLED")
+	s.has(id+"-2", "oil 1.0")
+}
+
+func TestASourceWhosePasswordCantBeRead(t *testing.T) {
+	t.Parallel()
+	s := newLibrarySite(t)
+	id := s.mei.cluster("")
+	s.set("UPDATE library_settings SET url = 'https://mirror.example.com/simple', secret = 'x'")
+	s.mei.want(200, "POST", libraryPath+"install", pypi(id, "lamp"))
+	s.fill()
+	if said := s.want(id, "lamp FAILED"); !strings.Contains(said, "password") {
+		t.Errorf("it says %q", said)
+	}
+	if len(s.f.asked) != 0 {
+		t.Error("the source was asked without its password")
+	}
+}
+
 func TestALongListOfLibraries(t *testing.T) {
 	t.Parallel()
 	s := newLibrarySite(t)
