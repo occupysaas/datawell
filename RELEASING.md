@@ -6,7 +6,6 @@ is public before that. After it, the image and the release are public at once.
 
 ## Before the first release
 
-- **Create the `production` environment** as [described below](#who-can-approve). The workflow refuses to start without its required reviewers.
 - After the release, open the image's page under the organization's **Packages** and check that it is public and linked to this repository.
 
 ## Steps
@@ -43,14 +42,9 @@ is public before that. After it, the image and the release are public at once.
 - **The workflow failed by chance,** such as a lost connection: run the failed
   jobs again. If it says that a release exists already, look at that release
   first.
-- **Before approving:** reject, delete the tag, fix the problem on `main`, and
-  tag again.
-
-  ```bash
-  git push origin --delete v0.2.0
-  git tag -d v0.2.0
-  ```
-
+- **Before approving:** reject, fix the problem on `main`, and use the next
+  number, such as `-rc.2`. Nobody can move or delete a version's tag, so that it
+  always means the same code. A number that was left out harms nobody.
 - **After approving:** never replace a version, because someone may have it
   already. Say what is wrong in its release text, and release a new version.
 
@@ -58,7 +52,9 @@ is public before that. After it, the image and the release are public at once.
 
 The `production` environment, under **Settings > Environments**, names the
 people who can approve, and allows only tags that start with `v`. Without its
-**Required reviewers** the workflow stops at once.
+**Required reviewers** the workflow stops at once. Two rules under
+**Settings > Rules** say that only administrators make version tags, and that
+nobody changes or deletes them.
 
 ## Trying the build without a tag
 
