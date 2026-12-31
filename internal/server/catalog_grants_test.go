@@ -55,7 +55,7 @@ func TestSharingTables(t *testing.T) {
 	for _, c := range []*client{ada, mei, noam, robot} { // so that the catalog knows them
 		c.want(200, "GET", ucAPI+"/catalogs", "")
 	}
-	ada.want(200, "POST", ucAPI+"/schemas", `{"catalog_name":"main","name":"sales"}`)
+	sales := ada.want(200, "POST", ucAPI+"/schemas", `{"catalog_name":"main","name":"sales"}`).at("schema_id").(string)
 	orders := ada.want(200, "POST", ucAPI+"/tables", `{"catalog_name":"main","schema_name":"sales","name":"orders","table_type":"EXTERNAL","data_source_format":"DELTA","storage_location":"s3://datawell/ext/orders"}`).at("table_id").(string)
 	const schema, table = "schema/main.sales", "TABLE/main.sales.orders"
 	sees := func(c *client, status int) {
@@ -100,6 +100,14 @@ func TestSharingTables(t *testing.T) {
 	key(mei, "READ", 403)
 	mei.share(200, table, robotID, "SELECT", "")
 	mei.share(403, schema, "noam@example.com", "USE_SCHEMA", "")
+	ada.share(200, schema, robotID, "MODIFY", "")
+	if got := mei.want(200, "GET", ucAPI+"/effective-permissions/"+table, "").has(); strings.Contains(got, "MODIFY") || !strings.Contains(got, robotID+": SELECT") || !strings.Contains(got, "USE_SCHEMA<SCHEMA") {
+		t.Errorf("on the table and above it, Mei sees %s", got)
+	}
+	if got := mei.want(200, "GET", ucAPI+"/effective-permissions/"+table+"?principal="+robotID, "").has(); got != robotID+": SELECT" {
+		t.Errorf("of the service account, Mei sees %s", got)
+	}
+	ada.share(200, schema, robotID, "", "MODIFY")
 	if got := mei.want(200, "GET", grantsAPI+table, ""); got.has() != robotID+": SELECT; mei@example.com: MANAGE" && got.has() != "mei@example.com: MANAGE; "+robotID+": SELECT" {
 		t.Errorf("whoever manages it sees %s", got.has())
 	}
@@ -118,6 +126,13 @@ func TestSharingTables(t *testing.T) {
 	if all.has() != "" {
 		t.Errorf("Noam sees rights of others: %s", all.has())
 	}
+	for _, name := range []string{"ada@example.com", "nobody@example.com", "admins", "no-such-group"} {
+		if got := noam.want(403, "GET", grantsAPI+table+"?principal="+name, "").at("message"); got != "You can ask only about yourself and your groups." {
+			t.Errorf("about %s, Noam hears %v", name, got)
+		}
+	}
+	noam.want(200, "GET", grantsAPI+table+"?principal=noam@example.com", "")
+	noam.want(200, "GET", grantsAPI+table+"?principal=users", "")
 	if got := ada.want(200, "GET", ucAPI+"/effective-permissions/"+table+"?principal=mei@example.com", "").has(); !strings.Contains(got, "mei@example.com: MANAGE USE_SCHEMA<SCHEMA main.sales") || !strings.Contains(got, "account users: ") || strings.Contains(got, robotID) {
 		t.Errorf("Mei has %s", got)
 	}
@@ -140,6 +155,11 @@ func TestSharingTables(t *testing.T) {
 
 	// An owner, and an owner above.
 	ada.want(200, "PATCH", ucAPI+"/schemas/main.sales", `{"owner":"noam@example.com"}`)
+	noamID := noam.want(200, "GET", scimPath+"Me", "").at("id").(string)
+	var from, to string
+	if err := s.db.QueryRow(t.Context(), "SELECT changes->0->>'changedFrom', changes->0->>'changedTo' FROM audit_entries WHERE object_type = 'catalog_owner' AND object_name = 'main.sales'").Scan(&from, &to); err != nil || from != s.ada || to != noamID {
+		t.Errorf("the history says that the owner went from %q to %q: %v", from, to, err)
+	}
 	noam.share(200, table, "mei@example.com", "", "MANAGE")
 	mei.want(404, "GET", grantsAPI+table, "")
 	noam.share(403, "catalog/main", "noam@example.com", "MANAGE", "")
@@ -156,7 +176,19 @@ func TestSharingTables(t *testing.T) {
 	if err := s.db.QueryRow(t.Context(), "SELECT count(*) FROM catalog_grants g JOIN users u USING (user_id) WHERE u.email = 'mei@example.com'").Scan(&left); err != nil || left != 0 {
 		t.Errorf("a removed account has %d rights: %v", left, err)
 	}
-	_ = uc
+	ada.want(201, "POST", scimPath+"Users", `{"userName":"mei@example.com","displayName":"Mei Tanaka","active":true}`)
+	uc.mu.Lock()
+	again := *uc.users["mei@example.com"]
+	uc.mu.Unlock()
+	above := []any{map[string]any{"id": "cat-main", "type": "CATALOG", "name": "main", "parents": []any{}}}
+	on := map[string]any{"id": orders, "type": "TABLE", "name": "orders", "parents": append([]any{map[string]any{"id": sales, "type": "SCHEMA", "name": "sales", "parents": above}}, above...)}
+	if uc.askOPA(&again, "SELECT", on) {
+		t.Error("an account that was removed and made again has its old right")
+	}
+	ada.share(200, table, "mei@example.com", "SELECT", "")
+	if !uc.askOPA(&again, "SELECT", on) {
+		t.Error("it can't get a new right, so the check before proves nothing")
+	}
 }
 
 func TestRightsThatDontExist(t *testing.T) {
@@ -183,6 +215,13 @@ func TestRightsThatDontExist(t *testing.T) {
 	ada.want(400, "GET", grantsAPI+table+"?principal=nobody", "")
 	ada.want(400, "GET", grantsAPI+table+"?page_token=x", "")
 
+	// A name means one thing.
+	ada.want(201, "POST", scimPath+"Groups", `{"displayName":"zoe@example.com"}`)
+	ada.share(200, table, "zoe@example.com", "SELECT", "")
+	ada.want(201, "POST", scimPath+"Users", `{"userName":"zoe@example.com","displayName":"Zoe Lind"}`)
+	ada.share(400, table, "zoe@example.com", "", "SELECT")
+	ada.want(409, "POST", scimPath+"Groups", `{"displayName":"Account Users"}`)
+
 	// Everyone may use main.
 	if got := noam.want(200, "GET", grantsAPI+"catalog/main", "").has(); got != "account users: USE_CATALOG" {
 		t.Errorf("main says %s", got)
@@ -194,6 +233,9 @@ func TestRightsThatDontExist(t *testing.T) {
 	mei.share(403, store, "mei@example.com", "CREATE_CATALOG", "")
 	ada.share(200, store, "mei@example.com", "CREATE_CATALOG", "")
 	mei.want(200, "POST", ucAPI+"/catalogs", `{"name":"mine"}`)
+	if got := ada.want(200, "GET", ucAPI+"/effective-permissions/"+table+"?principal=mei@example.com", "").has(); got != "account users: USE_CATALOG<CATALOG main" {
+		t.Errorf("on a table, Mei has %s", got)
+	}
 	ada.want(404, "GET", grantsAPI+"metastore/other", "")
 }
 
@@ -221,15 +263,147 @@ func TestUnfinishedTables(t *testing.T) {
 		}
 	}
 	may("mei@example.com", "SELECT", team, true)
+	may("mei@example.com", "BROWSE", team, false) // nobody can be given this
 	may("mei@example.com", "CREATE_TABLE", team, false)
 	may("mei@example.com", "SELECT", unfinished, false)
 	may("mei@example.com", "MANAGE", team, false)
 
-	ada.share(200, schema, "mei@example.com", "MANAGE", "")
+	// Only the end counts, not the order.
+	order := func(status int, first, second string) {
+		t.Helper()
+		ada.want(status, "PATCH", grantsAPI+schema, `{"changes":[{"principal":"mei@example.com",`+first+`},{"principal":"mei@example.com",`+second+`}]}`)
+	}
+	order(200, `"add":["CREATE_TABLE"]`, `"add":["MANAGE"]`)
+	order(400, `"add":["CREATE_TABLE"]`, `"remove":["MANAGE"]`)
 	may("mei@example.com", "CREATE_TABLE", team, true)
 	may("mei@example.com", "SELECT", unfinished, true)
-	may("mei@example.com", "OWNER", unfinished, false)
+	may("mei@example.com", "OWNER", unfinished, true) // or the catalog gives no key to write it
+	may("mei@example.com", "OWNER", team, false)
 	ada.share(200, schema, "noam@example.com", "MANAGE", "")
 	may("noam@example.com", "SELECT", unfinished, false) // MANAGE alone shows no data
+	may("noam@example.com", "OWNER", unfinished, false)
 	may("noam@example.com", "CREATE_TABLE", team, false)
+	if got := ada.share(400, schema, "noam@example.com", "CREATE_TABLE SELECT", ""); !strings.Contains(fmt.Sprint(got.at("message")), "Add USE_SCHEMA, MODIFY too") {
+		t.Errorf("Ada hears %v", got.body)
+	}
+	ada.share(200, schema, "noam@example.com", "CREATE_TABLE USE_SCHEMA SELECT MODIFY", "")
+	may("noam@example.com", "OWNER", unfinished, true)
+	ada.share(200, schema, "noam@example.com", "", "SELECT") // one less, and it ends
+	may("noam@example.com", "OWNER", unfinished, false)
+	may("noam@example.com", "CREATE_TABLE", team, false)
+}
+
+// during runs a request while another transaction has made a change and not ended yet. It
+// returns once that ended and the request got its status.
+func (s *site) during(change, waitsFor string, request func()) {
+	s.t.Helper()
+	ctx := s.t.Context()
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, change); err != nil {
+		s.t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		request()
+	}()
+	for waiting := false; !waiting; {
+		select {
+		case <-done:
+			s.t.Fatal("it didn't wait")
+		default:
+		}
+		if err := s.db.QueryRow(ctx, "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND strpos(query, $1) > 0)", waitsFor).Scan(&waiting); err != nil {
+			s.t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		s.t.Fatal(err)
+	}
+	<-done
+}
+
+func TestSharingWhileARightEnds(t *testing.T) {
+	t.Parallel()
+	s, _, _, ada, mei, _, _, _ := newCatalogSite(t)
+	mei.want(200, "GET", ucAPI+"/catalogs", "")
+	ada.want(200, "POST", ucAPI+"/schemas", `{"catalog_name":"main","name":"sales"}`)
+	const schema = "schema/main.sales"
+	ada.share(200, schema, "mei@example.com", "MANAGE", "")
+	// Someone takes the right away, and Mei tries to give it back to themself.
+	s.during(`DO $$ BEGIN
+		PERFORM pg_advisory_xact_lock(hashtext('catalog grants'));
+		DELETE FROM catalog_grants WHERE privilege = 'MANAGE';
+	END $$`, "hashtext('catalog grants')", func() { mei.share(403, schema, "mei@example.com", "MANAGE SELECT", "") })
+	if got := ada.want(200, "GET", grantsAPI+schema, "").has(); got != "" {
+		t.Errorf("after losing everything, there is %s", got)
+	}
+	// Someone takes the role of an administrator away, and Mei tries to keep a right.
+	if _, err := s.db.Exec(t.Context(), "UPDATE users SET administrator = true WHERE email = 'mei@example.com'"); err != nil {
+		t.Fatal(err)
+	}
+	s.during(`DO $$ BEGIN
+		PERFORM pg_advisory_xact_lock(hashtext('account administration'));
+		UPDATE users SET administrator = false WHERE email = 'mei@example.com';
+	END $$`, "hashtext('account administration')", func() { mei.share(403, schema, "mei@example.com", "MANAGE", "") })
+	// Someone removes the account that gets a right.
+	s.during("UPDATE users SET removed = true, active = false, password_hash = '' WHERE email = 'mei@example.com'", "NOT removed FOR SHARE",
+		func() { ada.share(400, schema, "mei@example.com", "SELECT", "") })
+}
+
+// The catalog gives a key to the owner of a table that is or was unfinished, and asks for
+// nothing else. So being an owner has to include the use of what is above.
+func TestOwnersNeedTheUseOfWhatIsAbove(t *testing.T) {
+	t.Parallel()
+	_, uc, _, ada, mei, noam, _, _ := newCatalogSite(t)
+	mei.want(200, "GET", ucAPI+"/catalogs", "")
+	noam.want(200, "GET", ucAPI+"/catalogs", "")
+	ada.want(200, "POST", ucAPI+"/catalogs", `{"name":"other"}`)
+	uc.mu.Lock()
+	catalog := uc.catalogs["other"].ID
+	uc.mu.Unlock()
+	team := ada.want(200, "POST", ucAPI+"/schemas", `{"catalog_name":"other","name":"team"}`).at("schema_id").(string)
+	above := []any{map[string]any{"id": catalog, "type": "CATALOG", "name": "other", "parents": []any{}}}
+	schema := map[string]any{"id": team, "type": "SCHEMA", "name": "team", "parents": above}
+	table := func(id string) map[string]any {
+		return map[string]any{"id": id, "type": "TABLE", "name": "any", "parents": append([]any{schema}, above...)}
+	}
+	owner := func(email string, on map[string]any, want bool) {
+		t.Helper()
+		uc.mu.Lock()
+		u := *uc.users[email]
+		uc.mu.Unlock()
+		if got := uc.askOPA(&u, "OWNER", on); got != want {
+			t.Errorf("%s as owner of %v: %v", email, on["id"], got)
+		}
+	}
+
+	// Someone who may make tables.
+	ada.share(200, "schema/other.team", "mei@example.com", "ALL_PRIVILEGES MANAGE", "")
+	owner("mei@example.com", table("staged-1"), false)
+	ada.share(200, "catalog/other", "mei@example.com", "USE_CATALOG", "")
+	owner("mei@example.com", table("staged-1"), true)
+
+	// A table that was finished a moment ago isn't taken for an unfinished one.
+	orders := ada.want(200, "POST", ucAPI+"/tables", `{"catalog_name":"other","schema_name":"team","name":"orders","table_type":"EXTERNAL","data_source_format":"DELTA","storage_location":"s3://datawell/ext/other"}`).at("table_id").(string)
+	owner("mei@example.com", table(orders), false)
+
+	// The owner of a table.
+	ada.want(200, "PATCH", ucAPI+"/tables/other.team.orders", `{"owner":"noam@example.com"}`)
+	owner("noam@example.com", table(orders), false)
+	ada.share(200, "catalog/other", "noam@example.com", "USE_CATALOG", "")
+	owner("noam@example.com", table(orders), false)
+	ada.share(200, "schema/other.team", "noam@example.com", "USE_SCHEMA", "")
+	owner("noam@example.com", table(orders), true)
+
+	// The owner of a schema.
+	ada.want(200, "PATCH", ucAPI+"/schemas/other.team", `{"owner":"noam@example.com"}`)
+	owner("noam@example.com", table("staged-1"), true)
+	ada.share(200, "catalog/other", "noam@example.com", "", "USE_CATALOG")
+	owner("noam@example.com", table("staged-1"), false)
+	owner("noam@example.com", table(orders), false)
 }

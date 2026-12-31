@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/occupysaas/datawell/internal/api/compatible"
+	"github.com/occupysaas/datawell/internal/audit"
 	"github.com/occupysaas/datawell/internal/auth"
 	"github.com/occupysaas/datawell/internal/httpapi"
 )
@@ -152,16 +154,34 @@ func validateObjectName(field, v string) error {
 // is authorized to change its owner (active administrator, owner of the object or
 // of an ancestor, or a holder of MANAGE) BEFORE looking up or provisioning the requested new
 // owner in Unity Catalog SCIM.
-func (s *Service) authorizeOwnerChange(ctx context.Context, u auth.User, kind, name string) error {
+func (s *Service) authorizeOwnerChange(ctx context.Context, u auth.User, kind, name string) (thing, error) {
 	up, err := s.find(ctx, u, kind, name)
 	if err != nil {
-		return err
+		return thing{}, err
 	}
-	may, err := s.Client.mayShare(ctx, u.ID, up)
+	may, err := s.Client.mayShare(ctx, s.DB, u.ID, up)
 	if err != nil || may {
-		return err
+		return up[0], err
 	}
-	return &httpapi.Error{Status: http.StatusForbidden, Code: "PERMISSION_DENIED", Message: "You do not have permission for this operation."}
+	return thing{}, &httpapi.Error{Status: http.StatusForbidden, Code: "PERMISSION_DENIED", Message: "You do not have permission for this operation."}
+}
+
+// ownerChanged puts a new owner into the history. The catalog has it already, so this
+// also runs if the person has gone. The history keeps no addresses, so it has their ID.
+func (s *Service) ownerChanged(ctx context.Context, u auth.User, on thing, owner string) error {
+	ctx = context.WithoutCancel(ctx)
+	err := pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+		if err := audit.Record(ctx, tx, u.ID, "api"); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `SELECT append_audit('permissions', 'catalog_owner', 'UPDATE', jsonb_build_object('id', $1::text, 'name', $2::text, 'user_id', (SELECT user_id FROM users WHERE email_matches(email, $3) OR application_id::text || '@service.invalid' = $3)),
+			jsonb_build_object('id', $1::text, 'name', $2::text, 'user_id', (SELECT user_id FROM users WHERE email_matches(email, $4) OR application_id::text || '@service.invalid' = $4)), ARRAY[]::text[], NULL)`, on.kind+"/"+on.id, on.name, on.owner, owner)
+		return err
+	})
+	if err != nil {
+		slog.Error("an owner changed, and the history doesn't have it", "error", err, "object", on.kind+"/"+on.id, "by", u.ID)
+	}
+	return err
 }
 
 func (s *Service) ensureOwnerProvisioned(ctx context.Context, ownerEmail string) (string, error) {
@@ -423,11 +443,12 @@ func (s *Service) updateCatalog(w http.ResponseWriter, r *http.Request, u auth.U
 		ucBody["new_name"] = *in.NewName
 	}
 	path := ucPrefix + "/catalogs/" + url.PathEscape(name)
+	var on thing
 	if in.Owner != nil {
 		if strings.TrimSpace(*in.Owner) == "" {
 			return httpapi.Fail(http.StatusBadRequest, "owner must not be empty.")
 		}
-		if err := s.authorizeOwnerChange(r.Context(), u, "catalog", name); err != nil {
+		if on, err = s.authorizeOwnerChange(r.Context(), u, "catalog", name); err != nil {
 			return err
 		}
 		catEmail, err := s.ensureOwnerProvisioned(r.Context(), *in.Owner)
@@ -447,6 +468,11 @@ func (s *Service) updateCatalog(w http.ResponseWriter, r *http.Request, u auth.U
 		return s.Client.translateError("catalogs.Update", status, raw)
 	}
 	s.Client.InvalidateOwners()
+	if in.Owner != nil {
+		if err := s.ownerChanged(r.Context(), u, on, ucBody["owner"].(string)); err != nil {
+			return err
+		}
+	}
 	var out compatible.CatalogCatalogInfo
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return err
@@ -661,11 +687,12 @@ func (s *Service) updateSchema(w http.ResponseWriter, r *http.Request, u auth.Us
 		ucBody["new_name"] = *in.NewName
 	}
 	path := ucPrefix + "/schemas/" + url.PathEscape(fullName)
+	var on thing
 	if in.Owner != nil {
 		if strings.TrimSpace(*in.Owner) == "" {
 			return httpapi.Fail(http.StatusBadRequest, "owner must not be empty.")
 		}
-		if err := s.authorizeOwnerChange(r.Context(), u, "schema", fullName); err != nil {
+		if on, err = s.authorizeOwnerChange(r.Context(), u, "schema", fullName); err != nil {
 			return err
 		}
 		catEmail, err := s.ensureOwnerProvisioned(r.Context(), *in.Owner)
@@ -685,6 +712,11 @@ func (s *Service) updateSchema(w http.ResponseWriter, r *http.Request, u auth.Us
 		return s.Client.translateError("schemas.Update", status, raw)
 	}
 	s.Client.InvalidateOwners()
+	if in.Owner != nil {
+		if err := s.ownerChanged(r.Context(), u, on, ucBody["owner"].(string)); err != nil {
+			return err
+		}
+	}
 	var out compatible.CatalogSchemaInfo
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return err
@@ -938,7 +970,8 @@ func (s *Service) updateTable(w http.ResponseWriter, r *http.Request, u auth.Use
 		return httpapi.Fail(http.StatusBadRequest, "owner is required.")
 	}
 	path := ucPrefix + "/tables/" + url.PathEscape(fullName)
-	if err := s.authorizeOwnerChange(r.Context(), u, "table", fullName); err != nil {
+	on, err := s.authorizeOwnerChange(r.Context(), u, "table", fullName)
+	if err != nil {
 		return err
 	}
 	catEmail, err := s.ensureOwnerProvisioned(r.Context(), *in.Owner)
@@ -956,6 +989,9 @@ func (s *Service) updateTable(w http.ResponseWriter, r *http.Request, u auth.Use
 		return s.Client.translateError("tables.Update", status, raw)
 	}
 	s.Client.InvalidateOwners()
+	if err := s.ownerChanged(r.Context(), u, on, catEmail); err != nil {
+		return err
+	}
 	// The compatible contract has no body for tables.Update.
 	httpapi.JSON(w, http.StatusOK, map[string]any{})
 	return nil

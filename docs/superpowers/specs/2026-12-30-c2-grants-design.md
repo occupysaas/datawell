@@ -19,7 +19,7 @@ Someone can share a catalog, schema or table with a person or a group, and take 
 
 - **Administrators, the owner of a thing or of something above it, and whoever has `MANAGE` on either.** Others get 403, or 404 if they may not see the thing.
 - **Owners** may do everything with what they own and what is inside, also delete it and give it to someone else.
-- **`MANAGE`** is for a team that looks after a schema together: share, change, delete and give away. As Databricks documents it, reading isn't included. The holder can give themselves that right, and it shows in the history.
+- **`MANAGE`** is for a team that looks after a schema together: share, change, delete and give away. As Databricks documents it, reading isn't included. The holder can give themselves that right, and it shows in the history. They can also become the owner. That shows in the history too if it goes through DataWell, and otherwise only in the catalog's own log. An owner stays one when `MANAGE` is taken away.
 - **Only administrators** let someone create catalogs.
 
 ### Rights
@@ -30,22 +30,22 @@ Someone can share a catalog, schema or table with a person or a group, and take 
 | `SELECT` | catalog, schema or table | Read |
 | `MODIFY` | the same | Change rows. It also needs `SELECT`. |
 | `CREATE_SCHEMA` | catalog | |
-| `CREATE_TABLE` | catalog or schema | Only together with `MANAGE` (below) |
+| `CREATE_TABLE` | catalog or schema | Only together with others (below) |
 | `MANAGE` | catalog, schema or table | Above |
 | `ALL_PRIVILEGES` | the same | All of these except `MANAGE`, as Databricks documents it. C1's code included it, which this corrects. |
 | `CREATE_CATALOG` | metastore | |
 
 - **A right on a catalog or schema counts for everything inside,** also for what is added later.
 - **Others are refused by name,** and so is a right on the wrong kind of thing.
-- **`CREATE_TABLE` needs `MANAGE` on the same schema or catalog.** The catalog's question about an unfinished table doesn't say who made it. So whoever may finish one could open another person's. Someone with `MANAGE` could give themselves that right anyway, so nothing is lost. For anyone else the grant is refused, with this reason.
+- **`CREATE_TABLE` needs `MANAGE`, `USE_SCHEMA`, `SELECT` and `MODIFY` on the same schema or catalog.** `ALL_PRIVILEGES` and `MANAGE` together are enough. The catalog's question about an unfinished table doesn't say who made it. So whoever may finish one could open another person's. Someone with all of these can do that anyway, so nothing is lost. For anyone else the grant is refused, with this reason.
 - **Everyone may use the catalog `main`,** which shows nothing in it. The answers list this for `account users`, and it can't be taken away.
 
 ### Operations
 
-- **Names:** an email address, a service account's application ID or a group's name. `account users` and `users` both mean everyone, and answers say `account users`.
+- **Names:** an email address, a service account's application ID or a group's name. `account users` and `users` both mean everyone, and answers say `account users`. No other group can have these names. If a person and a group have the same name, it is refused.
 - **All changes in one request count, or none.** Adding a right twice or removing one that isn't there is fine.
 - **Removing a right doesn't touch one from above.** The effective list shows where each comes from.
-- **Whoever may share sees all rights. Others who can see the thing see their own** and those of their groups.
+- **Whoever may share sees all rights. Others who can see the thing see their own** and those of their groups. For what is above a thing, the effective list follows the same rule there. Someone who may not share can ask only about themselves and their groups, and gets the same answer whether or not another name exists.
 - **With `principal`,** the effective list has what that person has, also through groups, under the group's name.
 - **Every change goes to the administrative history.**
 

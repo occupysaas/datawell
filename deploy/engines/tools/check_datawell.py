@@ -110,7 +110,7 @@ def spark_refused(fn, what):
         res = fn()
     except Exception as exc:
         text = str(exc)
-        if any(w in text for w in ("PERMISSION_DENIED", "Access denied", "403", "AccessDenied", "503", "UNAVAILABLE")):
+        if any(w in text for w in ("PERMISSION_DENIED", "Access denied", "403", "AccessDenied")):
             return ok(what)
         raise SystemExit(f"FAILED {what}: unexpected error:\n{text[:1000]}")
     raise SystemExit(f"FAILED {what}: succeeded with {res}")
@@ -189,7 +189,14 @@ def main():
         sp_ben.sql("INSERT INTO main.sales.bens VALUES (5)")
         rows = [tuple(r) for r in sp_ben.sql("SELECT * FROM main.sales.bens").collect()]
         expect(rows == [(5,)], "Ben makes a table in a schema that they manage", rows)
+        st, made, _ = http_call(DATAWELL, "GET", f"{UC}/tables/main.sales.bens", token=ada_tok)
+        expect(st == 200 and made.get("table_id"), "Ada sees Ben's table", (st, made))
+        maker_key = f"{UC}/delta/v1/staging-tables/{made['table_id']}/credentials"
+        st, _, _ = http_call(CATALOG, "GET", maker_key, token=ben_uc)
+        expect(st == 200, "the maker of a table gets a key for it", st)
         share(ada_tok, schema, "ben@example.com", remove=["ALL_PRIVILEGES", "MANAGE"])
+        st, _, _ = http_call(CATALOG, "GET", maker_key, token=ben_uc)
+        expect(st == 403, "without the use of the schema, its maker gets no key", st)
         spark_refused(lambda: sp_ben.sql(orders).collect(), "without MANAGE and the rest, Ben reads nothing of Ada's")
 
         # Now this one table only, for reading.
@@ -210,18 +217,29 @@ def main():
         expect(rows == [(1, 10), (2, 20)], "Ben reads Ada's managed table from Spark after grant", rows)
         spark_refused(lambda: sp_ben.sql("INSERT INTO main.sales.managed_orders VALUES (3, 30)"), "Ben may read and not write")
         spark_refused(lambda: sp_ben.sql("SELECT * FROM main.sales.ext_orders").collect(), "another table in the same schema stays closed")
-        # The key for one table doesn't open the folder of another.
-        try:
-            s3_client(creds).list_objects_v2(Bucket="datawell", Prefix="ext/orders/")
-            raise SystemExit("FAILED the key for one table lists another")
-        except ClientError as exc:
-            expect(exc.response["ResponseMetadata"]["HTTPStatusCode"] == 403, "the key for one table doesn't open another", str(exc))
-        try:
-            got = sp_ben.sql("SELECT * FROM parquet.`s3a://datawell/ext/orders`").collect()
-        except Exception:
-            ok("code can't read a table by its folder")
-        else:
-            raise SystemExit(f"FAILED a table was read by its folder: {got}")
+        # The key for one table opens that one and no other.
+        s3 = s3_client(creds)
+        own = state["managed_loc"].removeprefix("s3://datawell/") + "/"
+        first = s3.list_objects_v2(Bucket="datawell", Prefix=own)["Contents"][0]["Key"]
+        expect(s3.get_object(Bucket="datawell", Key=first)["Body"].read(), "the key reads a file of its own table")
+        for what, fn in (
+            ("list", lambda: s3.list_objects_v2(Bucket="datawell", Prefix="ext/orders/")),
+            ("read", lambda: s3.get_object(Bucket="datawell", Key="ext/orders/part-0.parquet")),
+        ):
+            try:
+                fn()
+            except ClientError as exc:
+                expect(exc.response["ResponseMetadata"]["HTTPStatusCode"] == 403, f"the key for one table doesn't {what} another", str(exc))
+            else:
+                raise SystemExit(f"FAILED the key for one table can {what} another")
+        # Ada may read this table, and its folder goes the same way for both. So a refusal
+        # for Ben is about the right and not about a broken path.
+        folder = "SELECT * FROM delta.`" + state["managed_loc"] + "`"
+        rows = [tuple(r) for r in spark_of(state["ada_uc"]).sql(folder + " ORDER BY id").collect()]
+        expect(rows == [(1, 10), (2, 20)], "Ada reads the table by its folder", rows)
+        share(ada_tok, table, "ben@example.com", remove=["SELECT"])
+        spark_refused(lambda: spark_of(ben_uc).sql(folder).collect(), "without the right, Ben can't read a table by its folder")
+        share(ada_tok, table, "ben@example.com", ["SELECT"])
 
         # Deactivate Ben -> immediate refusal on DataWell API AND on UC/Spark!
         adm_cookie = state["adm_cookie"]
@@ -443,6 +461,8 @@ def main():
         json.dump({
             "adm_cookie": adm_cookie,
             "ada_tok": ada_tok,
+            "ada_uc": ada_uc,
+            "managed_loc": managed_loc,
             "ben_id": ben_id,
             "ben_tok": ben_tok,
             "ben_uc": ben_uc,
