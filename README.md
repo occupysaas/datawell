@@ -25,7 +25,7 @@ A preview with made-up data. DataWell can't run notebooks yet, so the table came
 
 ## Status
 
-You can sign in, manage people and groups, browse tables, run SQL, and write and share notebooks. Notebooks can't be run yet, and there are no jobs, charts or dashboards. Tables are shared over the API, not in the app yet. The [roadmap](docs/paths/README.md) lists what is planned and what you can build, and you can [vote for what comes next](docs/voting.md).
+You can sign in, manage people and groups, browse tables, run SQL, save and share queries, and write and share notebooks. Notebooks can't be run yet, and there are no jobs, charts or dashboards. Tables are shared over the API, not in the app yet. The [roadmap](docs/paths/README.md) lists what is planned and what you can build, and you can [vote for what comes next](docs/voting.md).
 
 ## Try it
 

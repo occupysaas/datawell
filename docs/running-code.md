@@ -26,6 +26,14 @@ Everyone can run SQL in the warehouse called `SQL`, which is there from the star
 - **Results are kept in DataWell's database for one hour,** up to 25 MiB for one and 250 MiB for one person. The text of a statement is kept for 30 days.
 - **Who may:** take the right to use SQL from a group in Administration, or share a warehouse of your own with fewer people over the permissions API.
 
+### Saved queries
+
+- **A saved query is private** until its owner shares it with a person, a group or everyone. Administrators see all of them.
+- **Sharing gives the text, never the data.** Whoever runs the query needs their own rights to its tables. So the compatible API refuses `run_as_mode` `OWNER`.
+- **Can use, can edit, can manage:** only those who can manage a query share or delete it. The API also has `CAN_READ`. Whoever can read a text can copy and run it, so the page treats it like "can use".
+- **Deleted queries stay in the trash for 30 days.** Those who can manage them can take them back.
+- **Queries with parameters** can be saved over the API, but the page can't run them yet.
+
 ## Settings
 
 Set these in `deploy/engines/.env`.
