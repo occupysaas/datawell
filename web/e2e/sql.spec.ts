@@ -130,6 +130,14 @@ test('the editor suggests names that this person may see', async ({ page }) => {
   await page.keyboard.type(' WHERE fra')
   await pick('frame_size')
   await expect(editor).toHaveText('SELECT * FROM main.shop.bikes WHERE frame_size')
+  // Names are asked for again after someone was in another tab.
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  const again = page.waitForRequest(/tables\/main\.shop\.bikes/)
+  await page.keyboard.type(' AND fra')
+  await again
+  await pick('frame_size')
+  await write(page, 'SELECT * FROM main.shop.bikes WHERE frame_size')
+  await page.keyboard.press('Escape')
   // Without a list, Enter begins a new line. Tab leaves the editor, with a list or without.
   await page.keyboard.press('Enter')
   await page.keyboard.type('gro')

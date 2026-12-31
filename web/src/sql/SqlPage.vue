@@ -59,6 +59,12 @@ const opened = ref<Saved>()
 const missing = ref<'missing' | 'failed' | 'refused'>()
 /** Names to suggest while someone writes. */
 const names = catalogNames()
+// Someone else can have signed in from another tab meanwhile.
+onMounted(() => window.addEventListener('focus', names.forget))
+onBeforeUnmount(() => {
+  window.removeEventListener('focus', names.forget)
+  names.forget()
+})
 
 const places = ref<{ id: string; name: string }[]>([])
 const place = ref('')
