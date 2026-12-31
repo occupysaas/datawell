@@ -55,7 +55,7 @@ func TestSharingTables(t *testing.T) {
 	for _, c := range []*client{ada, mei, noam, robot} { // so that the catalog knows them
 		c.want(200, "GET", ucAPI+"/catalogs", "")
 	}
-	ada.want(200, "POST", ucAPI+"/schemas", `{"catalog_name":"main","name":"sales"}`)
+	sales := ada.want(200, "POST", ucAPI+"/schemas", `{"catalog_name":"main","name":"sales"}`).at("schema_id").(string)
 	orders := ada.want(200, "POST", ucAPI+"/tables", `{"catalog_name":"main","schema_name":"sales","name":"orders","table_type":"EXTERNAL","data_source_format":"DELTA","storage_location":"s3://datawell/ext/orders"}`).at("table_id").(string)
 	const schema, table = "schema/main.sales", "TABLE/main.sales.orders"
 	sees := func(c *client, status int) {
@@ -156,7 +156,19 @@ func TestSharingTables(t *testing.T) {
 	if err := s.db.QueryRow(t.Context(), "SELECT count(*) FROM catalog_grants g JOIN users u USING (user_id) WHERE u.email = 'mei@example.com'").Scan(&left); err != nil || left != 0 {
 		t.Errorf("a removed account has %d rights: %v", left, err)
 	}
-	_ = uc
+	ada.want(201, "POST", scimPath+"Users", `{"userName":"mei@example.com","displayName":"Mei Tanaka","active":true}`)
+	uc.mu.Lock()
+	again := *uc.users["mei@example.com"]
+	uc.mu.Unlock()
+	above := []any{map[string]any{"id": "cat-main", "type": "CATALOG", "name": "main", "parents": []any{}}}
+	on := map[string]any{"id": orders, "type": "TABLE", "name": "orders", "parents": append([]any{map[string]any{"id": sales, "type": "SCHEMA", "name": "sales", "parents": above}}, above...)}
+	if uc.askOPA(&again, "SELECT", on) {
+		t.Error("an account that was removed and made again has its old right")
+	}
+	ada.share(200, table, "mei@example.com", "SELECT", "")
+	if !uc.askOPA(&again, "SELECT", on) {
+		t.Error("it can't get a new right, so the check before proves nothing")
+	}
 }
 
 func TestRightsThatDontExist(t *testing.T) {
