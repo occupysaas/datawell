@@ -519,3 +519,46 @@ func TestTwoAtOnceAndOneThatStops(t *testing.T) {
 	s.nothingHalf(t)
 	s.now = func() time.Time { return time.Now() }
 }
+
+func TestPackagesDontReachALaterEnvironment(t *testing.T) {
+	top := t.TempDir()
+	path, old := filepath.Join(top, "ada"), filepath.Join(top, "old")
+	set := func() string {
+		dir := filepath.Join(top, "set")
+		if err := errors.Join(os.MkdirAll(dir, 0o755), os.WriteFile(filepath.Join(dir, "lamp.py"), nil, 0o600)); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	open := func() *os.File {
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { f.Close() })
+		return f
+	}
+	_ = os.Mkdir(path, 0o755)
+	if err := publish(set(), open(), path, "one"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(path, "one", "lamp.py")); err != nil {
+		t.Error(err)
+	}
+	for what, end := range map[string]func() error{
+		"moved away": func() error { return os.Rename(path, old) },
+		"removed":    func() error { return os.RemoveAll(path) },
+	} {
+		folder := open()
+		if err := errors.Join(end(), os.Mkdir(path, 0o755)); err != nil {
+			t.Fatal(err)
+		}
+		if err := publish(set(), folder, path, "two"); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: %v", what, err)
+		}
+		if left, _ := os.ReadDir(path); len(left) != 0 {
+			t.Errorf("%s: the new one got %v", what, left)
+		}
+		_ = os.RemoveAll(old)
+	}
+}

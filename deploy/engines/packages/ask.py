@@ -3,6 +3,7 @@
 import base64
 import http.client
 import json
+import os
 import socket
 
 PYPI = {"url": "https://pypi.org/simple", "hosts": ["files.pythonhosted.org:443"], "age": 7 * 24 * 3600 * 10**9}
@@ -41,6 +42,15 @@ status, got = ask("/give", source=PYPI, packages=found["packages"], environment=
 ok("an environment gets them", status == 200 and len(got["folder"]) == 64, got)
 status, got = ask("/give", source=PYPI, packages=found["packages"], environment="ben")
 ok("one that doesn't exist gets nothing", status == 422, got)
+
+for what, change in {"make": lambda: os.mkdir("/packages/env/x"), "exchange": lambda: os.rename("/packages/env/ada", "/packages/work/ada"),
+                     "exchange all": lambda: os.rename("/packages/env", "/packages/old")}.items():
+    try:
+        change()
+    except PermissionError:
+        ok(f"the service can't {what} the folders of environments", True)
+    else:
+        ok(f"the service can't {what} the folders of environments", False)
 
 ok("the gateway lets the source through", " 200 " in through("pypi.org:443", "pypi.org:443"))
 for host, allowed in {"example.com:443": "example.com:443", "pypi.org:443": "files.pythonhosted.org:443", "pypi.org:80": "pypi.org:80", "127.0.0.1:3128": "127.0.0.1:3128", "169.254.169.254:80": "169.254.169.254:80", "packages:80": "packages:80"}.items():

@@ -16,13 +16,15 @@ COPY --from=uv /uv /usr/local/bin/
 RUN uv python install --install-dir /opt/python --no-bin 3.13.18 && \
     ln -s /opt/python/cpython-3.13.18-*/bin/python3.13 /opt/python/python3 && \
     rm /opt/python/cpython-3.13.18-*/lib/python3.13/lib-dynload/_dbm.*.so && \
-    mkdir /empty
+    mkdir -p /empty /packages/env /packages/sets /packages/work && \
+    chown 65532:65532 /packages/sets /packages/work
 
 FROM gcr.io/distroless/base-debian13:nonroot@sha256:90ec1ffea069bc956aefca8e868eaf22db7126950e25fc63913c07a5c518ec75
 COPY --from=uv /uv /usr/local/bin/uv
 COPY --from=python /opt/python /opt/python
 COPY --from=program /package-service /package-service
-# A new volume takes its owner from these.
-COPY --from=python --chown=nonroot:nonroot /empty /packages
+# A new volume begins as a copy of these. The top and env belong to root, so that
+# this service can't exchange the folders that the runner makes for environments.
+COPY --from=python /packages /packages
 COPY --from=python --chown=nonroot:nonroot /empty /run/datawell-packages
 ENTRYPOINT ["/package-service"]
