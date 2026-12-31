@@ -61,7 +61,7 @@ jobs:
           echo "DATAWELL_TEST_UV=$RUNNER_TEMP/uv" >>"$GITHUB_ENV"
       - run: go test -race ./...
       - name: Dependency licences
-        run: go run github.com/google/go-licenses/v2@v2.0.1 check ./cmd/datawell --allowed_licenses=Apache-2.0,BSD-2-Clause,BSD-3-Clause,ISC,MIT
+        run: go run github.com/google/go-licenses/v2@v2.0.1 check ./cmd/datawell ./cmd/runner ./cmd/packages --allowed_licenses=Apache-2.0,BSD-2-Clause,BSD-3-Clause,ISC,MIT
 
   web:
     runs-on: ubuntu-24.04
@@ -215,6 +215,8 @@ jobs:
           persist-credentials: false
       - name: Start Spark, Unity Catalog and the storage, and check that access rules hold
         run: ./deploy/engines/check.sh
+      - name: Fetch packages, and nothing else
+        run: ./deploy/engines/packages/check.sh
 
   catalog:
     runs-on: ubuntu-24.04
