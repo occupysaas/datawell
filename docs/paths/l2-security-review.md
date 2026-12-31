@@ -4,7 +4,7 @@ Issue: [#39](https://github.com/occupysaas/datawell/issues/39)
 
 - **Area:** Release
 - **Size:** Large
-- **Needs:** [I3](i3-real-import-check.md), [P1](p1-client-checks.md), [J3](j3-jobs-pages.md), [B3](b3-notebook-editor.md), [B4](b4-notebook-helpers.md), [A3](a3-audit-log.md)
+- **Needs:** [I3](i3-real-import-check.md), [P1](p1-client-checks.md), [J3](j3-jobs-pages.md), [B3](b3-notebook-editor.md), [B4](b4-notebook-helpers.md), [A3](a3-audit-log.md), [S3](s3-postgresql-copy.md)
 - **For 0.1.0:** yes
 - **Notes:** maintainer-only
 - **Unblocks:** [L3](l3-release-0-1-0.md)

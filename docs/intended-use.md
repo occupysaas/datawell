@@ -1,7 +1,7 @@
 # How DataWell is meant to be used
 
 > [!IMPORTANT]
-> **DataWell can't connect to other databases yet.** This page describes what it is being built for, so that you can plan for it. [S1](paths/s1-suite-data.md) and [#95](https://github.com/occupysaas/datawell/issues/95) say where it stands.
+> **DataWell can't connect to other databases yet.** This page describes what it is being built for, so that you can plan for it. A daily copy from PostgreSQL is part of 0.1.0 ([S3](paths/s3-postgresql-copy.md)).
 
 Your applications keep their own databases. DataWell stands beside them, for questions that need a lot of data or data from several applications. It doesn't replace those databases, and never writes to them.
 
@@ -37,7 +37,7 @@ You make the login and its rights on the original server. The replica takes them
 | Good for | Reports, history, large tables, and joining several applications | Small lookups and current numbers |
 | How fresh | As of the last copy | Seconds behind |
 | Work for the database | Once per copy | Each time someone asks |
-| Item | [S1](paths/s1-suite-data.md) | [#95](https://github.com/occupysaas/datawell/issues/95), an idea to vote for |
+| Item | [S3](paths/s3-postgresql-copy.md), for 0.1.0 | [#95](https://github.com/occupysaas/datawell/issues/95), an idea to vote for |
 
 **Start with a daily copy.** Each copy can be kept, so people can ask how things changed, which most applications don't remember.
 
@@ -45,4 +45,4 @@ In both cases, DataWell decides who may read which table. The database sees only
 
 ## PostgreSQL first
 
-The other OccupySaaS products use PostgreSQL, so it comes first. MySQL follows. Its official Java connector has the GPL, which [our policy](../CLEAN_ROOM.md#dependencies) doesn't allow in what we ship, so DataWell will need another one.
+The other OccupySaaS products use PostgreSQL, so it is the main target. MySQL comes later. Its official Java connector has the GPL, which [our policy](../CLEAN_ROOM.md#dependencies) doesn't allow in what we ship, so DataWell will need another one.

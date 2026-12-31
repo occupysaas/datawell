@@ -6,7 +6,7 @@ Issue: [#7](https://github.com/occupysaas/datawell/issues/7)
 - **Size:** Medium
 - **Needs:** [A1](a1-roles-access.md), [K1](k1-isolated-runner.md)
 - **For 0.1.0:** yes
-- **Unblocks:** [B4](b4-notebook-helpers.md), [B5](b5-git-folders.md)
+- **Unblocks:** [B4](b4-notebook-helpers.md), [B5](b5-git-folders.md), [S3](s3-postgresql-copy.md)
 
 ## Scope
 

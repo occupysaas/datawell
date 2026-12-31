@@ -4,14 +4,14 @@ Issue: [#32](https://github.com/occupysaas/datawell/issues/32)
 
 - **Area:** Suite
 - **Size:** Large
-- **Needs:** [J2](j2-schedules.md), [C4](c4-upload-files.md)
+- **Needs:** [S3](s3-postgresql-copy.md), [C4](c4-upload-files.md)
 - **For 0.1.0:** no
 
 ## Scope
 
 If this seems to need more, raise it on the issue rather than widening the item.
 
-- Copy data into tables on a schedule, from a read-only copy of each product's PostgreSQL database, as [the intended use](../intended-use.md) describes. Where a product's API is the better way, use that:
+- What to copy from each product's PostgreSQL database, with the copies that [S3](s3-postgresql-copy.md) makes. Where a product's API is the better way, use that:
 
 | Product | For example |
 |---|---|
@@ -26,7 +26,7 @@ If this seems to need more, raise it on the issue rather than widening the item.
 | Servidora | incidents, requests and other tables |
 
 - **One table of people** that joins what the products know about the same employee or user: employees from SereneHR, accounts from Zeroauthy, and who does what in the others. Reports about people start from there.
-- **Data from a product of your own,** from its PostgreSQL or MySQL database or its API, with a copy per day so that people can ask how things changed. A site with a few million rows is the example to test with.
+- **Data from a product of your own,** from its MySQL database or its API. [S3](s3-postgresql-copy.md) does this for PostgreSQL. A site with a few million rows is the example to test with.
 - One shared part for sign-in, pages, limits and picking up where the last run stopped, so that a product takes little code. One pull request per product.
 - Never pay, medical data, private messages, passwords or keys by default. A database holds all of these, and the product's own access checks don't apply there. So each product has a list of tables and columns that may be copied, and everything else is left out.
 
