@@ -99,6 +99,28 @@ Where the [permitted sources](../../CLEAN_ROOM.md#permitted-sources) leave somet
 | `max_results` for grants | Counts people and groups, not rights. Without it, all are returned. |
 | A removed account | Loses the rights that others gave it, also if it is made again. What it owns stays its own until an administrator gives that to someone else, as for notebooks. |
 
+## Running SQL (Q1)
+
+| What | DataWell |
+|---|---|
+| A warehouse | A name, a size and an idle time. Everyone who uses it gets an environment of their own, so its state, starting and stopping are about yours. Whoever has `CAN_MANAGE` stops everyone's. |
+| Who makes warehouses | Administrators. There is one from the start, `SQL`, which everyone may use. A new one starts for whoever makes it. |
+| Sizes | `2X-Small`, `X-Small` and `Small` are the same. `Medium` and `Large` are larger. Others are refused, because a warehouse runs on one machine. A new size counts from the next start. |
+| `auto_stop_mins` | 0 or 10 to 43200. Without it, the server's own idle time. |
+| `enable_photon`, `enable_serverless_compute`, more than one cluster, channels, `query_tags` | Refused by name. `CLASSIC` and `PRO` are the same. |
+| `disposition` and `format` | `INLINE` and `JSON_ARRAY`. Others are refused by name. |
+| Text of values | As Spark writes it. `BINARY` is Base64. Lists, maps and structs are JSON. |
+| A result over 25 MiB | The statement fails. `row_limit` and `byte_limit` cut it off instead, and `truncated` says so. |
+| No rows | One empty `data_array`, and `total_chunk_count` 0. |
+| Who sees a statement | Only the person who ran it. For others it doesn't exist. |
+| How long | A result for an hour, or less for someone with more than 250 MiB of them. Then the statement is `CLOSED`. |
+| Each statement | Has a session of its own, so `USE`, `SET` and temporary views don't last. |
+| At once | 10 for each person. More get 429. |
+| Cancelling one that has ended | Fine, and changes nothing. |
+| A restart of DataWell | Statements that ran then fail within a minute. They aren't run again. |
+| `VARIANT` columns | Without `type_name`, because the client library has none for it. `type_text` says it. |
+| Parameters | Need a `type` that isn't a list, map or struct. Without one they are text. |
+
 ## Notifications (N1)
 
 | What | DataWell |

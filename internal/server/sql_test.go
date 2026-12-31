@@ -355,9 +355,10 @@ func TestWarehouses(t *testing.T) {
 	big := sqlPath + "warehouses/" + made.at("id").(string)
 	got := ada.want(200, "GET", big, "")
 	strict[compatible.SqlGetWarehouseResponse](got)
-	if got.at("cluster_size") != "Medium" || got.at("auto_stop_mins") != 20.0 || got.at("state") != "STOPPED" || got.at("creator_name") != "ada@example.com" || got.at("tags", "custom_tags", 0, "key") != "team" {
+	if got.at("cluster_size") != "Medium" || got.at("auto_stop_mins") != 20.0 || got.at("state") != "RUNNING" || got.at("creator_name") != "ada@example.com" || got.at("tags", "custom_tags", 0, "key") != "team" {
 		t.Errorf("made %v", got.body)
 	}
+	ada.want(200, "POST", big+"/stop", "{}")
 	for _, wrong := range []string{
 		`{"name":"x"}`, `{"cluster_size":"Small"}`, `{"name":"x","cluster_size":"4X-Large"}`, `{"name":"x","cluster_size":"Small","auto_stop_mins":5}`, `{"name":"x","cluster_size":"Small","max_num_clusters":3}`,
 		`{"name":"x","cluster_size":"Small","enable_photon":true}`, `{"name":"x","cluster_size":"Small","enable_serverless_compute":true}`, `{"name":"x","cluster_size":"Small","instance_profile_arn":"a"}`,

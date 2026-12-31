@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
@@ -276,6 +277,12 @@ func (s *Service) createWarehouse(w http.ResponseWriter, r *http.Request, u auth
 		return err
 	}); err != nil {
 		return err
+	}
+	// Programs expect a new one to start by itself.
+	if s.Compute.Runner != nil {
+		if _, err := s.Compute.Open(r.Context(), u.ID, made.ID); err != nil {
+			slog.Error("a new SQL warehouse didn't start", "warehouse", made.ID, "error", err)
+		}
 	}
 	httpapi.JSON(w, http.StatusOK, compatible.SqlCreateWarehouseResponse{Id: &made.ID})
 	return nil

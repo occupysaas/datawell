@@ -41,7 +41,8 @@ trap finish EXIT
 docker compose build -q spark runner asker
 docker compose up -d --wait --wait-timeout 200 catalog files
 docker compose up -d runner
-docker network create --internal "${COMPOSE_PROJECT_NAME}_catalog" >/dev/null
+# With the labels that Compose gives it, because the catalog joins it later.
+docker network create --internal --label "com.docker.compose.project=$COMPOSE_PROJECT_NAME" --label com.docker.compose.network=catalog "${COMPOSE_PROJECT_NAME}_catalog" >/dev/null
 server up -d --no-build --wait db
 for _ in $(seq 60); do ask GET /environments >/dev/null 2>&1 && break; sleep 1; done
 
@@ -192,4 +193,14 @@ echo "ok    a cluster waits for room and gets it"
 api -o /dev/null --json "{\"cluster_id\":\"$id\"}" $site/api/2.1/clusters/permanent-delete
 [ -z "$(container "$id-1")" ] || fail "the environment is still there"
 echo "ok    a cluster starts, runs and is deleted"
+
+echo "People run SQL"
+# From here on, the catalog asks DataWell who may do what.
+engines() { COMPOSE_FILE=$COMPOSE_FILE:compose.datawell.yaml docker compose "$@"; }
+engines up -d --force-recreate --no-deps --wait catalog
+engines up --no-deps --exit-code-from catalog-setup catalog-setup
+echo 'correct horse battery' | server exec -T datawell /datawell add-user -email ben@example.com -name Ben
+python3 -u isolation/sql.py $site
+left=$(docker ps -aq "${ours[@]}")
+[ -z "$left" ] || fail "something is left: $left"
 echo "All good"
