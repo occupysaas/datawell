@@ -1,0 +1,58 @@
+import { expect, test } from 'vitest'
+import { readMarkdown } from './markdown'
+import { fromBase64, languageOf, newCell, outputs, readNotebook, toBase64, writeNotebook } from './notebook'
+
+const file = {
+  nbformat: 4, nbformat_minor: 5, metadata: { custom: { kept: true } },
+  cells: [
+    { cell_type: 'markdown', id: 'a', metadata: {}, source: ['# Sales\n', 'text'], attachments: { x: 1 } },
+    { cell_type: 'code', id: 'b', metadata: { unknown: 1 }, execution_count: 3, source: '%sql\nSELECT 1', outputs: [
+      { output_type: 'stream', name: 'stdout', text: ['a\n', 'b'] },
+      { output_type: 'display_data', data: { 'text/html': '<script>alert(1)</script>' } },
+      { output_type: 'error', ename: 'ValueError', evalue: 'no', traceback: [] },
+    ] },
+  ],
+}
+
+test('a notebook that nobody changed stays exactly the same', () => {
+  expect(writeNotebook(readNotebook(JSON.stringify(file)))).toBe(JSON.stringify(file))
+})
+
+test('changing, moving and adding cells keeps everything else', () => {
+  const notebook = readNotebook(JSON.stringify(file))
+  notebook.cells[1]!.text = '%sql\nSELECT 2'
+  notebook.cells.reverse()
+  notebook.cells.push(newCell('code', notebook))
+  const now = JSON.parse(writeNotebook(notebook))
+  expect(now.cells.slice(0, 2)).toEqual([{ ...file.cells[1], source: '%sql\nSELECT 2' }, file.cells[0]])
+  expect(now.cells[2]).toMatchObject({ cell_type: 'code', source: '', outputs: [], execution_count: null, id: expect.stringMatching(/^[0-9a-f]{16}$/) })
+  expect(now.metadata).toEqual(file.metadata)
+  notebook.file.nbformat_minor = 4
+  expect(newCell('markdown', notebook).file).not.toHaveProperty('id')
+})
+
+test('text survives base64', () => {
+  const text = 'שלום, Grüße 🙂\u0000'
+  expect(fromBase64(toBase64(text))).toBe(text)
+})
+
+test('the first line can name another language', () => {
+  const { cells } = readNotebook(JSON.stringify(file))
+  expect(cells.map((cell) => languageOf(cell, 'PYTHON'))).toEqual(['MARKDOWN', 'SQL'])
+  expect(['x = 1', '%r\nx', '%sh ls', '%run ./other'].map((text) => languageOf({ ...cells[1]!, text }, 'PYTHON'))).toEqual(['PYTHON', 'R', 'SHELL', 'OTHER'])
+})
+
+test('only text output is shown', () => {
+  expect(outputs(readNotebook(JSON.stringify(file)).cells[1]!)).toEqual([{ text: 'a\nb' }, { text: 'text/html', hidden: true }, { text: 'ValueError: no', failed: true }])
+})
+
+test('Markdown becomes text in known elements, never HTML', () => {
+  expect(readMarkdown('# Big\nOne **two**\n`x`\n\n- a\n- b\n1. c\n```\n# no heading\n```\n<img src=x>')).toEqual([
+    { as: 'h3', parts: [{ text: 'Big' }] },
+    { as: 'p', parts: [{ text: 'One ' }, { text: 'two', as: 'strong' }, { text: ' ' }, { text: 'x', as: 'code' }] },
+    { as: 'ul', items: [[{ text: 'a' }], [{ text: 'b' }]] },
+    { as: 'ol', items: [[{ text: 'c' }]] },
+    { as: 'pre', text: '# no heading' },
+    { as: 'p', parts: [{ text: '<img src=x>' }] },
+  ])
+})

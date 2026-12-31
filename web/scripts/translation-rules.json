@@ -4,7 +4,8 @@
       "Jobs",
       "Name",
       "Notebooks",
-      "Person"
+      "Person",
+      "Text"
     ],
     "fr": [
       "Administration",
@@ -686,6 +687,7 @@
   ],
   "differentNumbers": [],
   "differentWords": {
+    "Language": ["fr", "pt-BR"],
     "Sign in": [
       "ca",
       "cs",

@@ -62,6 +62,11 @@
       "commandExecution": ["Cancel", "CommandStatus", "ContextStatus", "Create", "Destroy", "Execute"]
     }
   },
+  "N1": {
+    "settings": {
+      "notificationDestinations": ["Create", "Delete", "Get", "List", "Update"]
+    }
+  },
   "J1": {
     "jobs": {
       "jobs": ["CancelAllRuns", "CancelRun", "Create", "Delete", "DeleteRun", "ExportRun", "Get", "GetRun", "GetRunOutput", "List", "ListRuns", "RepairRun", "Reset", "RunNow", "Submit", "Update"]

@@ -8437,6 +8437,77 @@
         },
         "type": "object"
       },
+      "SettingsAsanaConfig": {
+        "properties": {
+          "personal_access_token": {
+            "type": "string"
+          },
+          "personal_access_token_set": {
+            "type": "boolean"
+          },
+          "rule_trigger": {
+            "$ref": "#/components/schemas/SettingsAsanaRuleTriggerTarget"
+          },
+          "task_creation": {
+            "$ref": "#/components/schemas/SettingsAsanaTaskCreationTarget"
+          }
+        },
+        "type": "object"
+      },
+      "SettingsAsanaRuleTriggerTarget": {
+        "properties": {
+          "anchor_task_gid": {
+            "type": "string"
+          },
+          "rule_trigger_gid": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SettingsAsanaTaskCreationTarget": {
+        "properties": {
+          "project_gid": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SettingsConfig": {
+        "properties": {
+          "asana": {
+            "$ref": "#/components/schemas/SettingsAsanaConfig"
+          },
+          "databricks_app_slack": {
+            "$ref": "#/components/schemas/SettingsDatabricksAppSlackConfig"
+          },
+          "databricks_app_teams": {
+            "$ref": "#/components/schemas/SettingsDatabricksAppTeamsConfig"
+          },
+          "email": {
+            "$ref": "#/components/schemas/SettingsEmailConfig"
+          },
+          "event_bridge": {
+            "$ref": "#/components/schemas/SettingsEventBridgeConfig"
+          },
+          "generic_webhook": {
+            "$ref": "#/components/schemas/SettingsGenericWebhookConfig"
+          },
+          "microsoft_teams": {
+            "$ref": "#/components/schemas/SettingsMicrosoftTeamsConfig"
+          },
+          "pagerduty": {
+            "$ref": "#/components/schemas/SettingsPagerdutyConfig"
+          },
+          "service_now": {
+            "$ref": "#/components/schemas/SettingsServiceNowConfig"
+          },
+          "slack": {
+            "$ref": "#/components/schemas/SettingsSlackConfig"
+          }
+        },
+        "type": "object"
+      },
       "SettingsCreateOboTokenResponse": {
         "properties": {
           "token_info": {
@@ -8459,10 +8530,138 @@
         },
         "type": "object"
       },
+      "SettingsDatabricksAppSlackConfig": {
+        "properties": {
+          "channel_id": {
+            "type": "string"
+          },
+          "channel_id_set": {
+            "type": "boolean"
+          },
+          "team_id": {
+            "type": "string"
+          },
+          "team_id_set": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "SettingsDatabricksAppTeamsConfig": {
+        "properties": {
+          "channel_id": {
+            "type": "string"
+          },
+          "channel_id_set": {
+            "type": "boolean"
+          },
+          "team_id": {
+            "type": "string"
+          },
+          "team_id_set": {
+            "type": "boolean"
+          },
+          "tenant_id": {
+            "type": "string"
+          },
+          "tenant_id_set": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "SettingsDestinationType": {
+        "enum": [
+          "ASANA",
+          "DATABRICKS_APP_SLACK",
+          "DATABRICKS_APP_TEAMS",
+          "EMAIL",
+          "EVENT_BRIDGE",
+          "MICROSOFT_TEAMS",
+          "PAGERDUTY",
+          "SERVICE_NOW",
+          "SLACK",
+          "WEBHOOK"
+        ],
+        "type": "string"
+      },
+      "SettingsEmailConfig": {
+        "properties": {
+          "addresses": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "SettingsEventBridgeConfig": {
+        "properties": {
+          "event_bus_arn": {
+            "type": "string"
+          },
+          "role_arn": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SettingsGenericWebhookConfig": {
+        "properties": {
+          "password": {
+            "type": "string"
+          },
+          "password_set": {
+            "type": "boolean"
+          },
+          "url": {
+            "type": "string"
+          },
+          "url_set": {
+            "type": "boolean"
+          },
+          "username": {
+            "type": "string"
+          },
+          "username_set": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "SettingsGetTokenResponse": {
         "properties": {
           "token_info": {
             "$ref": "#/components/schemas/SettingsTokenInfo"
+          }
+        },
+        "type": "object"
+      },
+      "SettingsListNotificationDestinationsResponse": {
+        "properties": {
+          "next_page_token": {
+            "type": "string"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/SettingsListNotificationDestinationsResult"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "SettingsListNotificationDestinationsResult": {
+        "properties": {
+          "destination_type": {
+            "$ref": "#/components/schemas/SettingsDestinationType"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -8485,6 +8684,69 @@
               "$ref": "#/components/schemas/SettingsTokenInfo"
             },
             "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "SettingsMicrosoftTeamsConfig": {
+        "properties": {
+          "app_id": {
+            "type": "string"
+          },
+          "app_id_set": {
+            "type": "boolean"
+          },
+          "auth_secret": {
+            "type": "string"
+          },
+          "auth_secret_set": {
+            "type": "boolean"
+          },
+          "channel_url": {
+            "type": "string"
+          },
+          "channel_url_set": {
+            "type": "boolean"
+          },
+          "tenant_id": {
+            "type": "string"
+          },
+          "tenant_id_set": {
+            "type": "boolean"
+          },
+          "url": {
+            "type": "string"
+          },
+          "url_set": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "SettingsNotificationDestination": {
+        "properties": {
+          "config": {
+            "$ref": "#/components/schemas/SettingsConfig"
+          },
+          "destination_type": {
+            "$ref": "#/components/schemas/SettingsDestinationType"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SettingsPagerdutyConfig": {
+        "properties": {
+          "integration_key": {
+            "type": "string"
+          },
+          "integration_key_set": {
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -8534,6 +8796,68 @@
           },
           "token_id": {
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SettingsServiceNowConfig": {
+        "properties": {
+          "oauth_client_id": {
+            "type": "string"
+          },
+          "oauth_client_id_set": {
+            "type": "boolean"
+          },
+          "oauth_client_secret": {
+            "type": "string"
+          },
+          "oauth_client_secret_set": {
+            "type": "boolean"
+          },
+          "oauth_token_url": {
+            "type": "string"
+          },
+          "oauth_token_url_set": {
+            "type": "boolean"
+          },
+          "table_scope": {
+            "$ref": "#/components/schemas/SettingsServiceNowTableScope"
+          },
+          "url": {
+            "type": "string"
+          },
+          "url_set": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "SettingsServiceNowTableScope": {
+        "enum": [
+          "SERVICE_NOW_TABLE_SCOPE_APPLICATION",
+          "SERVICE_NOW_TABLE_SCOPE_GLOBAL"
+        ],
+        "type": "string"
+      },
+      "SettingsSlackConfig": {
+        "properties": {
+          "channel_id": {
+            "type": "string"
+          },
+          "channel_id_set": {
+            "type": "boolean"
+          },
+          "oauth_token": {
+            "type": "string"
+          },
+          "oauth_token_set": {
+            "type": "boolean"
+          },
+          "url": {
+            "type": "string"
+          },
+          "url_set": {
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -10628,6 +10952,241 @@
           "K3"
         ],
         "x-source": "compute.libraries.Uninstall"
+      }
+    },
+    "/api/2.0/notification-destinations": {
+      "get": {
+        "operationId": "notificationDestinationsList",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "page_size",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page_token",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsListNotificationDestinationsResponse"
+                }
+              }
+            },
+            "description": "Done"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Refused or failed"
+          }
+        },
+        "tags": [
+          "N1"
+        ],
+        "x-source": "settings.notificationDestinations.List"
+      },
+      "post": {
+        "operationId": "notificationDestinationsCreate",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "config": {
+                    "$ref": "#/components/schemas/SettingsConfig"
+                  },
+                  "display_name": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsNotificationDestination"
+                }
+              }
+            },
+            "description": "Done"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Refused or failed"
+          }
+        },
+        "tags": [
+          "N1"
+        ],
+        "x-source": "settings.notificationDestinations.Create"
+      }
+    },
+    "/api/2.0/notification-destinations/{id}": {
+      "delete": {
+        "operationId": "notificationDestinationsDelete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Done"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Refused or failed"
+          }
+        },
+        "tags": [
+          "N1"
+        ],
+        "x-source": "settings.notificationDestinations.Delete"
+      },
+      "get": {
+        "operationId": "notificationDestinationsGet",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsNotificationDestination"
+                }
+              }
+            },
+            "description": "Done"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Refused or failed"
+          }
+        },
+        "tags": [
+          "N1"
+        ],
+        "x-source": "settings.notificationDestinations.Get"
+      },
+      "patch": {
+        "operationId": "notificationDestinationsUpdate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "config": {
+                    "$ref": "#/components/schemas/SettingsConfig"
+                  },
+                  "display_name": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsNotificationDestination"
+                }
+              }
+            },
+            "description": "Done"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Refused or failed"
+          }
+        },
+        "tags": [
+          "N1"
+        ],
+        "x-source": "settings.notificationDestinations.Update"
       }
     },
     "/api/2.0/permissions/{request_object_type}/{request_object_id}": {

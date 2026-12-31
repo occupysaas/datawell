@@ -79,3 +79,20 @@ Where the [permitted sources](../../CLEAN_ROOM.md#permitted-sources) leave somet
 | Temporary table credentials | Compatible endpoint `/api/2.0/unity-catalog/temporary-table-credentials` is forwarded to Unity Catalog's `/api/2.1/unity-catalog/temporary-table-credentials`. |
 | Ownership lookup cache | Table owners are listed once per schema as `datawell@service.invalid` and cached for 5 seconds; changes made through DataWell invalidate the cache immediately. |
 | Catalog not configured | All 20 catalog operations return `503 TEMPORARILY_UNAVAILABLE` with a clear message; `/.well-known/openid-configuration` stays `404`. |
+
+## Notifications (N1)
+
+| What | DataWell |
+|---|---|
+| Who hears of a job if it names nobody | Nobody, as in the client library. The form for a new job fills in its maker for failures. |
+| Kinds of destinations | `EMAIL`, `SLACK` through an incoming webhook, and `WEBHOOK`. Others are refused by name. |
+| Who may see destinations | Administrators see their settings. Everyone else sees names, types and IDs. Nobody sees a webhook's address, name or password again. |
+| Changing a `config` | The new one replaces the whole earlier one. A password that isn't sent again is gone, so it can never go to a new address. |
+| Changing the type | Refused. |
+| Longest page | 100 destinations, which is also the usual size. |
+| Email addresses in one destination | Up to 50. |
+| IDs in messages | Text, because large numbers lose digits in JavaScript. |
+| Errors, parameters and output of a run | Never in a message, because they can hold data from tables. |
+| When a message can't be sent | Tried again after 1 minute, 5 minutes, 30 minutes, 2 hours and 6 hours. Most answers with 4xx, and redirects, end it at once. |
+| Someone named twice | One email. |
+| An address of an account that is turned off | No email. |

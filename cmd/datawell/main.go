@@ -27,9 +27,11 @@ import (
 	"github.com/occupysaas/datawell/internal/compute"
 	"github.com/occupysaas/datawell/internal/files"
 	"github.com/occupysaas/datawell/internal/mail"
+	"github.com/occupysaas/datawell/internal/notifications"
 	"github.com/occupysaas/datawell/internal/outbound"
 	"github.com/occupysaas/datawell/internal/runner"
 	"github.com/occupysaas/datawell/internal/s3"
+	"github.com/occupysaas/datawell/internal/sealed"
 	"github.com/occupysaas/datawell/internal/server"
 	"github.com/occupysaas/datawell/internal/store"
 	"github.com/occupysaas/datawell/web"
@@ -81,6 +83,9 @@ Settings, from the environment:
   DATAWELL_SMTP_OAUTH_SCOPES         scopes to ask for, separated by spaces
   DATAWELL_SMTP_OAUTH_REFRESH_TOKEN  refresh token, when one was got elsewhere; without it the client
                                         credentials grant is used
+  DATAWELL_ENCRYPTION_KEY      32 random bytes in Base64, from openssl rand -base64 32, that encrypt the
+                                  addresses of webhooks in the database. Keep a copy apart from backups
+  DATAWELL_NOTIFICATION_NETWORKS  private networks that webhooks may reach, such as 10.1.0.0/16
   DATAWELL_RUNNER_SOCKET       socket file of the runner, which starts environments for people's code;
                                   without it no code runs. docs/user-code.md has the rules
   DATAWELL_CATALOG_URL         address of Unity Catalog, such as http://catalog:8080; without it
@@ -216,6 +221,14 @@ func run(ctx context.Context, ready func(address string)) error {
 	if err != nil {
 		return fmt.Errorf("DATAWELL_PROXIES: %w", err)
 	}
+	key, err := sealed.Read(os.Getenv("DATAWELL_ENCRYPTION_KEY"))
+	if err != nil {
+		return fmt.Errorf("DATAWELL_ENCRYPTION_KEY %w", err)
+	}
+	private, err := outbound.ReadNetworks(os.Getenv("DATAWELL_NOTIFICATION_NETWORKS"))
+	if err != nil {
+		return fmt.Errorf("DATAWELL_NOTIFICATION_NETWORKS: %w", err)
+	}
 	addr := os.Getenv("DATAWELL_ADDR")
 	if addr == "" {
 		addr = "127.0.0.1:8080"
@@ -247,8 +260,9 @@ func run(ctx context.Context, ready func(address string)) error {
 		}
 		defer func() { _ = policyLn.Close() }()
 	}
+	messages := &notifications.Service{DB: db, Mail: sender, Key: key, Networks: private, URL: site}
 	handler, err := server.New(server.Config{
-		App: web.Dist(), DB: db, URL: site, Mail: sender, OIDC: providers, S3: bucket, Proxies: proxies, Runner: environments, Catalog: catClient,
+		App: web.Dist(), DB: db, URL: site, Mail: sender, OIDC: providers, S3: bucket, Proxies: proxies, Runner: environments, Notifications: messages, Catalog: catClient,
 	})
 	if err != nil {
 		return err
@@ -272,6 +286,7 @@ func run(ctx context.Context, ready func(address string)) error {
 		}
 	})
 	work.Go(func() { stored.Run(working) })
+	work.Go(func() { messages.Run(working) })
 	work.Go(func() { (&compute.Service{DB: db, Runner: environments}).Run(working) })
 	srv := &http.Server{
 		Handler:           handler,

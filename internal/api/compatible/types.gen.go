@@ -3718,6 +3718,66 @@ func (e JobsViewsToExport) Valid() bool {
 	}
 }
 
+// Defines values for SettingsDestinationType.
+const (
+	SettingsDestinationTypeASANA              SettingsDestinationType = "ASANA"
+	SettingsDestinationTypeDATABRICKSAPPSLACK SettingsDestinationType = "DATABRICKS_APP_SLACK"
+	SettingsDestinationTypeDATABRICKSAPPTEAMS SettingsDestinationType = "DATABRICKS_APP_TEAMS"
+	SettingsDestinationTypeEMAIL              SettingsDestinationType = "EMAIL"
+	SettingsDestinationTypeEVENTBRIDGE        SettingsDestinationType = "EVENT_BRIDGE"
+	SettingsDestinationTypeMICROSOFTTEAMS     SettingsDestinationType = "MICROSOFT_TEAMS"
+	SettingsDestinationTypePAGERDUTY          SettingsDestinationType = "PAGERDUTY"
+	SettingsDestinationTypeSERVICENOW         SettingsDestinationType = "SERVICE_NOW"
+	SettingsDestinationTypeSLACK              SettingsDestinationType = "SLACK"
+	SettingsDestinationTypeWEBHOOK            SettingsDestinationType = "WEBHOOK"
+)
+
+// Valid indicates whether the value is a known member of the SettingsDestinationType enum.
+func (e SettingsDestinationType) Valid() bool {
+	switch e {
+	case SettingsDestinationTypeASANA:
+		return true
+	case SettingsDestinationTypeDATABRICKSAPPSLACK:
+		return true
+	case SettingsDestinationTypeDATABRICKSAPPTEAMS:
+		return true
+	case SettingsDestinationTypeEMAIL:
+		return true
+	case SettingsDestinationTypeEVENTBRIDGE:
+		return true
+	case SettingsDestinationTypeMICROSOFTTEAMS:
+		return true
+	case SettingsDestinationTypePAGERDUTY:
+		return true
+	case SettingsDestinationTypeSERVICENOW:
+		return true
+	case SettingsDestinationTypeSLACK:
+		return true
+	case SettingsDestinationTypeWEBHOOK:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SettingsServiceNowTableScope.
+const (
+	SettingsServiceNowTableScopeSERVICENOWTABLESCOPEAPPLICATION SettingsServiceNowTableScope = "SERVICE_NOW_TABLE_SCOPE_APPLICATION"
+	SettingsServiceNowTableScopeSERVICENOWTABLESCOPEGLOBAL      SettingsServiceNowTableScope = "SERVICE_NOW_TABLE_SCOPE_GLOBAL"
+)
+
+// Valid indicates whether the value is a known member of the SettingsServiceNowTableScope enum.
+func (e SettingsServiceNowTableScope) Valid() bool {
+	switch e {
+	case SettingsServiceNowTableScopeSERVICENOWTABLESCOPEAPPLICATION:
+		return true
+	case SettingsServiceNowTableScopeSERVICENOWTABLESCOPEGLOBAL:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for SqlChannelName.
 const (
 	SqlChannelNameCHANNELNAMECURRENT  SqlChannelName = "CHANNEL_NAME_CURRENT"
@@ -8032,6 +8092,39 @@ type JobsWidgetErrorDetail struct {
 	Message *string `json:"message,omitempty"`
 }
 
+// SettingsAsanaConfig defines model for SettingsAsanaConfig.
+type SettingsAsanaConfig struct {
+	PersonalAccessToken    *string                          `json:"personal_access_token,omitempty"`
+	PersonalAccessTokenSet *bool                            `json:"personal_access_token_set,omitempty"`
+	RuleTrigger            *SettingsAsanaRuleTriggerTarget  `json:"rule_trigger,omitempty"`
+	TaskCreation           *SettingsAsanaTaskCreationTarget `json:"task_creation,omitempty"`
+}
+
+// SettingsAsanaRuleTriggerTarget defines model for SettingsAsanaRuleTriggerTarget.
+type SettingsAsanaRuleTriggerTarget struct {
+	AnchorTaskGid  *string `json:"anchor_task_gid,omitempty"`
+	RuleTriggerGid *string `json:"rule_trigger_gid,omitempty"`
+}
+
+// SettingsAsanaTaskCreationTarget defines model for SettingsAsanaTaskCreationTarget.
+type SettingsAsanaTaskCreationTarget struct {
+	ProjectGid *string `json:"project_gid,omitempty"`
+}
+
+// SettingsConfig defines model for SettingsConfig.
+type SettingsConfig struct {
+	Asana              *SettingsAsanaConfig              `json:"asana,omitempty"`
+	DatabricksAppSlack *SettingsDatabricksAppSlackConfig `json:"databricks_app_slack,omitempty"`
+	DatabricksAppTeams *SettingsDatabricksAppTeamsConfig `json:"databricks_app_teams,omitempty"`
+	Email              *SettingsEmailConfig              `json:"email,omitempty"`
+	EventBridge        *SettingsEventBridgeConfig        `json:"event_bridge,omitempty"`
+	GenericWebhook     *SettingsGenericWebhookConfig     `json:"generic_webhook,omitempty"`
+	MicrosoftTeams     *SettingsMicrosoftTeamsConfig     `json:"microsoft_teams,omitempty"`
+	Pagerduty          *SettingsPagerdutyConfig          `json:"pagerduty,omitempty"`
+	ServiceNow         *SettingsServiceNowConfig         `json:"service_now,omitempty"`
+	Slack              *SettingsSlackConfig              `json:"slack,omitempty"`
+}
+
 // SettingsCreateOboTokenResponse defines model for SettingsCreateOboTokenResponse.
 type SettingsCreateOboTokenResponse struct {
 	TokenInfo  *SettingsTokenInfo `json:"token_info,omitempty"`
@@ -8044,9 +8137,64 @@ type SettingsCreateTokenResponse struct {
 	TokenValue *string                  `json:"token_value,omitempty"`
 }
 
+// SettingsDatabricksAppSlackConfig defines model for SettingsDatabricksAppSlackConfig.
+type SettingsDatabricksAppSlackConfig struct {
+	ChannelId    *string `json:"channel_id,omitempty"`
+	ChannelIdSet *bool   `json:"channel_id_set,omitempty"`
+	TeamId       *string `json:"team_id,omitempty"`
+	TeamIdSet    *bool   `json:"team_id_set,omitempty"`
+}
+
+// SettingsDatabricksAppTeamsConfig defines model for SettingsDatabricksAppTeamsConfig.
+type SettingsDatabricksAppTeamsConfig struct {
+	ChannelId    *string `json:"channel_id,omitempty"`
+	ChannelIdSet *bool   `json:"channel_id_set,omitempty"`
+	TeamId       *string `json:"team_id,omitempty"`
+	TeamIdSet    *bool   `json:"team_id_set,omitempty"`
+	TenantId     *string `json:"tenant_id,omitempty"`
+	TenantIdSet  *bool   `json:"tenant_id_set,omitempty"`
+}
+
+// SettingsDestinationType defines model for SettingsDestinationType.
+type SettingsDestinationType string
+
+// SettingsEmailConfig defines model for SettingsEmailConfig.
+type SettingsEmailConfig struct {
+	Addresses *[]string `json:"addresses,omitempty"`
+}
+
+// SettingsEventBridgeConfig defines model for SettingsEventBridgeConfig.
+type SettingsEventBridgeConfig struct {
+	EventBusArn *string `json:"event_bus_arn,omitempty"`
+	RoleArn     *string `json:"role_arn,omitempty"`
+}
+
+// SettingsGenericWebhookConfig defines model for SettingsGenericWebhookConfig.
+type SettingsGenericWebhookConfig struct {
+	Password    *string `json:"password,omitempty"`
+	PasswordSet *bool   `json:"password_set,omitempty"`
+	Url         *string `json:"url,omitempty"`
+	UrlSet      *bool   `json:"url_set,omitempty"`
+	Username    *string `json:"username,omitempty"`
+	UsernameSet *bool   `json:"username_set,omitempty"`
+}
+
 // SettingsGetTokenResponse defines model for SettingsGetTokenResponse.
 type SettingsGetTokenResponse struct {
 	TokenInfo *SettingsTokenInfo `json:"token_info,omitempty"`
+}
+
+// SettingsListNotificationDestinationsResponse defines model for SettingsListNotificationDestinationsResponse.
+type SettingsListNotificationDestinationsResponse struct {
+	NextPageToken *string                                       `json:"next_page_token,omitempty"`
+	Results       *[]SettingsListNotificationDestinationsResult `json:"results,omitempty"`
+}
+
+// SettingsListNotificationDestinationsResult defines model for SettingsListNotificationDestinationsResult.
+type SettingsListNotificationDestinationsResult struct {
+	DestinationType *SettingsDestinationType `json:"destination_type,omitempty"`
+	DisplayName     *string                  `json:"display_name,omitempty"`
+	Id              *string                  `json:"id,omitempty"`
 }
 
 // SettingsListPublicTokensResponse defines model for SettingsListPublicTokensResponse.
@@ -8057,6 +8205,34 @@ type SettingsListPublicTokensResponse struct {
 // SettingsListTokensResponse defines model for SettingsListTokensResponse.
 type SettingsListTokensResponse struct {
 	TokenInfos *[]SettingsTokenInfo `json:"token_infos,omitempty"`
+}
+
+// SettingsMicrosoftTeamsConfig defines model for SettingsMicrosoftTeamsConfig.
+type SettingsMicrosoftTeamsConfig struct {
+	AppId         *string `json:"app_id,omitempty"`
+	AppIdSet      *bool   `json:"app_id_set,omitempty"`
+	AuthSecret    *string `json:"auth_secret,omitempty"`
+	AuthSecretSet *bool   `json:"auth_secret_set,omitempty"`
+	ChannelUrl    *string `json:"channel_url,omitempty"`
+	ChannelUrlSet *bool   `json:"channel_url_set,omitempty"`
+	TenantId      *string `json:"tenant_id,omitempty"`
+	TenantIdSet   *bool   `json:"tenant_id_set,omitempty"`
+	Url           *string `json:"url,omitempty"`
+	UrlSet        *bool   `json:"url_set,omitempty"`
+}
+
+// SettingsNotificationDestination defines model for SettingsNotificationDestination.
+type SettingsNotificationDestination struct {
+	Config          *SettingsConfig          `json:"config,omitempty"`
+	DestinationType *SettingsDestinationType `json:"destination_type,omitempty"`
+	DisplayName     *string                  `json:"display_name,omitempty"`
+	Id              *string                  `json:"id,omitempty"`
+}
+
+// SettingsPagerdutyConfig defines model for SettingsPagerdutyConfig.
+type SettingsPagerdutyConfig struct {
+	IntegrationKey    *string `json:"integration_key,omitempty"`
+	IntegrationKeySet *bool   `json:"integration_key_set,omitempty"`
 }
 
 // SettingsPublicTokenInfo defines model for SettingsPublicTokenInfo.
@@ -8071,6 +8247,32 @@ type SettingsPublicTokenInfo struct {
 	InferredScopes     *[]string          `json:"inferred_scopes,omitempty"`
 	Scopes             *[]string          `json:"scopes,omitempty"`
 	TokenId            *string            `json:"token_id,omitempty"`
+}
+
+// SettingsServiceNowConfig defines model for SettingsServiceNowConfig.
+type SettingsServiceNowConfig struct {
+	OauthClientId        *string                       `json:"oauth_client_id,omitempty"`
+	OauthClientIdSet     *bool                         `json:"oauth_client_id_set,omitempty"`
+	OauthClientSecret    *string                       `json:"oauth_client_secret,omitempty"`
+	OauthClientSecretSet *bool                         `json:"oauth_client_secret_set,omitempty"`
+	OauthTokenUrl        *string                       `json:"oauth_token_url,omitempty"`
+	OauthTokenUrlSet     *bool                         `json:"oauth_token_url_set,omitempty"`
+	TableScope           *SettingsServiceNowTableScope `json:"table_scope,omitempty"`
+	Url                  *string                       `json:"url,omitempty"`
+	UrlSet               *bool                         `json:"url_set,omitempty"`
+}
+
+// SettingsServiceNowTableScope defines model for SettingsServiceNowTableScope.
+type SettingsServiceNowTableScope string
+
+// SettingsSlackConfig defines model for SettingsSlackConfig.
+type SettingsSlackConfig struct {
+	ChannelId     *string `json:"channel_id,omitempty"`
+	ChannelIdSet  *bool   `json:"channel_id_set,omitempty"`
+	OauthToken    *string `json:"oauth_token,omitempty"`
+	OauthTokenSet *bool   `json:"oauth_token_set,omitempty"`
+	Url           *string `json:"url,omitempty"`
+	UrlSet        *bool   `json:"url_set,omitempty"`
 }
 
 // SettingsTokenInfo defines model for SettingsTokenInfo.
@@ -8647,6 +8849,24 @@ type LibrariesInstallJSONBody struct {
 type LibrariesUninstallJSONBody struct {
 	ClusterId string           `json:"cluster_id"`
 	Libraries []ComputeLibrary `json:"libraries"`
+}
+
+// NotificationDestinationsListParams defines parameters for NotificationDestinationsList.
+type NotificationDestinationsListParams struct {
+	PageSize  *int64  `form:"page_size,omitempty" json:"page_size,omitempty"`
+	PageToken *string `form:"page_token,omitempty" json:"page_token,omitempty"`
+}
+
+// NotificationDestinationsCreateJSONBody defines body for NotificationDestinationsCreate for application/json ContentType.
+type NotificationDestinationsCreateJSONBody struct {
+	Config      *SettingsConfig `json:"config,omitempty"`
+	DisplayName *string         `json:"display_name,omitempty"`
+}
+
+// NotificationDestinationsUpdateJSONBody defines body for NotificationDestinationsUpdate for application/json ContentType.
+type NotificationDestinationsUpdateJSONBody struct {
+	Config      *SettingsConfig `json:"config,omitempty"`
+	DisplayName *string         `json:"display_name,omitempty"`
 }
 
 // PermissionsUpdateJSONBody defines body for PermissionsUpdate for application/json ContentType.
@@ -9519,6 +9739,12 @@ type LibrariesInstallJSONRequestBody LibrariesInstallJSONBody
 
 // LibrariesUninstallJSONRequestBody defines body for LibrariesUninstall for application/json ContentType.
 type LibrariesUninstallJSONRequestBody LibrariesUninstallJSONBody
+
+// NotificationDestinationsCreateJSONRequestBody defines body for NotificationDestinationsCreate for application/json ContentType.
+type NotificationDestinationsCreateJSONRequestBody NotificationDestinationsCreateJSONBody
+
+// NotificationDestinationsUpdateJSONRequestBody defines body for NotificationDestinationsUpdate for application/json ContentType.
+type NotificationDestinationsUpdateJSONRequestBody NotificationDestinationsUpdateJSONBody
 
 // PermissionsUpdateJSONRequestBody defines body for PermissionsUpdate for application/json ContentType.
 type PermissionsUpdateJSONRequestBody PermissionsUpdateJSONBody
