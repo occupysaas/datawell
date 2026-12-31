@@ -8,7 +8,7 @@ Ideas that aren't planned yet are on [the voting page](../voting.md).
 
 ## The first preview
 
-`0.1.0-rc.2` comes before the rest of 0.1.0, so that people can try something real: **browse tables and run SQL on made-up data.** It needs [C1](c1-catalog-api.md), [C2](c2-grants.md), [K2](k2-limits-idle.md), [Q1](q1-sql-statements.md), [C3](c3-data-explorer.md) and [Q2](q2-sql-editor.md), so these go first. A notebooks page without running comes early too, as the first part of [B3](b3-notebook-editor.md).
+`0.1.0-rc.1` comes before the rest of 0.1.0, so that people can try something real: **browse tables and run SQL on made-up data.** It needs [C1](c1-catalog-api.md), [C2](c2-grants.md), [K2](k2-limits-idle.md), [Q1](q1-sql-statements.md), [C3](c3-data-explorer.md) and [Q2](q2-sql-editor.md), so these go first. A notebooks page without running comes early too, as the first part of [B3](b3-notebook-editor.md).
 
 - **It is only for made-up data and people you trust.** Its release text, the README and the install guide say so.
 - **K2 doesn't wait for the break-out attempt** on [K1's issue](https://github.com/occupysaas/datawell/issues/9). That attempt and the [security review](l2-security-review.md) still come before 0.1.0.
