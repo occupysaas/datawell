@@ -27,6 +27,10 @@ A preview with made-up data. DataWell can't run notebooks yet, so the table came
 
 You can sign in, manage people and groups, browse tables, run SQL, see results as charts, save and share queries, and write and share notebooks. Notebooks can't be run yet, and there are no jobs or dashboards. Tables are shared over the API, not in the app yet. The [roadmap](docs/paths/README.md) lists what is planned and what you can build, and you can [vote for what comes next](docs/voting.md).
 
+## What it is for
+
+Your applications keep their own PostgreSQL or MySQL databases. DataWell is meant to stand beside them and read from a **read-only copy**, so that reports never slow them down or change anything. It can't connect to other databases yet. [How DataWell is meant to be used](docs/intended-use.md) says what to plan for.
+
 ## Try it
 
 > [!WARNING]
