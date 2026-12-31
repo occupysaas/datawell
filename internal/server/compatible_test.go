@@ -63,6 +63,26 @@ var built = map[string]string{ // who may use it: everyone, admins, whoever may 
 	"POST /api/2.0/workspace/mkdirs": "everyone", "GET /api/2.0/workspace/list": "everyone",
 	"GET /api/2.0/workspace/get-status": "everyone", "POST /api/2.0/workspace/import": "everyone",
 	"GET /api/2.0/workspace/export": "everyone", "POST /api/2.0/workspace/delete": "everyone",
+	"GET /api/2.1/unity-catalog/metastore_summary":            "everyone",
+	"GET /api/2.1/unity-catalog/current-metastore-assignment": "everyone",
+	"GET /api/2.1/unity-catalog/catalogs":                     "everyone",
+	"POST /api/2.1/unity-catalog/catalogs":                    "everyone",
+	"GET /api/2.1/unity-catalog/catalogs/{name}":              "everyone",
+	"PATCH /api/2.1/unity-catalog/catalogs/{name}":            "everyone",
+	"DELETE /api/2.1/unity-catalog/catalogs/{name}":           "everyone",
+	"GET /api/2.1/unity-catalog/schemas":                      "everyone",
+	"POST /api/2.1/unity-catalog/schemas":                     "everyone",
+	"GET /api/2.1/unity-catalog/schemas/{full_name}":          "everyone",
+	"PATCH /api/2.1/unity-catalog/schemas/{full_name}":        "everyone",
+	"DELETE /api/2.1/unity-catalog/schemas/{full_name}":       "everyone",
+	"GET /api/2.1/unity-catalog/tables":                       "everyone",
+	"POST /api/2.1/unity-catalog/tables":                      "everyone",
+	"GET /api/2.1/unity-catalog/tables/{full_name}":           "everyone",
+	"PATCH /api/2.1/unity-catalog/tables/{full_name}":         "everyone",
+	"DELETE /api/2.1/unity-catalog/tables/{full_name}":        "everyone",
+	"GET /api/2.1/unity-catalog/tables/{full_name}/exists":    "everyone",
+	"GET /api/2.1/unity-catalog/table-summaries":              "everyone",
+	"POST /api/2.0/unity-catalog/temporary-table-credentials": "everyone",
 }
 
 func init() {
@@ -94,7 +114,7 @@ func TestWhoMayUseCompatibleOperations(t *testing.T) {
 		for method := range methods {
 			method = strings.ToUpper(method)
 			who, ok := built[method+" "+path]
-			address := strings.NewReplacer("{request_object_type}", "authorization", "{request_object_id}", "tokens", "{id}", s.ada, "{token_id}", "1").Replace(path)
+			address := strings.NewReplacer("{request_object_type}", "authorization", "{request_object_id}", "tokens", "{id}", s.ada, "{token_id}", "1", "{name}", "main", "{full_name}", "main.sales.orders").Replace(path)
 			if !ok {
 				if got := ada.want(404, method, address, "{}").at("error_code"); got != "ENDPOINT_NOT_FOUND" {
 					t.Errorf("%s %s says %v", method, path, got)

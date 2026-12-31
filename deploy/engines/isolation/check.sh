@@ -147,6 +147,15 @@ done
 [ -n "$(container "$id-1")" ] || fail "there is no environment for the cluster"
 applied "$id-1"
 [ "$(docker inspect -f '{{range .Mounts}}{{.Destination}} {{end}}' "$(server ps -q datawell)" | xargs -n1 | sort | xargs)" = "/run/database-password /run/datawell" ] || fail "the server got other files than its password and the runner's socket"
+# Verify the environment started by DataWell cannot reach DataWell's HTTP server
+# (first proving DataWell itself answers on :8080 from the host).
+dw_targets=()
+for a in $(addresses "$(server ps -q datawell)"); do
+	python3 -c "import socket; socket.create_connection(('$a', 8080), 5)" || fail "datawell doesn't answer at $a:8080, so this would prove nothing"
+	dw_targets+=("datawell-server=$a=8080")
+done
+[ "${#dw_targets[@]}" -gt 0 ] || fail "datawell has no container address"
+docker exec -i "$(container "$id-1")" python3 - ${DATAWELL_RUNNER_RUNTIME:+gvisor} "${dw_targets[@]}" <isolation/escape.py
 api -o /dev/null --json "{\"cluster_id\":\"$id\"}" $site/api/2.1/clusters/permanent-delete
 [ -z "$(container "$id-1")" ] || fail "the environment is still there"
 echo "ok    a cluster starts, runs and is deleted"

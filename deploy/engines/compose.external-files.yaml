@@ -1,0 +1,10 @@
+# Publishes only the storage gateway (files) on this computer (127.0.0.1) so
+# outside engines such as DuckDB can read tables with temporary keys from
+# DataWell. Put TLS in front before opening it beyond this computer, and never
+# publish the storage container itself.
+#
+# Start with:
+#   docker compose -f compose.yaml -f compose.datawell.yaml -f compose.external-files.yaml up -d
+services:
+  files:
+    ports: ["127.0.0.1:${DATAWELL_FILES_PORT:-9000}:9000"]

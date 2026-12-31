@@ -1,0 +1,21 @@
+# Switches Unity Catalog from its own Casbin rules to asking DataWell for every
+# permission, over an internal network shared only by catalog and datawell.
+# Start with:
+#   docker compose -f compose.yaml -f compose.datawell.yaml up -d --wait
+services:
+  catalog:
+    environment:
+      UC_SERVER_AUTHORIZATION_PROVIDER: opa
+      UC_SERVER_AUTHORIZATION_OPA_DECISION_URL: ${DATAWELL_POLICY_URL:-http://datawell:8081/v1/data/uc/authz}
+      UC_SERVER_AUTHORIZATION_OPA_RESPONSE_TIMEOUT: PT5S
+      UC_SERVER_ALLOWED_ISSUERS: ${DATAWELL_ENGINES_ISSUER:-http://datawell:8080}
+    networks: [database, storage, spark, catalog]
+
+  catalog-setup:
+    environment:
+      DATAWELL_WAIT_503: "1"
+    networks: [spark, catalog]
+
+networks:
+  catalog:
+    internal: true

@@ -336,6 +336,9 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request, u auth.User, k 
 		if a, err := mail.ParseAddress(in.UserName); err != nil || a.Address != in.UserName {
 			return bad("userName must be an email address.")
 		}
+		if auth.ReservedEmail(in.UserName) {
+			return bad("That userName is reserved.")
+		}
 	}
 	var id int64
 	err = s.Auth.Administer(ctx, u, func(tx pgx.Tx) error {

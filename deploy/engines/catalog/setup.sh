@@ -1,24 +1,57 @@
 #!/bin/bash
-# Tells the catalog about the storage and creates the first catalog, "main".
-# It runs at every start and leaves alone what is already there.
+# Tells the catalog about the storage, creates the first catalog ("main"), and
+# ensures DataWell's own catalog account exists. It runs at every start and
+# leaves alone what is already there.
 set -euo pipefail
 server=http://catalog:8080
 token=$(bin/uc-admin-token)
 uc() { bin/uc --server "$server" --auth_token "$token" --output json "$@" 2>&1; }
+
+# In the DataWell-attached setup (provider=opa), DataWell may still be starting
+# when the engines start. Retry 503 UNAVAILABLE for up to two minutes so either
+# startup order works; the standalone engines setup fails fast as before.
+call_uc() {
+	local deadline=$((SECONDS + 120)) answer
+	while true; do
+		answer=$(uc "$@") || true
+		if [ "${DATAWELL_WAIT_503:-0}" = "1" ] \
+			&& grep -qE '503|UNAVAILABLE' <<<"$answer" \
+			&& [ "$SECONDS" -lt "$deadline" ]; then
+			sleep 2
+			continue
+		fi
+		printf '%s\n' "$answer"
+		return 0
+	done
+}
 
 # The command exits with 0 even if it refuses its arguments, so only an answer
 # that has the name counts.
 ensure() { # ensure <kind> <name> <options to create it>
 	local kind=$1 name=$2 answer
 	shift 2
-	answer=$(uc "$kind" get --name "$name") || true
+	answer=$(call_uc "$kind" get --name "$name")
 	if grep -q "\"name\":\"$name\"" <<<"$answer"; then return; fi
-	answer=$(uc "$kind" create --name "$name" "$@") || true
+	answer=$(call_uc "$kind" create --name "$name" "$@")
 	if grep -q "\"name\":\"$name\"" <<<"$answer"; then
 		echo "created $kind $name"
 		return
 	fi
 	echo "Could not create $kind $name:" >&2
+	head -n 5 <<<"$answer" >&2
+	exit 1
+}
+
+ensure_datawell_user() {
+	local email=datawell@service.invalid answer
+	answer=$(call_uc user list)
+	if grep -q "\"email\":\"$email\"" <<<"$answer"; then return; fi
+	answer=$(call_uc user create --name DataWell --email "$email" --external_id datawell)
+	if grep -q "\"email\":\"$email\"" <<<"$answer"; then
+		echo "created user $email"
+		return
+	fi
+	echo "Could not create user $email:" >&2
 	head -n 5 <<<"$answer" >&2
 	exit 1
 }
@@ -33,3 +66,4 @@ ensure credential storage \
 ensure external_location storage --url s3://datawell --credential_name storage \
 	--endpoint http://files:9000 --path_style_access true
 ensure catalog main --storage_root s3://datawell/main
+ensure_datawell_user

@@ -1,0 +1,45 @@
+# Connects DataWell to Unity Catalog over an internal network shared only by
+# datawell and catalog. Start the engines with deploy/engines/compose.datawell.yaml
+# and DataWell with:
+#   docker compose -f compose.yaml -f compose.catalog.yaml up -d
+services:
+  datawell:
+    depends_on:
+      catalog-signing-key:
+        condition: service_completed_successfully
+    environment:
+      DATAWELL_CATALOG_URL: ${DATAWELL_CATALOG_URL:-http://catalog:8080}
+      DATAWELL_CATALOG_ISSUER: ${DATAWELL_CATALOG_ISSUER:-http://datawell:8080}
+      DATAWELL_CATALOG_SIGNING_KEY_FILE: /run/catalog-signing-key/signing-key.pem
+      # Internal port only for Unity Catalog's permission questions. Never publish it.
+      DATAWELL_CATALOG_POLICY_ADDR: :8081
+    volumes:
+      - catalog-signing-key:/run/catalog-signing-key:ro
+    networks: [default, database, catalog]
+
+  # Generates DataWell's RS256 catalog signing key on first start, readable only
+  # by the nonroot server user (65532), then exits.
+  catalog-signing-key:
+    image: docker.io/library/postgres:18.7@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
+    network_mode: none
+    security_opt: ["no-new-privileges:true"]
+    entrypoint: ["sh", "-euc"]
+    command:
+      - |
+        umask 077
+        cd /run/catalog-signing-key
+        [ ! -s signing-key.pem ] || exit 0
+        openssl genpkey -quiet -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out signing-key.tmp
+        chmod 0600 signing-key.tmp
+        chown 65532:65532 signing-key.tmp
+        mv signing-key.tmp signing-key.pem
+    volumes: ["catalog-signing-key:/run/catalog-signing-key"]
+    tmpfs: [/var/lib/postgresql]
+
+networks:
+  catalog:
+    external: true
+    name: ${DATAWELL_CATALOG_NETWORK:-datawell-engines_catalog}
+
+volumes:
+  catalog-signing-key:
