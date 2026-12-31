@@ -1,6 +1,6 @@
 # Q2, the rest: saved queries, export, charts and completion
 
-Status: proposed on 2026-12-31. It follows [the first part](2026-12-31-q2-sql-page-design.md) and finishes [Q2](../../paths/q2-sql-editor.md). Issue: [#19](https://github.com/occupysaas/datawell/issues/19).
+Status: approved by the maintainer on 2026-12-31. It follows [the first part](2026-12-31-q2-sql-page-design.md) and finishes [Q2](../../paths/q2-sql-editor.md). Issue: [#19](https://github.com/occupysaas/datawell/issues/19).
 
 ## Intent
 
