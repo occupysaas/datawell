@@ -61,3 +61,20 @@ Where the [permitted sources](../../CLEAN_ROOM.md#permitted-sources) leave somet
 | Deleting non-empty folders | Requires `recursive: true` and `CAN_MANAGE` on the folder; deletes the whole subtree atomically or nothing. |
 | Versions | Full copy per save stored as raw nbformat v4 bytes in PostgreSQL (preserving U+0000, key order, and unknown fields; deduplicated by SHA-256), with `language` recorded on each version. Retains the last 100 versions and all versions from the last 30 days. Viewing old versions requires `CAN_EDIT`. Restoring creates a new version with the target version's language, requires `CAN_EDIT`, and checks `baseVersion` (409 on conflict), like a save. |
 | Moving, renaming, versions, shared list, locking | Under `/datawell/1/workspace/...` in `api/openapi.json`. One PostgreSQL advisory lock covers the workspace: moves, deletes, and A1 permission changes on `directories`/`notebooks` take it exclusively; creates and saves share it and check rights after acquiring it. Notebook content and outputs are returned only as JSON, never served as an HTML page. |
+
+## Notifications (N1)
+
+| What | DataWell |
+|---|---|
+| Who hears of a job if it names nobody | Nobody, as in the client library. The form for a new job fills in its maker for failures. |
+| Kinds of destinations | `EMAIL`, `SLACK` through an incoming webhook, and `WEBHOOK`. Others are refused by name. |
+| Who may see destinations | Administrators see their settings. Everyone else sees names, types and IDs. Nobody sees a webhook's address, name or password again. |
+| Changing a `config` | The new one replaces the whole earlier one. A password that isn't sent again is gone, so it can never go to a new address. |
+| Changing the type | Refused. |
+| Longest page | 100 destinations, which is also the usual size. |
+| Email addresses in one destination | Up to 50. |
+| IDs in messages | Text, because large numbers lose digits in JavaScript. |
+| Errors, parameters and output of a run | Never in a message, because they can hold data from tables. |
+| When a message can't be sent | Tried again after 1 minute, 5 minutes, 30 minutes, 2 hours and 6 hours. Most answers with 4xx, and redirects, end it at once. |
+| Someone named twice | One email. |
+| An address of an account that is turned off | No email. |

@@ -45,6 +45,9 @@ services:
       DATAWELL_SMTP_USERNAME: ${DATAWELL_SMTP_USERNAME:-}
       DATAWELL_SMTP_PASSWORD: ${DATAWELL_SMTP_PASSWORD:-}
       DATAWELL_SMTP_TLS: ${DATAWELL_SMTP_TLS:-}
+      # Webhooks. The key encrypts their addresses in the database.
+      DATAWELL_ENCRYPTION_KEY: ${DATAWELL_ENCRYPTION_KEY:-}
+      DATAWELL_NOTIFICATION_NETWORKS: ${DATAWELL_NOTIFICATION_NETWORKS:-}
     # Only this computer can reach it.
     ports: ["127.0.0.1:${DATAWELL_PORT:-8080}:8080"]
     volumes: ["database-password:/run/database-password:ro"]
