@@ -3,6 +3,7 @@ package compute
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -20,6 +21,9 @@ import (
 
 // Warehouses is their kind of object.
 const Warehouses = "warehouses"
+
+// longestStart is a little more than a cluster may wait for room.
+const longestStart = 40 * time.Minute
 
 // MayQuery says whether someone may run SQL in a warehouse.
 func MayQuery(ctx context.Context, db access.Querier, person int64, warehouse string) error {
@@ -94,11 +98,32 @@ func (s *Service) Open(ctx context.Context, person int64, warehouse string) (id 
 	return id, s.admit(ctx, next)
 }
 
-// Ready is Open, and waits until the cluster runs.
+// Rested says whether a cluster that can't be used only stopped to save room, or starts
+// already. It is false if someone stopped it.
+func (s *Service) Rested(ctx context.Context, id string) (ok bool, err error) {
+	err = s.DB.QueryRow(ctx, "SELECT EXISTS (SELECT FROM clusters WHERE cluster_id = $1 AND (wanted OR ended IN ('idle', 'room')))", id).Scan(&ok)
+	return ok, err
+}
+
+// Retire stops an environment in which something may still run that nobody waits for.
+func (s *Service) Retire(ctx context.Context, name string) error {
+	id := clusterOf(name)
+	var now bool
+	if err := s.DB.QueryRow(ctx, "SELECT EXISTS (SELECT FROM clusters WHERE cluster_id = $1 AND wanted AND cluster_id || '-' || run = $2)", id, name).Scan(&now); err != nil || !now {
+		return err
+	}
+	return s.Close(ctx, 0, []string{id})
+}
+
+// Ready is Open, and waits until the cluster runs. It gives up after longestStart, or
+// when the runner doesn't answer.
 func (s *Service) Ready(ctx context.Context, person int64, warehouse string) (id string, err error) {
 	if id, err = s.Open(ctx, person, warehouse); err != nil {
 		return "", err
 	}
+	ctx, stop := context.WithTimeoutCause(ctx, longestStart, failed(errors.New("a warehouse took too long to start")))
+	defer stop()
+	known := time.Now()
 	for {
 		found, err := read(ctx, s.DB, "c.cluster_id = $1", id)
 		if err != nil {
@@ -107,7 +132,15 @@ func (s *Service) Ready(ctx context.Context, person int64, warehouse string) (id
 		if len(found) == 0 {
 			return "", httpapi.Fail(http.StatusNotFound, "The warehouse was deleted.")
 		}
-		switch found[0].state(s.states(ctx)) {
+		state := found[0].state(s.states(ctx))
+		if state != compatible.ComputeStateUNKNOWN {
+			known = time.Now()
+		}
+		switch state {
+		case compatible.ComputeStateUNKNOWN:
+			if time.Since(known) > making {
+				return "", failed(errors.New("the state of a warehouse is unknown"))
+			}
 		case compatible.ComputeStateRUNNING:
 			return id, nil
 		case compatible.ComputeStateTERMINATED:

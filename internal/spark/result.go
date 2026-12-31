@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 
 	"github.com/occupysaas/datawell/internal/spark/connect"
 )
@@ -15,6 +16,26 @@ func isEnd(err error) bool { return errors.Is(err, io.EOF) }
 type reader struct {
 	columns int
 	each    func(row []*string) error
+	mu      sync.Mutex
+	over    bool // nobody wants more
+}
+
+var errOver = errors.New("nobody waits for this result any more")
+
+func (r *reader) give(row []*string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.over {
+		return errOver
+	}
+	return r.each(row)
+}
+
+// end waits for the row that is being handed over. None comes after it.
+func (r *reader) end() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.over = true
 }
 
 // column names a type as the compatible API does.

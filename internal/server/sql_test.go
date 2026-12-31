@@ -19,6 +19,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/ipc"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/occupysaas/datawell/internal/api/compatible"
+	"github.com/occupysaas/datawell/internal/compute"
 	"github.com/occupysaas/datawell/internal/runner"
 	"github.com/occupysaas/datawell/internal/spark/connect"
 	"github.com/occupysaas/datawell/internal/sql"
@@ -226,7 +227,7 @@ func TestStatements(t *testing.T) {
 	if got := mei.sql(200, warehouse, "rows 9", `,"row_limit":2`); got.at("manifest", "truncated") != true || got.at("manifest", "total_row_count") != 2.0 {
 		t.Errorf("row_limit gives %v", got.body)
 	}
-	if got := mei.sql(200, warehouse, "rows 9", `,"byte_limit":12`); got.at("manifest", "truncated") != true || got.at("manifest", "total_row_count") != 2.0 || got.at("status", "state") != "SUCCEEDED" {
+	if got := mei.sql(200, warehouse, "rows 9", `,"byte_limit":13`); got.at("manifest", "truncated") != true || got.at("manifest", "total_row_count") != 2.0 || got.at("status", "state") != "SUCCEEDED" {
 		t.Errorf("byte_limit gives %v", got.body)
 	}
 	// Several chunks.
@@ -245,12 +246,13 @@ func TestStatements(t *testing.T) {
 		t.Errorf("%d rows in %d chunks", rows, chunks)
 	}
 	mei.want(404, "GET", fmt.Sprintf("%sstatements/%s/result/chunks/%d", sqlPath, id, chunks), "")
+	mei.want(404, "GET", fmt.Sprintf("%sstatements/%s/result/chunks/%d", sqlPath, id, 1<<40), "")
 
 	// Results go after an hour, and a statement without a server after a minute.
 	if _, err := s.db.Exec(t.Context(), "UPDATE statements SET finished_at = now() - interval '61 minutes' WHERE statement_id = $1", id); err != nil {
 		t.Fatal(err)
 	}
-	service := &sql.Service{DB: s.db}
+	service := &sql.Service{DB: s.db, Compute: &compute.Service{DB: s.db, Runner: p}}
 	if err := service.Tidy(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -258,7 +260,7 @@ func TestStatements(t *testing.T) {
 		t.Errorf("an old one gives %v", got.body)
 	}
 	mei.want(404, "GET", sqlPath+"statements/"+id+"/result/chunks/0", "")
-	if _, err := s.db.Exec(t.Context(), "INSERT INTO statements (statement_id, person, warehouse_id, sql, state, seen_at) SELECT 'lost', $1, '', '', 'RUNNING', now() - interval '2 minutes'", s.mei); err != nil {
+	if _, err := s.db.Exec(t.Context(), "INSERT INTO statements (statement_id, person, warehouse_id, sql, state, environment, seen_at) SELECT 'lost', $1, '', '', 'RUNNING', $2, now() - interval '2 minutes'", s.mei, mine); err != nil {
 		t.Fatal(err)
 	}
 	if err := service.Tidy(t.Context()); err != nil {
@@ -266,6 +268,9 @@ func TestStatements(t *testing.T) {
 	}
 	if got := mei.want(200, "GET", sqlPath+"statements/lost", ""); got.at("status", "error", "error_code") != "ABORTED" {
 		t.Errorf("a lost one gives %v", got.body)
+	}
+	if p.runs(mine) || !p.runs(theirs) {
+		t.Error("the work of a lost statement could go on")
 	}
 }
 

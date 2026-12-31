@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/occupysaas/datawell/internal/auth"
 	"github.com/occupysaas/datawell/internal/compute"
@@ -64,13 +65,35 @@ const (
 // Tidy ends statements whose server stopped, and deletes what is too old.
 func (s *Service) Tidy(ctx context.Context) error {
 	for _, change := range []string{
-		`UPDATE statements SET state = 'FAILED', finished_at = now(), error_code = 'ABORTED',
+		`UPDATE statements SET state = 'FAILED', finished_at = now(), loose = environment <> '', error_code = 'ABORTED',
 			error = 'DataWell was restarted while this ran. It may have changed something already, so look before you run it again.'
 			WHERE finished_at IS NULL AND seen_at < now() - ` + lost,
 		"DELETE FROM statement_chunks c USING statements s WHERE s.statement_id = c.statement_id AND s.finished_at < now() - " + resultsStay,
 		"DELETE FROM statements WHERE finished_at < now() - " + statementsStay,
 	} {
 		if _, err := s.DB.Exec(ctx, change); err != nil {
+			return err
+		}
+	}
+	if s.Compute == nil {
+		return nil
+	}
+	// Nobody can tell Spark any more to end the work of a lost one. So its environment
+	// stops, as soon as nothing else of that person runs in it.
+	rows, err := s.DB.Query(ctx, `SELECT DISTINCT environment FROM statements l WHERE loose
+		AND NOT EXISTS (SELECT FROM statements s WHERE s.environment = l.environment AND s.finished_at IS NULL)`)
+	if err != nil {
+		return err
+	}
+	loose, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	for _, name := range loose {
+		if err := s.Compute.Retire(ctx, name); err != nil {
+			return err
+		}
+		if _, err := s.DB.Exec(ctx, "UPDATE statements SET loose = false WHERE environment = $1 AND loose", name); err != nil {
 			return err
 		}
 	}

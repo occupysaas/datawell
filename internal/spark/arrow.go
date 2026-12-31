@@ -218,7 +218,7 @@ func (r *reader) batch(about flat, table int, body []byte) error {
 			return errInvalid
 		}
 	}
-	row := make([]*string, r.columns)
+	row, used := make([]*string, r.columns), 0
 	for i := range rows {
 		for j, t := range all {
 			value, null, ok := t.value(i)
@@ -228,9 +228,13 @@ func (r *reader) batch(about flat, table int, body []byte) error {
 			if row[j] = nil; null {
 				continue
 			}
+			// Columns can point to the same place, and so claim more than was sent.
+			if used += len(value); used > len(body) {
+				return errInvalid
+			}
 			row[j] = new(strings.ToValidUTF8(string(value), "\uFFFD"))
 		}
-		if err := r.each(row); err != nil {
+		if err := r.give(row); err != nil {
 			return err
 		}
 	}

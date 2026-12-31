@@ -3,6 +3,7 @@ package spark
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"net"
 	"strings"
@@ -216,4 +217,67 @@ func TestPretendCancel(t *testing.T) {
 	if p.asked == 0 {
 		t.Error("nobody told Spark")
 	}
+}
+
+// Columns that all point to the same text can't claim more than was sent.
+func TestSharedColumns(t *testing.T) {
+	const columns = 1000
+	one := textColumn(strings.Repeat("x", 100_000))
+	data := arrowOf(t, one, columns)
+	// Every buffer after the first column's becomes a copy of the first column's.
+	about := flat(data[8:])
+	size, _ := flat(data).i32(4)
+	about = flat(data[8+size+8:])
+	_, table, _, ok := about.message()
+	if !ok {
+		t.Fatal("no message")
+	}
+	at, ok := about.list(table, 2, 3*columns)
+	if !ok {
+		t.Fatal("no buffers")
+	}
+	for i := 1; i < columns; i++ {
+		copy(about[at+48*i:at+48*i+48], about[at:at+48])
+	}
+	rows := 0
+	r := reader{columns: columns, each: func([]*string) error { rows++; return nil }}
+	if err := r.read(data); err != nil || rows != 1 { // as much as was sent
+		t.Fatalf("%d rows, %v", rows, err)
+	}
+	// The same without the data that the other columns had.
+	size2, _ := flat(data).i32(8 + size + 4)
+	start := 8 + size + 8 + size2
+	short := append(bytes.Clone(data[:start]), data[start:start+200_000]...)
+	b := flat(short[8+size+8:])
+	message, _ := b.follow(0)
+	where, _ := b.field(message, 3)
+	binary.LittleEndian.PutUint64(b[where:], 200_000)
+	if err := r.read(short); !errors.Is(err, errInvalid) || rows != 1 {
+		t.Errorf("%d rows, %v", rows, err)
+	}
+}
+
+// Nothing is handed over after Run has returned.
+func TestCancelWhileReading(t *testing.T) {
+	part := arrowOf(t, textColumn(make([]string, 1000)...), 1)
+	p := &pretend{fields: 1, send: func(out connect.SparkConnectService_ExecutePlanServer) error {
+		for {
+			if err := out.Send(batch(part)); err != nil {
+				return err
+			}
+		}
+	}}
+	s := p.open(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	rows := 0
+	_, err := s.Run(ctx, Statement{SQL: "SELECT 1", Rows: 5000, Each: func([]*string) error {
+		if rows++; rows == 4000 {
+			cancel()
+		}
+		return nil
+	}})
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("gives %v", err)
+	}
+	rows = 0 // the race detector tells if it is still used
 }

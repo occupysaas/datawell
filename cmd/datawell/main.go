@@ -296,7 +296,9 @@ func run(ctx context.Context, ready func(address string)) error {
 	work.Go(func() { stored.Run(working) })
 	work.Go(func() { messages.Run(working) })
 	work.Go(func() { (&compute.Service{DB: db, Runner: environments, Limits: limits}).Run(working) })
-	work.Go(func() { (&sql.Service{DB: db}).Run(working) })
+	work.Go(func() {
+		(&sql.Service{DB: db, Compute: &compute.Service{DB: db, Runner: environments, Limits: limits}}).Run(working)
+	})
 	srv := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,

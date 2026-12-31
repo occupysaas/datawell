@@ -178,11 +178,14 @@ func (s *Service) result(ctx context.Context, st statement, chunk int) (map[stri
 	if st.Chunks == 0 && chunk == 0 {
 		return map[string]any{"chunk_index": 0, "row_offset": 0, "row_count": 0, "data_array": []any{}}, nil
 	}
+	if chunk >= st.Chunks {
+		return nil, httpapi.Fail(http.StatusNotFound, "The result has no such chunk.")
+	}
 	var offset, count int64
 	var data []byte
 	err := s.DB.QueryRow(ctx, "SELECT row_offset, row_count, data FROM statement_chunks WHERE statement_id = $1 AND chunk = $2", st.ID, chunk).Scan(&offset, &count, &data)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, httpapi.Fail(http.StatusNotFound, "The result has no such chunk, or it was deleted.")
+		return nil, httpapi.Fail(http.StatusNotFound, "The result was deleted.")
 	}
 	if err != nil {
 		return nil, err

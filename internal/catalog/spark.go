@@ -16,6 +16,8 @@ const sparkAddress = "http://catalog:8080"
 // SparkSettings lets a session in Spark use the catalogs that someone may see, as that
 // person. They hold a token, so don't write them anywhere.
 func (c *Client) SparkSettings(ctx context.Context, person int64) (map[string]string, error) {
+	// A new one, because it has to last for as long as the statement.
+	c.InvalidateToken(person)
 	tok, err := c.Token(ctx, person)
 	if err != nil {
 		return nil, err

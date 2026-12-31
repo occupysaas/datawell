@@ -49,13 +49,49 @@ type writer struct {
 	limit       int64 // what the request allows, or 0
 }
 
+// quoted is how long a text gets in JSON.
+func quoted(v string) (n int64) {
+	n = int64(len(v)) + 2
+	for i := range len(v) {
+		if c := v[i]; c < ' ' {
+			n += 5
+		} else if c == '"' || c == '\\' {
+			n++
+		}
+	}
+	return n
+}
+
 func (w *writer) add(row []*string) error {
 	n := len(w.chunks) - 1
-	if n < 0 || len(w.chunks[n].data) >= chunkSize {
+	fresh := n < 0 || len(w.chunks[n].data) >= chunkSize
+	// All of it is counted before there is room made for it.
+	size := int64(len(row)) + 1 // brackets, and commas between values
+	if len(row) == 0 {
+		size = 2
+	}
+	if fresh {
+		size += 2 // the chunk's own brackets
+	} else {
+		size++ // a comma
+	}
+	for _, v := range row {
+		if v == nil {
+			size += 4
+		} else {
+			size += quoted(*v)
+		}
+	}
+	if w.limit > 0 && w.bytes+size > w.limit {
+		return errEnough
+	}
+	if w.bytes+size > mostBytes {
+		return errLarge
+	}
+	if fresh {
 		w.chunks, n = append(w.chunks, chunk{offset: w.rows, data: []byte("[")}), n+1
 	}
 	c := &w.chunks[n]
-	before := len(c.data)
 	if c.rows > 0 {
 		c.data = append(c.data, ',')
 	}
@@ -74,18 +110,9 @@ func (w *writer) add(row []*string) error {
 		}
 	}
 	c.data = append(c.data, ']')
-	size := int64(len(c.data) - before)
-	if w.limit > 0 && w.bytes+size > w.limit {
-		if c.data = c.data[:before]; c.rows == 0 {
-			w.chunks = w.chunks[:n]
-		}
-		return errEnough
-	}
-	if w.bytes += size; w.bytes > mostBytes {
-		return errLarge
-	}
 	c.rows++
 	w.rows++
+	w.bytes += size
 	return nil
 }
 
@@ -163,7 +190,14 @@ func (s *Service) run(ctx context.Context, id string, person int64, in request, 
 		inside, name, done, err := s.Compute.Use(ctx, person, cluster)
 		// It can have stopped as idle just now.
 		if e := (*httpapi.Error)(nil); errors.As(err, &e) && e.Code == "INVALID_STATE" && try < 3 {
-			continue
+			rested, wrong := s.Compute.Rested(ctx, cluster)
+			if wrong != nil {
+				return none, wrong
+			}
+			if rested {
+				continue
+			}
+			err = compute.ErrStopped
 		}
 		if err != nil {
 			return none, err
@@ -172,8 +206,12 @@ func (s *Service) run(ctx context.Context, id string, person int64, in request, 
 		break
 	}
 	defer over()
-	if _, err := s.DB.Exec(ctx, "UPDATE statements SET state = 'RUNNING' WHERE statement_id = $1 AND state = 'PENDING'", id); err != nil {
+	started, err := s.DB.Exec(ctx, "UPDATE statements SET state = 'RUNNING', environment = $2 WHERE statement_id = $1 AND state = 'PENDING'", id, environment)
+	if err != nil {
 		return none, err
+	}
+	if started.RowsAffected() == 0 { // it was cancelled, so nothing may run
+		return none, errEnded
 	}
 	settings := map[string]string{}
 	if s.Settings != nil {
@@ -181,6 +219,16 @@ func (s *Service) run(ctx context.Context, id string, person int64, in request, 
 			return none, err
 		}
 	}
+	// The environment knows these, so an error from it could have one in it.
+	defer func() {
+		if said := (*spark.Error)(nil); errors.As(err, &said) {
+			for name, value := range settings {
+				if strings.HasSuffix(name, ".token") {
+					said.Message = strings.ReplaceAll(said.Message, value, "[token]")
+				}
+			}
+		}
+	}()
 	settings["spark.sql.session.timeZone"] = "UTC"
 	opening, stop := context.WithTimeout(ctx, connecting)
 	session, err := spark.Open(opening, func(ctx context.Context) (net.Conn, error) { return s.Dial(ctx, environment) }, settings)

@@ -117,7 +117,8 @@ Where the [permitted sources](../../CLEAN_ROOM.md#permitted-sources) leave somet
 | Each statement | Has a session of its own, so `USE`, `SET` and temporary views don't last. |
 | At once | 10 for each person. More get 429. |
 | Cancelling one that has ended | Fine, and changes nothing. |
-| A restart of DataWell | Statements that ran then fail within a minute. They aren't run again. |
+| A restart of DataWell | Statements that ran then fail within about a minute. They aren't run again, and their environment stops. |
+| Longer than an hour | The key for the catalog ends after an hour, so a statement that then still changes a table may fail. |
 | `VARIANT` columns | Without `type_name`, because the client library has none for it. `type_text` says it. |
 | Parameters | Need a `type` that isn't a list, map or struct. Without one they are text. |
 

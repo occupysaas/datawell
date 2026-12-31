@@ -45,9 +45,12 @@ CREATE TABLE statements (
     truncated    boolean NOT NULL DEFAULT false,
     created_at   timestamptz NOT NULL DEFAULT now(),
     seen_at      timestamptz NOT NULL DEFAULT now(), -- renewed by the server that runs it
+    environment  text NOT NULL DEFAULT '', -- where it runs
+    loose        boolean NOT NULL DEFAULT false, -- it was lost, and its work may still go on there
     finished_at  timestamptz
 );
 CREATE INDEX statements_unfinished ON statements (person) WHERE finished_at IS NULL;
+CREATE INDEX statements_loose ON statements (environment) WHERE loose;
 CREATE INDEX statements_created ON statements (created_at);
 CREATE TABLE statement_chunks (
     statement_id text NOT NULL REFERENCES statements ON DELETE CASCADE,

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -142,7 +143,7 @@ func (s *Session) release(ctx context.Context, again bool) (err error) {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	return err
+	return fmt.Errorf("Spark didn't release the session: %v", status.Code(err)) // as in failure
 }
 
 // sweep ends work that outlived its operation. Spark 4.3 prepares parts of a query in
@@ -269,17 +270,21 @@ func (s *Session) execute(ctx context.Context, plan *connect.Plan, rows *reader)
 	operation, ended := uuid(), make(chan end, 1)
 	// Not ctx: Spark has to keep telling when the operation is really over.
 	stream, cut := context.WithCancel(context.WithoutCancel(ctx))
+	stop := sync.OnceFunc(func() { s.stop(stream, cut, operation) })
 	s.ending.Go(func() {
 		defer cut()
 		var e end
-		e.from, e.err = s.follow(stream, operation, plan, rows, func() { s.stop(stream, cut, operation) })
+		e.from, e.err = s.follow(stream, operation, plan, rows, stop)
 		ended <- e
 	})
 	select {
 	case e := <-ended:
 		return e.from, e.err
 	case <-ctx.Done():
-		s.stop(stream, cut, operation)
+		stop()
+		if rows != nil {
+			rows.end()
+		}
 		return nil, context.Cause(ctx)
 	}
 }
@@ -360,6 +365,8 @@ func (s *Session) columns(ctx context.Context, from *connect.Relation) ([]Column
 }
 
 // failure turns an error from Spark into one to show, and the end of a stream into none.
+var sqlState = regexp.MustCompile(`^[0-9A-Z]{5}$`)
+
 func failure(ctx context.Context, err error) error {
 	if isEnd(err) {
 		return nil
@@ -375,7 +382,7 @@ func failure(ctx context.Context, err error) error {
 		return context.Cause(ctx)
 	}
 	if !ok || slices.Contains([]codes.Code{codes.Unavailable, codes.DeadlineExceeded}, st.Code()) {
-		return fmt.Errorf("no answer from Spark: %w", err)
+		return fmt.Errorf("no answer from Spark: %v", st.Code()) // not its words, because this gets into the log
 	}
 	if st.Code() == codes.ResourceExhausted {
 		return ErrTooLarge
@@ -383,7 +390,9 @@ func failure(ctx context.Context, err error) error {
 	e := &Error{Message: st.Message()}
 	for _, d := range st.Details() {
 		if info, ok := d.(*errdetails.ErrorInfo); ok {
-			e.State, e.Class = info.Metadata["sqlState"], info.Metadata["errorClass"]
+			if e.Class = info.Metadata["errorClass"]; sqlState.MatchString(info.Metadata["sqlState"]) {
+				e.State = info.Metadata["sqlState"]
+			}
 		}
 	}
 	e.Message, _, _ = strings.Cut(e.Message, "\n\nJVM stacktrace:")
