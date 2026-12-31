@@ -233,6 +233,13 @@ func TestTheSamePackagesEveryTime(t *testing.T) {
 		t.Errorf("asking for newer ones gives %v", got)
 	}
 
+	list, err := s.Fetch(ctx, from, first)
+	if err != nil || len(list) != 2 || list[0] != (Licence{"bulb", "1.0", "", Unknown}) || list[1].Name != "lamp" {
+		t.Errorf("the licences are %v, %v", list, err)
+	}
+	if given, _ := filepath.Glob(filepath.Join(s.Folder, "env", "*", "*")); given != nil {
+		t.Errorf("somebody got packages before they were given: %v", given)
+	}
 	key, err := s.Give(ctx, from, first, "ada")
 	if err != nil {
 		t.Fatal(err)

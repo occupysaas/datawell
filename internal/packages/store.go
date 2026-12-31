@@ -195,6 +195,37 @@ func (s *Store) Key(all []Package) (string, error) {
 
 var validEnvironment = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
 
+// Fetch gets the packages, if they aren't here, and says which licences they state.
+// Nobody can use them until Give.
+func (s *Store) Fetch(ctx context.Context, from Source, all []Package) (list []Licence, err error) {
+	key, err := s.Key(all)
+	if err != nil {
+		return nil, err
+	}
+	return list, s.alone(ctx, func(work string) error {
+		set, err := s.have(ctx, from, all, work, key)
+		if err != nil {
+			return err
+		}
+		list, err = licences(set, all)
+		return err
+	})
+}
+
+// have returns the folder of a set, and fetches it first if it isn't here.
+func (s *Store) have(ctx context.Context, from Source, all []Package, work, key string) (set string, err error) {
+	set = filepath.Join(s.Folder, "sets", key)
+	if _, err := os.Lstat(set); errors.Is(err, fs.ErrNotExist) {
+		if err := s.fetch(ctx, from, all, work, set); err != nil {
+			return "", err
+		}
+	} else if err != nil {
+		return "", err
+	}
+	now := s.now()
+	return set, os.Chtimes(set, now, now) // when it was last used
+}
+
 // Give puts the packages into an environment's folder, and fetches them first if
 // they aren't here. It returns the name of their folder in there.
 func (s *Store) Give(ctx context.Context, from Source, all []Package, environment string) (key string, err error) {
@@ -213,16 +244,10 @@ func (s *Store) Give(ctx context.Context, from Source, all []Package, environmen
 		if _, err := os.Lstat(filepath.Join(own, key)); err == nil {
 			return nil
 		}
-		set := filepath.Join(s.Folder, "sets", key)
-		if _, err := os.Lstat(set); errors.Is(err, fs.ErrNotExist) {
-			if err := s.fetch(ctx, from, all, work, set); err != nil {
-				return err
-			}
-		} else if err != nil {
+		set, err := s.have(ctx, from, all, work, key)
+		if err != nil {
 			return err
 		}
-		now := s.now()
-		_ = os.Chtimes(set, now, now) // when it was last used
 		// Links take no space, and stay when the shared set goes.
 		linked := filepath.Join(work, "linked")
 		if err := link(set, linked); err != nil {
