@@ -158,16 +158,24 @@ for a in $(addresses "$(server ps -q datawell)"); do
 	python3 -c "import socket; socket.create_connection(('$a', 8081), 5)" || fail "datawell policy port doesn't answer at $a:8081, so this would prove nothing"
 	dw_targets+=("datawell-server=$a=8080" "datawell-policy=$a=8081")
 done
-# Start a second environment so escape.py has its full target list including the-other.
-expect 200 PUT /environments/ben '{"size":"small"}'
-expect "200 {'id': 'ben', 'size': 'small', 'state': 'running'}" wait ben
+# Start a second environment through DataWell (within DATAWELL_RUNNER_MAX=2) so
+# DataWell's Tidy loop does not remove it, and use it as the-other for escape.py.
+id2=$(api --json '{"spark_version":"4.3.x-scala2.13"}' $site/api/2.1/clusters/create | python3 -c 'import json, sys; print(json.load(sys.stdin)["cluster_id"])')
+for _ in $(seq 90); do
+	state2=$(api "$site/api/2.1/clusters/get?cluster_id=$id2" | python3 -c 'import json, sys; print(json.load(sys.stdin)["state"])')
+	[ "$state2" = PENDING ] || break
+	sleep 1
+done
+[ "$state2" = RUNNING ] || fail "the second cluster is $state2"
+[ -n "$(container "$id2-1")" ] || fail "there is no environment for the second cluster"
 dw_also=()
-for c in "$(container "$id-1")" "$(container ben)"; do
+for c in "$(container "$id-1")" "$(container "$id2-1")"; do
 	for a in $(addresses "$c"); do dw_also+=("the-machine=${a%.*}.$((${a##*.} - 3))=$port"); done
 done
-for a in $(addresses "$(container ben)"); do dw_also+=("the-other=$a=15002"); done
+for a in $(addresses "$(container "$id2-1")"); do dw_also+=("the-other=$a=15002"); done
 docker exec -i "$(container "$id-1")" python3 - ${DATAWELL_RUNNER_RUNTIME:+gvisor} "${dw_targets[@]}" "${dw_also[@]}" <isolation/escape.py
-expect 200 DELETE /environments/ben
+api -o /dev/null --json "{\"cluster_id\":\"$id2\"}" $site/api/2.1/clusters/permanent-delete
+[ -z "$(container "$id2-1")" ] || fail "the second environment is still there"
 api -o /dev/null --json "{\"cluster_id\":\"$id\"}" $site/api/2.1/clusters/permanent-delete
 [ -z "$(container "$id-1")" ] || fail "the environment is still there"
 echo "ok    a cluster starts, runs and is deleted"

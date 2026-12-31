@@ -142,6 +142,8 @@ echo "Running Phase 2 (Ben reads table after grant, then deactivated Ben gets no
 run_checker phase2
 
 echo "Step 2: Catalog refuses everything (503) while DataWell is down, then recovers without catalog restart"
+dw_cat_ip_before="$("$CONTAINER_CLI" inspect -f "{{with index .NetworkSettings.Networks \"${ENGINE_PROJ}_catalog\"}}{{.IPAddress}}{{end}}" "${SERVER_PROJ}-datawell-1")"
+echo "datawell IP on ${ENGINE_PROJ}_catalog before restart: ${dw_cat_ip_before}"
 srv stop datawell
 run_checker down
 srv start datawell
@@ -149,6 +151,8 @@ for _ in $(seq 60); do
 	curl -fsS -o /dev/null "http://127.0.0.1:${DATAWELL_C1_PORT:-18999}/healthz" && break
 	sleep 1
 done
+dw_cat_ip_after="$("$CONTAINER_CLI" inspect -f "{{with index .NetworkSettings.Networks \"${ENGINE_PROJ}_catalog\"}}{{.IPAddress}}{{end}}" "${SERVER_PROJ}-datawell-1")"
+echo "datawell IP on ${ENGINE_PROJ}_catalog after restart: ${dw_cat_ip_after}"
 run_checker recovered
 
 echo "Two setups: Moving from standalone Casbin back to OPA preserves existing tables"
