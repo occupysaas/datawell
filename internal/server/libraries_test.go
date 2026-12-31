@@ -70,7 +70,7 @@ func (p *pretendFetcher) Fetch(_ context.Context, _ packages.Source, all []packa
 	}
 	for _, a := range all {
 		l := packages.Licence{Name: a.Name, Version: a.Version, Licence: "MIT", Kind: packages.Open}
-		if strings.HasPrefix(a.Name, "gpl") {
+		if strings.HasPrefix(a.Name, "gpl") || a.Version == "666" {
 			l.Licence, l.Kind = "GPL-3.0-only", packages.Copyleft
 		}
 		list = append(list, l)
@@ -546,6 +546,23 @@ func TestASourceWhosePasswordCantBeRead(t *testing.T) {
 	if len(s.f.asked) != 0 {
 		t.Error("the source was asked without its password")
 	}
+}
+
+func TestAForbiddenUpgrade(t *testing.T) {
+	t.Parallel()
+	s := newLibrarySite(t)
+	id := s.mei.cluster("")
+	s.set("UPDATE library_settings SET refuse_marked = true")
+	s.mei.want(200, "POST", libraryPath+"install", pypi(id, "wick==1", "oil"))
+	s.fill()
+	s.mei.want(200, "POST", clusterPath+"delete", body(id))
+	s.mei.want(200, "POST", libraryPath+"install", pypi(id, "wick==666")) // with another licence
+	s.mei.want(200, "POST", clusterPath+"start", body(id))
+	s.fill()
+	if said := s.want(id, "oil INSTALLED, wick==666 FAILED"); !strings.Contains(said, "wick (GPL-3.0-only)") {
+		t.Errorf("it says %q", said)
+	}
+	s.has(id+"-2", "oil 1.0, wick 1")
 }
 
 func environmentOf(s librarySite, id string) string { return id + "-" + s.p.of(id) }

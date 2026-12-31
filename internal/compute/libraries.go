@@ -445,8 +445,9 @@ func (s *Service) noteFailure(ctx context.Context, t try, why error) error {
 	}
 	err := s.during(ctx, t, func(tx pgx.Tx) error {
 		// Those that the rules forbid fail alone, and the others are tried without them.
-		// What an environment has already stays until it ends.
-		forbidden, err := tx.Exec(ctx, "UPDATE cluster_libraries SET status = 'FAILED', refused = true, message = $3 WHERE cluster_id = $1 AND name = ANY ($2) AND NOT refused AND NOT present", t.id, said.Names, said.Message)
+		// If another version worked before, that one gets a try first. What an environment
+		// has already stays until it ends.
+		forbidden, err := tx.Exec(ctx, "UPDATE cluster_libraries SET status = 'FAILED', refused = status = 'FAILED' OR worked IN ('', asked), message = $3 WHERE cluster_id = $1 AND name = ANY ($2) AND NOT refused AND NOT present", t.id, said.Names, said.Message)
 		if err != nil {
 			return err
 		}
