@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/occupysaas/datawell/internal/access"
 	"github.com/occupysaas/datawell/internal/api/compatible"
@@ -57,7 +58,8 @@ func Stops(ctx context.Context, db access.Querier, person int64, warehouse strin
 		SELECT $1, '{}', name, size, $2, $2, false, warehouse_id FROM warehouses WHERE warehouse_id = $3
 		ON CONFLICT (warehouse_id, person) DO UPDATE SET person = excluded.person RETURNING cluster_id, stops`,
 		strings.ToLower(rand.Text()), person, warehouse).Scan(&id, &stops)
-	if errors.Is(err, pgx.ErrNoRows) {
+	// It can also go just before the new row refers to it.
+	if gone := (*pgconn.PgError)(nil); errors.Is(err, pgx.ErrNoRows) || errors.As(err, &gone) && gone.ConstraintName == "clusters_warehouse_id_fkey" {
 		err = httpapi.Fail(http.StatusNotFound, "The warehouse was deleted.")
 	}
 	return id, stops, err
@@ -199,12 +201,14 @@ func (s *Service) Retire(ctx context.Context, name string, busy func(ctx context
 	return gone && err == nil, err
 }
 
+var errSlow = errors.New("a warehouse took too long to start")
+
 const stop = "wanted = false, stopped_at = now(), ended = '', waiting_since = NULL, waits_first = false"
 
 // wait returns when a cluster runs. It gives up after longestStart, or when the runner
 // doesn't answer.
 func (s *Service) wait(ctx context.Context, id string, stops int) error {
-	ctx, end := context.WithTimeoutCause(ctx, longestStart, failed(errors.New("a warehouse took too long to start")))
+	ctx, end := context.WithTimeoutCause(ctx, longestStart, errSlow)
 	defer end()
 	known := time.Now()
 	for {
@@ -241,6 +245,9 @@ func (s *Service) wait(ctx context.Context, id string, stops int) error {
 		}
 		select {
 		case <-ctx.Done():
+			if errors.Is(context.Cause(ctx), errSlow) {
+				return failed(errSlow)
+			}
 			return context.Cause(ctx)
 		case <-time.After(500 * time.Millisecond):
 		}
