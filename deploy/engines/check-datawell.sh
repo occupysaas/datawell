@@ -133,12 +133,7 @@ run_checker() {
 echo "Running Phase 1 (Steps 2, 5, 6: Spark managed + external tables, staging table, storage places, demoted admin)"
 run_checker phase1
 
-echo "Granting Ben USE_SCHEMA + SELECT on main.sales.managed_orders in catalog_grants"
-read -r ben_id sales_id managed_id <<<"$("$CONTAINER_CLI" run --rm -v "${STATE_VOL}:/tmp:ro" datawell-engines-check:dev python -c 'import json; d=json.load(open("/tmp/state.json")); print(d["ben_id"], d["sales_id"], d["managed_id"])')"
-srv exec -T db psql -U datawell -d datawell -c \
-	"INSERT INTO catalog_grants (securable_type, securable_id, privilege, user_id) VALUES ('schema', '$sales_id', 'USE_SCHEMA', $ben_id), ('table', '$managed_id', 'SELECT', $ben_id);"
-
-echo "Running Phase 2 (Ben reads table after grant, then deactivated Ben gets nothing)"
+echo "Running Phase 2 (Ada shares and stops sharing with Ben, then deactivated Ben gets nothing)"
 run_checker phase2
 
 echo "Step 2: Catalog refuses everything (503) while DataWell is down, then recovers without catalog restart"

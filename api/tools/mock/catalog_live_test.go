@@ -207,6 +207,28 @@ func TestDatabricksSDKGoCatalog(t *testing.T) {
 		t.Fatalf("GenerateTemporaryTableCredentials = (%+v, %v)", creds, err)
 	}
 
+	// Grants: Update, Get, GetEffective.
+	const orders = "sdk_cat.sdk_sch.orders"
+	changed, err := w.Grants.Update(ctx, catalog.UpdatePermissions{SecurableType: "TABLE", FullName: orders, Changes: []catalog.PermissionsChange{
+		{Principal: "account users", Add: []catalog.Privilege{catalog.PrivilegeSelect, catalog.PrivilegeModify}},
+	}})
+	if err != nil || len(changed.PrivilegeAssignments) != 1 {
+		t.Fatalf("Grants.Update = (%+v, %v)", changed, err)
+	}
+	if _, err := w.Grants.Update(ctx, catalog.UpdatePermissions{SecurableType: "TABLE", FullName: orders, Changes: []catalog.PermissionsChange{
+		{Principal: "account users", Remove: []catalog.Privilege{catalog.PrivilegeModify}},
+	}}); err != nil {
+		t.Fatalf("Grants.Update: %v", err)
+	}
+	granted, err := w.Grants.GetBySecurableTypeAndFullName(ctx, "TABLE", orders)
+	if err != nil || len(granted.PrivilegeAssignments) != 1 || len(granted.PrivilegeAssignments[0].Privileges) != 1 || granted.PrivilegeAssignments[0].Privileges[0] != catalog.PrivilegeSelect {
+		t.Fatalf("Grants.Get = (%+v, %v)", granted, err)
+	}
+	effective, err := w.Grants.GetEffectiveBySecurableTypeAndFullName(ctx, "TABLE", orders)
+	if err != nil || len(effective.PrivilegeAssignments) != 1 {
+		t.Fatalf("Grants.GetEffective = (%+v, %v)", effective, err)
+	}
+
 	// 5. Delete table -> schema -> catalog.
 	if err := w.Tables.DeleteByFullName(ctx, "sdk_cat.sdk_sch.orders"); err != nil {
 		t.Fatalf("Tables.Delete: %v", err)

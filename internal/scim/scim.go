@@ -731,6 +731,7 @@ func (s *Service) remove(w http.ResponseWriter, r *http.Request, u auth.User, k 
 			"DELETE FROM group_members WHERE user_id = $1",
 			"DELETE FROM entitlements WHERE user_id = $1",
 			"DELETE FROM object_grants WHERE user_id = $1 AND level <> 'IS_OWNER'",
+			"DELETE FROM catalog_grants WHERE user_id = $1",
 			"DELETE FROM oidc_links WHERE user_id = $1",
 		} {
 			if _, err := tx.Exec(ctx, sql, id); err != nil {

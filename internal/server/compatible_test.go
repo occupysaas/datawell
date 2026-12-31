@@ -85,6 +85,10 @@ var built = map[string]string{ // who may use it: everyone, admins, whoever may 
 	"GET /api/2.1/unity-catalog/tables/{full_name}/exists":    "everyone",
 	"GET /api/2.1/unity-catalog/table-summaries":              "everyone",
 	"POST /api/2.0/unity-catalog/temporary-table-credentials": "everyone",
+
+	"GET /api/2.1/unity-catalog/permissions/{securable_type}/{full_name}":           "everyone",
+	"PATCH /api/2.1/unity-catalog/permissions/{securable_type}/{full_name}":         "everyone",
+	"GET /api/2.1/unity-catalog/effective-permissions/{securable_type}/{full_name}": "everyone",
 }
 
 func init() {

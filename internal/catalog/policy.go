@@ -123,8 +123,8 @@ func (c *Client) Allow(ctx context.Context, in opaInput) (bool, error) {
 	}
 
 	// 6. Tables have a special rule for unfinalized staging tables: only an
-	// owner of the catalog or schema above may touch an unfinished table. If
-	// the table is not present in the schema's list, skip catalog_grants too.
+	// owner of the catalog or schema above, or someone with MANAGE on it, may touch an
+	// unfinished table.
 	if resType == "table" {
 		return c.allowTable(ctx, acct.ID, expectedEmail, in.Resource, priv)
 	}
@@ -133,6 +133,10 @@ func (c *Client) Allow(ctx context.Context, in opaInput) (bool, error) {
 	// OWNER is never granted via catalog_grants (only ownership determines OWNER).
 	if priv != "OWNER" {
 		granted, err := c.hasGrant(ctx, acct.ID, in.Resource, priv)
+		if err == nil && granted && priv == "CREATE_TABLE" {
+			// Without MANAGE they couldn't finish it (see allowTable), so don't let them start.
+			granted, err = c.hasGrant(ctx, acct.ID, in.Resource, "MANAGE")
+		}
 		if err != nil {
 			return false, err
 		}
@@ -188,7 +192,7 @@ func (c *Client) hasGrant(ctx context.Context, userID int64, res opaResource, pr
 			FROM catalog_grants g
 			JOIN unnest($2::text[], $3::text[]) AS t(securable_type, securable_id)
 			  ON g.securable_type = t.securable_type AND g.securable_id = t.securable_id
-			WHERE (g.privilege = $4 OR g.privilege = 'ALL_PRIVILEGES')
+			WHERE (g.privilege = $4 OR g.privilege = 'ALL_PRIVILEGES' AND $4 NOT IN ('MANAGE', 'READ_METADATA'))
 			  AND (g.user_id = $1 OR g.group_id IN (SELECT group_id FROM group_people WHERE user_id = $1))
 		)`, userID, types, ids, priv).Scan(&granted)
 	return granted, err
@@ -245,11 +249,23 @@ func (c *Client) allowTable(ctx context.Context, userID int64, personEmail strin
 	if catalogName == "" || schemaName == "" || res.ID == "" {
 		return false, nil
 	}
-	// Check whether the table is finalized in the schema's list. If it is not
-	// listed (unfinished staging table), refuse without consulting grants.
+	// Check whether the table is finalized in the schema's list. The question about an
+	// unfinished one doesn't say who made it. So only someone with MANAGE above it, who
+	// could give themselves every right there, may use rights from above on it.
 	owner, exists, err := c.tableOwnerByID(ctx, catalogName, schemaName, res.ID)
-	if err != nil || !exists {
+	if err != nil {
 		return false, err
+	}
+	if !exists {
+		if priv == "OWNER" {
+			return false, nil
+		}
+		above := opaResource{Type: "schema", ID: schemaID, Parents: []opaResource{{Type: "catalog", ID: catalogID}}}
+		manages, err := c.hasGrant(ctx, userID, above, "MANAGE")
+		if err != nil || !manages {
+			return false, err
+		}
+		return c.hasGrant(ctx, userID, above, priv)
 	}
 	if owner != "" && strings.EqualFold(owner, personEmail) {
 		return true, nil

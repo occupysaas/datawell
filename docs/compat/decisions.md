@@ -73,7 +73,7 @@ Where the [permitted sources](../../CLEAN_ROOM.md#permitted-sources) leave somet
 | Matching people in the catalog | Strictly by DataWell's numeric `user_id` stored as `external_id`. Before exchanging a token, DataWell reads the catalog account for that address and refuses if `external_id` differs. Service accounts use `<application_id>@service.invalid`, and no ordinary account may use `@service.invalid` or `admin`. |
 | Invisible catalogs, schemas and tables | Return `404` (`RESOURCE_DOES_NOT_EXIST`) on reads, changes, deletes, parent-scoped lists and temporary table credentials, and `table_exists: false` on `tables/{full_name}/exists`. Visible objects without sufficient rights return `403`. |
 | Default catalog access | Everyone has `USE_CATALOG` on `main`, and sees nothing inside unless owned or granted. Administrators can do everything and lose access on the next request when administrator status is removed. Owning a table does not include `USE_SCHEMA` or `USE_CATALOG`. |
-| Creating tables through the API | Only `EXTERNAL` tables, by administrators, with `storage_location` inside a registered external location and not overlapping any existing catalog, schema or table. `MANAGED` tables are created from Spark (which requires owning the schema or being an administrator). |
+| Creating tables through the API | Only `EXTERNAL` tables, by administrators, with `storage_location` inside a registered external location and not overlapping any existing catalog, schema or table. `MANAGED` tables are created from Spark (which requires owning the schema, being an administrator, or `MANAGE` with `CREATE_TABLE`). |
 | `columns` and `comment` on table creation | `columns` may be omitted for `DELTA` tables (sent as `[]` to Unity Catalog). `comment` is refused by name because it is not in the compatible request contract. |
 | Updating a table | Owner changes only; returns `{}` to match the compatible contract. |
 | Unsupported fields vs detail switches | Behavior-changing fields Unity Catalog 0.8.0 does not honor (`connection_name`, `provider_name`, `share_name`, `options`, `isolation_mode`, `enable_predictive_optimization`, `custom_max_retention_hours`, `managed_encryption_settings`, `secret_storage`) are refused by name (`400`). Read switches that only add optional detail (`include_browse`, `include_unbound`, `include_delta_metadata`, `include_manifest_capabilities`) are ignored. |
@@ -81,7 +81,23 @@ Where the [permitted sources](../../CLEAN_ROOM.md#permitted-sources) leave somet
 | `table-summaries` | Implemented by DataWell over visible schemas and tables, sorted by schema then table, with SQL `LIKE` matching (`%`, `_`, `\` escape) and cursor pagination (`max_results <= 100`). |
 | Temporary table credentials | Compatible endpoint `/api/2.0/unity-catalog/temporary-table-credentials` is forwarded to Unity Catalog's `/api/2.1/unity-catalog/temporary-table-credentials`. |
 | Ownership lookup cache | Table owners are listed once per schema as `datawell@service.invalid` and cached for 5 seconds; changes made through DataWell invalidate the cache immediately. |
-| Catalog not configured | All 20 catalog operations return `503 TEMPORARILY_UNAVAILABLE` with a clear message; `/.well-known/openid-configuration` stays `404`. |
+| Catalog not configured | All catalog operations return `503 TEMPORARILY_UNAVAILABLE` with a clear message; `/.well-known/openid-configuration` stays `404`. |
+
+## Table permissions (C2)
+
+| What | DataWell |
+|---|---|
+| Who may share | The owner of a thing or of something above it, whoever has `MANAGE` on either, and administrators. |
+| `ALL_PRIVILEGES` | Every right except `MANAGE`. Someone who has it can't share. |
+| `MANAGE` | Share, change, delete and give away. Reading isn't included, but the holder can give themselves `SELECT`, which the history shows. |
+| `CREATE_TABLE` | Refused for someone without `MANAGE` on the same schema or catalog. The catalog doesn't say who made an unfinished table, so others could open it. |
+| Rights that DataWell doesn't have, such as `BROWSE` | Refused by name. |
+| The catalog `main` | Everyone has `USE_CATALOG`, shown for `account users`. It can't be removed. |
+| Names for everyone | `account users` and `users`. Answers say `account users`. |
+| Who sees rights | Whoever may share sees all. Others who may see the thing see their own and those of their groups. |
+| Removing a right that isn't there | Fine. One that comes from above stays, and the effective list says where from. |
+| `max_results` for grants | Counts people and groups, not rights. Without it, all are returned. |
+| A removed account | Loses its rights, also if it is made again. |
 
 ## Notifications (N1)
 

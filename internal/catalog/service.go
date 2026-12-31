@@ -20,7 +20,7 @@ import (
 	"github.com/occupysaas/datawell/internal/httpapi"
 )
 
-// Service answers the 20 compatible Unity Catalog operations in C1.
+// Service answers the compatible Unity Catalog operations of C1 and C2.
 type Service struct {
 	DB     *pgxpool.Pool
 	Auth   *auth.Service
@@ -33,7 +33,7 @@ var errCatalogNotConfigured = &httpapi.Error{
 	Message: "The catalog is not set up on this server.",
 }
 
-// Routes registers all 20 C1 Unity Catalog operations on mux.
+// Routes registers the operations on mux.
 func (s *Service) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/2.1/unity-catalog/metastore_summary", s.Auth.Require(s.metastoreSummary))
 	mux.HandleFunc("GET /api/2.1/unity-catalog/current-metastore-assignment", s.Auth.Require(s.metastoreCurrent))
@@ -57,6 +57,10 @@ func (s *Service) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("PATCH /api/2.1/unity-catalog/tables/{full_name}", s.Auth.Require(s.updateTable))
 	mux.HandleFunc("DELETE /api/2.1/unity-catalog/tables/{full_name}", s.Auth.Require(s.deleteTable))
 	mux.HandleFunc("GET /api/2.1/unity-catalog/table-summaries", s.Auth.Require(s.listTableSummaries))
+
+	mux.HandleFunc("GET /api/2.1/unity-catalog/permissions/{securable_type}/{full_name}", s.Auth.Require(s.getGrants))
+	mux.HandleFunc("PATCH /api/2.1/unity-catalog/permissions/{securable_type}/{full_name}", s.Auth.Require(s.updateGrants))
+	mux.HandleFunc("GET /api/2.1/unity-catalog/effective-permissions/{securable_type}/{full_name}", s.Auth.Require(s.getEffectiveGrants))
 
 	mux.HandleFunc("POST /api/2.0/unity-catalog/temporary-table-credentials", s.Auth.Require(s.temporaryTableCredentials))
 }
@@ -145,62 +149,17 @@ func validateObjectName(field, v string) error {
 }
 
 // authorizeOwnerChange verifies that the caller can see the target object and
-// is authorized to change its owner (active administrator, owner of the object,
-// or owner of an ancestor) BEFORE looking up or provisioning the requested new
+// is authorized to change its owner (active administrator, owner of the object or
+// of an ancestor, or a holder of MANAGE) BEFORE looking up or provisioning the requested new
 // owner in Unity Catalog SCIM.
-func (s *Service) authorizeOwnerChange(ctx context.Context, u auth.User, tok, kind, path string) error {
-	status, raw, err := s.Client.doRaw(ctx, http.MethodGet, path, tok, nil)
+func (s *Service) authorizeOwnerChange(ctx context.Context, u auth.User, kind, name string) error {
+	up, err := s.find(ctx, u, kind, name)
 	if err != nil {
 		return err
 	}
-	if status == http.StatusForbidden || status == http.StatusNotFound {
-		return errObjectNotFound
-	}
-	if status != http.StatusOK {
-		return s.Client.translateError(kind+".Update", status, raw)
-	}
-	acct, ok, err := s.Client.loadAccount(ctx, u.ID)
-	if err != nil {
+	may, err := s.Client.mayShare(ctx, u.ID, up)
+	if err != nil || may {
 		return err
-	}
-	if !ok || !acct.Active || acct.Removed {
-		return httpapi.Fail(http.StatusUnauthorized, "Sign in, or send an email address and API token that work.")
-	}
-	if acct.Administrator {
-		return nil
-	}
-	callerEmail, err := acct.catalogEmail()
-	if err != nil {
-		return err
-	}
-	var obj struct {
-		Owner       string `json:"owner"`
-		CatalogName string `json:"catalog_name"`
-		SchemaName  string `json:"schema_name"`
-	}
-	if err := json.Unmarshal(raw, &obj); err != nil {
-		return err
-	}
-	if obj.Owner != "" && strings.EqualFold(obj.Owner, callerEmail) {
-		return nil
-	}
-	if obj.CatalogName != "" {
-		owner, err := s.Client.catalogOwnerByName(ctx, obj.CatalogName)
-		if err != nil {
-			return err
-		}
-		if owner != "" && strings.EqualFold(owner, callerEmail) {
-			return nil
-		}
-	}
-	if kind == "table" && obj.CatalogName != "" && obj.SchemaName != "" {
-		owner, err := s.Client.schemaOwnerByName(ctx, obj.CatalogName, obj.SchemaName)
-		if err != nil {
-			return err
-		}
-		if owner != "" && strings.EqualFold(owner, callerEmail) {
-			return nil
-		}
 	}
 	return &httpapi.Error{Status: http.StatusForbidden, Code: "PERMISSION_DENIED", Message: "You do not have permission for this operation."}
 }
@@ -468,7 +427,7 @@ func (s *Service) updateCatalog(w http.ResponseWriter, r *http.Request, u auth.U
 		if strings.TrimSpace(*in.Owner) == "" {
 			return httpapi.Fail(http.StatusBadRequest, "owner must not be empty.")
 		}
-		if err := s.authorizeOwnerChange(r.Context(), u, tok, "catalog", path); err != nil {
+		if err := s.authorizeOwnerChange(r.Context(), u, "catalog", name); err != nil {
 			return err
 		}
 		catEmail, err := s.ensureOwnerProvisioned(r.Context(), *in.Owner)
@@ -706,7 +665,7 @@ func (s *Service) updateSchema(w http.ResponseWriter, r *http.Request, u auth.Us
 		if strings.TrimSpace(*in.Owner) == "" {
 			return httpapi.Fail(http.StatusBadRequest, "owner must not be empty.")
 		}
-		if err := s.authorizeOwnerChange(r.Context(), u, tok, "schema", path); err != nil {
+		if err := s.authorizeOwnerChange(r.Context(), u, "schema", fullName); err != nil {
 			return err
 		}
 		catEmail, err := s.ensureOwnerProvisioned(r.Context(), *in.Owner)
@@ -979,7 +938,7 @@ func (s *Service) updateTable(w http.ResponseWriter, r *http.Request, u auth.Use
 		return httpapi.Fail(http.StatusBadRequest, "owner is required.")
 	}
 	path := ucPrefix + "/tables/" + url.PathEscape(fullName)
-	if err := s.authorizeOwnerChange(r.Context(), u, tok, "table", path); err != nil {
+	if err := s.authorizeOwnerChange(r.Context(), u, "table", fullName); err != nil {
 		return err
 	}
 	catEmail, err := s.ensureOwnerProvisioned(r.Context(), *in.Owner)

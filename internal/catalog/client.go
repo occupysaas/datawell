@@ -814,17 +814,6 @@ func (c *Client) catalogOwnerByID(ctx context.Context, id string) (string, error
 	return data.byID[id], nil
 }
 
-func (c *Client) catalogOwnerByName(ctx context.Context, name string) (string, error) {
-	if name == "" {
-		return "", nil
-	}
-	data, err := c.loadCatalogOwners(ctx)
-	if err != nil {
-		return "", err
-	}
-	return data.byName[name], nil
-}
-
 func (c *Client) loadSchemaOwners(ctx context.Context, catalogName string) (ownerMaps, error) {
 	now := c.now()
 	c.ownerMu.Lock()
@@ -869,17 +858,6 @@ func (c *Client) schemaOwnerByID(ctx context.Context, catalogName, schemaID stri
 		return "", err
 	}
 	return data.byID[schemaID], nil
-}
-
-func (c *Client) schemaOwnerByName(ctx context.Context, catalogName, schemaName string) (string, error) {
-	if catalogName == "" || schemaName == "" {
-		return "", nil
-	}
-	data, err := c.loadSchemaOwners(ctx, catalogName)
-	if err != nil {
-		return "", err
-	}
-	return data.byName[schemaName], nil
 }
 
 // tableOwnerByID reads the owners of all finalized tables in (catalogName, schemaName)
