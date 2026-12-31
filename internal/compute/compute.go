@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"slices"
 	"strconv"
@@ -43,6 +44,8 @@ type Runner interface {
 	List(ctx context.Context) ([]runner.Environment, error)
 	Start(ctx context.Context, id, size string) (runner.Environment, error)
 	Stop(ctx context.Context, id string) error
+	// Dial connects to Spark in one. Trust nothing that comes from it.
+	Dial(ctx context.Context, id string) (net.Conn, error)
 }
 
 // Service answers the operations for clusters.
@@ -331,7 +334,8 @@ type cluster struct {
 	Ended               string
 	Run                 int
 	IdleMinutes         *int
-	Waits, Waited       bool // for room, and for too long
+	Waits, Waited       bool   // for room, and for too long
+	Warehouse           string // empty for an ordinary one
 }
 
 // environment is what the runner calls one. Each start has a name of its own, so
@@ -348,7 +352,7 @@ func clusterOf(environment string) string {
 
 const selectClusters = `SELECT c.cluster_id, c.name, c.size, c.spec, c.person, coalesce(p.email::text, p.application_id::text, ''),
 		coalesce(m.email::text, m.application_id::text, ''), p.active, c.wanted, c.created_at, c.started_at, c.stopped_at, c.ended, c.run,
-		c.idle_minutes, c.waiting_since IS NOT NULL, coalesce(c.waiting_since < now() - ` + longestWait + `, false)
+		c.idle_minutes, c.waiting_since IS NOT NULL, coalesce(c.waiting_since < now() - ` + longestWait + `, false), coalesce(c.warehouse_id, '')
 	FROM clusters c JOIN users p ON p.user_id = c.person JOIN users m ON m.user_id = c.creator WHERE `
 
 func read(ctx context.Context, db access.Querier, where string, args ...any) ([]cluster, error) {
@@ -416,6 +420,28 @@ func millis(t *time.Time) *int64 {
 	return new(t.UnixMilli())
 }
 
+// reason says why a cluster doesn't run: a code and a sentence.
+func (c cluster) reason() (reason, message string) {
+	reason = "USER_REQUEST"
+	switch {
+	case c.Wanted, c.Ended == "lost":
+		reason, message = "DRIVER_UNREACHABLE", "It ended by itself, for example because it ran out of memory."
+	case c.Ended == "account":
+		message = "The account of the person who uses it was turned off."
+	case c.Ended == "rights":
+		message = "The person who uses it lost their permission while it waited for room."
+	case c.Ended == "idle":
+		reason, message = "INACTIVITY", "Nobody used it for a while."
+	case c.Ended == "room":
+		reason, message = "INACTIVITY", "Nobody used it for 10 minutes or more, and someone else needed the room."
+	case c.Ended == "queue":
+		reason, message = "CLUSTER_OPERATION_TIMEOUT", "There was no room for it within 30 minutes. Start it again to try once more."
+	case c.Ended == "size":
+		reason, message = "INVALID_ARGUMENT", "This server is too small for its size."
+	}
+	return reason, message
+}
+
 func (s *Service) answer(c cluster, states map[string]string) map[string]any {
 	minutes := s.IdleMinutes
 	if c.IdleMinutes != nil {
@@ -439,23 +465,7 @@ func (s *Service) answer(c cluster, states map[string]string) map[string]any {
 		out["state_message"] = "It waits for room, because no more clusters fit on this server now."
 	}
 	if state == compatible.ComputeStateTERMINATED {
-		reason, message := "USER_REQUEST", ""
-		switch {
-		case c.Wanted, c.Ended == "lost":
-			reason, message = "DRIVER_UNREACHABLE", "It ended by itself, for example because it ran out of memory."
-		case c.Ended == "account":
-			message = "The account of the person who uses it was turned off."
-		case c.Ended == "rights":
-			message = "The person who uses it lost their permission while it waited for room."
-		case c.Ended == "idle":
-			reason, message = "INACTIVITY", "Nobody used it for a while."
-		case c.Ended == "room":
-			reason, message = "INACTIVITY", "Nobody used it for 10 minutes or more, and someone else needed the room."
-		case c.Ended == "queue":
-			reason, message = "CLUSTER_OPERATION_TIMEOUT", "There was no room for it within 30 minutes. Start it again to try once more."
-		case c.Ended == "size":
-			reason, message = "INVALID_ARGUMENT", "This server is too small for its size."
-		}
+		reason, message := c.reason()
 		out["state_message"] = message
 		out["termination_reason"] = map[string]any{"code": reason}
 		if c.Stopped != nil {

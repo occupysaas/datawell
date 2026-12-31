@@ -11,10 +11,10 @@ import (
 
 func isEnd(err error) bool { return errors.Is(err, io.EOF) }
 
-// reader collects rows of text.
+// reader hands over rows of text.
 type reader struct {
-	columns, bytes, used int
-	rows                 [][]*string
+	columns int
+	each    func(row []*string) error
 }
 
 // column names a type as the compatible API does.

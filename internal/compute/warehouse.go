@@ -1,0 +1,171 @@
+package compute
+
+import (
+	"context"
+	"crypto/rand"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/occupysaas/datawell/internal/access"
+	"github.com/occupysaas/datawell/internal/api/compatible"
+	"github.com/occupysaas/datawell/internal/httpapi"
+)
+
+// Behind a warehouse, everyone has a cluster of their own, because Spark has no sign-in
+// and people must not share one. It has no row in objects, so the operations for
+// clusters never find it. The rights are those of the warehouse.
+
+// Warehouses is their kind of object.
+const Warehouses = "warehouses"
+
+// MayQuery says whether someone may run SQL in a warehouse.
+func MayQuery(ctx context.Context, db access.Querier, person int64, warehouse string) error {
+	if err := access.Check(ctx, db, person, Warehouses, warehouse, compatible.IamPermissionLevelCANUSE); err != nil {
+		return err
+	}
+	ok, err := access.Entitled(ctx, db, person, "databricks-sql-access")
+	if err == nil && !ok {
+		err = httpapi.Fail(http.StatusForbidden, "You may not run SQL. An administrator can allow it for you or your group.")
+	}
+	return err
+}
+
+func mayRun(ctx context.Context, db access.Querier, person int64, id, warehouse string) error {
+	if warehouse != "" {
+		return MayQuery(ctx, db, person, warehouse)
+	}
+	return access.Check(ctx, db, person, clusters, id, attach)
+}
+
+// Open starts someone's own cluster behind a warehouse, unless it runs or waits already.
+func (s *Service) Open(ctx context.Context, person int64, warehouse string) (id string, err error) {
+	if err := MayQuery(ctx, s.DB, person, warehouse); err != nil {
+		return "", err
+	}
+	if err := s.ready(); err != nil {
+		return "", err
+	}
+	if err := s.DB.QueryRow(ctx, `INSERT INTO clusters (cluster_id, spec, name, size, person, creator, wanted, warehouse_id)
+		SELECT $1, '{}', name, size, $2, $2, false, warehouse_id FROM warehouses WHERE warehouse_id = $3
+		ON CONFLICT (warehouse_id, person) DO UPDATE SET person = excluded.person RETURNING cluster_id`,
+		strings.ToLower(rand.Text()), person, warehouse).Scan(&id); err != nil {
+		return "", err
+	}
+	next := ""
+	if err := s.alone(ctx, id, func(ctx context.Context, db *pgxpool.Conn) error {
+		states := s.states(ctx)
+		if states == nil {
+			return failed(context.DeadlineExceeded)
+		}
+		if err := pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+			if err := MayQuery(ctx, tx, person, warehouse); err != nil { // it can have changed while this waited
+				return err
+			}
+			found, err := read(ctx, tx, "c.cluster_id = $1", id)
+			if err != nil {
+				return err
+			}
+			if len(found) == 0 {
+				return httpapi.Fail(http.StatusNotFound, "The warehouse was deleted.")
+			}
+			if found[0].state(states) != compatible.ComputeStateTERMINATED {
+				return nil
+			}
+			var size string
+			if err := tx.QueryRow(ctx, "UPDATE clusters c SET run = run + 1, name = w.name, size = w.size, idle_minutes = w.idle_minutes, "+
+				enqueue+" FROM warehouses w WHERE c.cluster_id = $1 AND w.warehouse_id = c.warehouse_id RETURNING c.size", id, false).Scan(&size); err != nil {
+				return err
+			}
+			if err := s.fits(ctx, size); err != nil {
+				return err
+			}
+			next = environment(id, found[0].Run+1)
+			return event(ctx, tx, id, "STARTING", person)
+		}); err != nil || next == "" {
+			return err
+		}
+		return s.vacate(ctx, db, id)
+	}); err != nil || next == "" {
+		return id, err
+	}
+	return id, s.admit(ctx, next)
+}
+
+// Ready is Open, and waits until the cluster runs.
+func (s *Service) Ready(ctx context.Context, person int64, warehouse string) (id string, err error) {
+	if id, err = s.Open(ctx, person, warehouse); err != nil {
+		return "", err
+	}
+	for {
+		found, err := read(ctx, s.DB, "c.cluster_id = $1", id)
+		if err != nil {
+			return "", err
+		}
+		if len(found) == 0 {
+			return "", httpapi.Fail(http.StatusNotFound, "The warehouse was deleted.")
+		}
+		switch found[0].state(s.states(ctx)) {
+		case compatible.ComputeStateRUNNING:
+			return id, nil
+		case compatible.ComputeStateTERMINATED:
+			_, why := found[0].reason()
+			if why == "" {
+				why = "It was stopped."
+			}
+			return "", &httpapi.Error{Status: http.StatusBadRequest, Code: "INVALID_STATE", Message: "The warehouse didn't start. " + why}
+		}
+		select {
+		case <-ctx.Done():
+			return "", context.Cause(ctx)
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+}
+
+// Own says how someone's own clusters are, by warehouse. One that isn't there never
+// started. Nobody else's code runs in them.
+func (s *Service) Own(ctx context.Context, person int64) (map[string]compatible.ComputeState, error) {
+	found, err := read(ctx, s.DB, "c.warehouse_id IS NOT NULL AND c.person = $1", person)
+	if err != nil {
+		return nil, err
+	}
+	out, states := map[string]compatible.ComputeState{}, s.states(ctx)
+	for _, c := range found {
+		out[c.Warehouse] = c.state(states)
+	}
+	return out, nil
+}
+
+// Behind lists the clusters of a warehouse: someone's own, or everyone's for 0.
+func (s *Service) Behind(ctx context.Context, warehouse string, person int64) ([]string, error) {
+	rows, err := s.DB.Query(ctx, "SELECT cluster_id FROM clusters WHERE warehouse_id = $1 AND ($2::bigint = 0 OR person = $2)", warehouse, person)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// Close stops clusters from Behind, also after their warehouse was deleted. user is
+// whoever asked for it.
+func (s *Service) Close(ctx context.Context, user int64, ids []string) error {
+	for _, id := range ids {
+		if err := s.alone(ctx, id, func(ctx context.Context, db *pgxpool.Conn) error {
+			if err := pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+				done, err := tx.Exec(ctx, "UPDATE clusters SET wanted = false, stopped_at = now(), ended = '', waiting_since = NULL, waits_first = false WHERE cluster_id = $1 AND wanted", id)
+				if err != nil || done.RowsAffected() == 0 {
+					return err
+				}
+				return event(ctx, tx, id, "TERMINATING", user)
+			}); err != nil {
+				return err
+			}
+			return s.end(ctx, id)
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}

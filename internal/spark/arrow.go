@@ -197,11 +197,6 @@ func (r *reader) batch(about flat, table int, body []byte) error {
 	if rows == 0 {
 		return nil
 	}
-	// This many are counted before there is room made for them.
-	if r.columns > (r.bytes-r.used)/8/rows {
-		return ErrTooLarge
-	}
-	r.used += 8 * r.columns * rows
 	all := make([]texts, r.columns)
 	for i := range all {
 		if n, ok := about.size(nodes + 16*i); !ok || n != rows {
@@ -223,22 +218,21 @@ func (r *reader) batch(about flat, table int, body []byte) error {
 			return errInvalid
 		}
 	}
+	row := make([]*string, r.columns)
 	for i := range rows {
-		row := make([]*string, r.columns)
 		for j, t := range all {
 			value, null, ok := t.value(i)
 			if !ok {
 				return errInvalid
 			}
-			if null {
+			if row[j] = nil; null {
 				continue
-			}
-			if r.used += len(value); r.used > r.bytes {
-				return ErrTooLarge
 			}
 			row[j] = new(strings.ToValidUTF8(string(value), "\uFFFD"))
 		}
-		r.rows = append(r.rows, row)
+		if err := r.each(row); err != nil {
+			return err
+		}
 	}
 	return nil
 }

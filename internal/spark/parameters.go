@@ -65,15 +65,16 @@ func (s *Session) arguments(ctx context.Context, all []Parameter) (map[string]*c
 		case *connect.DataType_Binary_:
 			converted = call("base64", converted)
 		}
-		rows := reader{columns: 1, bytes: largestMessage}
+		given, v := 0, (*string)(nil)
+		rows := reader{columns: 1, each: func(row []*string) error { given, v = given+1, row[0]; return nil }}
 		if _, err := s.execute(ctx, relation(one(cast(converted, "STRING"))), &rows); err != nil {
 			return nil, err
 		}
-		if len(rows.rows) != 1 {
+		if given != 1 {
 			return nil, fmt.Errorf("Spark gave no value for a parameter")
 		}
 		l := &connect.Expression_Literal{LiteralType: &connect.Expression_Literal_Null{Null: exact}}
-		if v := rows.rows[0][0]; v != nil {
+		if v != nil {
 			if l, err = finished(exact, *v); err != nil {
 				return nil, &Error{State: "42K08", Message: fmt.Sprintf("The parameter %s can't be %s: %v", p.Name, kind, err)}
 			}

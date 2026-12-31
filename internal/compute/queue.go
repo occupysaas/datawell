@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/occupysaas/datawell/internal/access"
 	"github.com/occupysaas/datawell/internal/httpapi"
 	"github.com/occupysaas/datawell/internal/runner"
 )
@@ -135,7 +134,7 @@ func (s *Service) open(ctx context.Context, db *pgxpool.Conn, id string, since t
 	c := found[0]
 	// Much can have changed while it waited.
 	why := ""
-	switch err := access.Check(ctx, db, c.Person, clusters, id, attach); {
+	switch err := mayRun(ctx, db, c.Person, id, c.Warehouse); {
 	case !c.Active:
 		why = "account"
 	case c.Waited:
@@ -235,11 +234,16 @@ var (
 )
 
 func (s *Service) use(ctx context.Context, person int64, id string, every time.Duration) (context.Context, string, func(), error) {
-	if err := access.Check(ctx, s.DB, person, clusters, id, attach); err != nil {
+	var warehouse string
+	err := s.DB.QueryRow(ctx, "SELECT coalesce(warehouse_id, '') FROM clusters WHERE cluster_id = $1", id).Scan(&warehouse)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, "", nil, err
+	}
+	if err := mayRun(ctx, s.DB, person, id, warehouse); err != nil {
 		return nil, "", nil, err
 	}
 	var run int
-	err := s.DB.QueryRow(ctx, `UPDATE clusters SET used_at = now() WHERE cluster_id = $1 AND person = $2 AND wanted AND waiting_since IS NULL
+	err = s.DB.QueryRow(ctx, `UPDATE clusters SET used_at = now() WHERE cluster_id = $1 AND person = $2 AND wanted AND waiting_since IS NULL
 		AND EXISTS (SELECT FROM users WHERE user_id = $2 AND active) RETURNING run`, id, person).Scan(&run)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = &httpapi.Error{Status: http.StatusBadRequest, Code: "INVALID_STATE", Message: "The cluster doesn't run, or someone else uses it."}

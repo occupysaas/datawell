@@ -157,8 +157,6 @@ func TestPretend(t *testing.T) {
 		"cut off":        {&pretend{fields: 1, send: sends(good[:len(good)/2])}, 0, "invalid"},
 		"other columns":  {&pretend{fields: 1, send: sends(arrowOf(t, textColumn("a"), 2))}, 0, "other columns"},
 		"not text":       {&pretend{fields: 1, send: sends(arrowOf(t, numbers.NewArray(), 1))}, 0, "something else"},
-		"too much":       {&pretend{fields: 1, send: sends(good, arrowOf(t, textColumn(strings.Repeat("x", 2000)), 1))}, 0, ErrTooLarge.Error()},
-		"many empties":   {&pretend{fields: 1, send: sends(arrowOf(t, textColumn(make([]string, 1000)...), 1))}, 0, ErrTooLarge.Error()},
 		"a huge message": {&pretend{fields: 1, send: sends(make([]byte, largestMessage+1))}, 0, ErrTooLarge.Error()},
 		"no result":      {&pretend{command: func() error { return nil }}, 0, "no result"},
 		"an error":       {&pretend{command: func() error { return status.Error(codes.Internal, "[SOME_CLASS] <b>no</b>") }}, 0, "<b>no</b>"},
@@ -166,7 +164,7 @@ func TestPretend(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			s := c.p.open(t)
-			got, err := s.Run(t.Context(), Statement{SQL: "SELECT 1", Bytes: 1000})
+			got, err := collect(t.Context(), s, Statement{SQL: "SELECT 1"})
 			if c.wrong == "" && err != nil || c.wrong != "" && (err == nil || !strings.Contains(err.Error(), c.wrong)) || len(got.Rows) != c.rows {
 				t.Errorf("gives %d rows, %v", len(got.Rows), err)
 			}
@@ -193,10 +191,11 @@ func FuzzRead(f *testing.F) {
 		f.Add(good[:at])
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
-		r := reader{columns: 2, bytes: 1000}
+		rows := 0
+		r := reader{columns: 2, each: func([]*string) error { rows++; return nil }}
 		_ = r.read(data)
-		if len(r.rows) > 1000 {
-			t.Errorf("%d rows", len(r.rows))
+		if rows > len(data) {
+			t.Errorf("%d rows in %d bytes", rows, len(data))
 		}
 	})
 }
@@ -208,7 +207,7 @@ func TestPretendCancel(t *testing.T) {
 	ctx, cancel := context.WithCancelCause(t.Context())
 	why := errors.New("cancelled")
 	time.AfterFunc(50*time.Millisecond, func() { cancel(why) })
-	if _, err := s.Run(ctx, Statement{SQL: "SELECT 1", Bytes: 1000}); !errors.Is(err, why) {
+	if _, err := collect(ctx, s, Statement{SQL: "SELECT 1"}); !errors.Is(err, why) {
 		t.Errorf("gives %v", err)
 	}
 	if err := s.Close(); err != nil {

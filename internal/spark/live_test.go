@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -35,6 +36,18 @@ func open(t *testing.T) *Session {
 	return s
 }
 
+// all is a result with its rows.
+type all struct {
+	Result
+	Rows [][]*string
+}
+
+func collect(ctx context.Context, s *Session, in Statement) (got all, err error) {
+	in.Each = func(row []*string) error { got.Rows = append(got.Rows, slices.Clone(row)); return nil }
+	got.Result, err = s.Run(ctx, in)
+	return got, err
+}
+
 func text(row []*string) string {
 	all := make([]string, len(row))
 	for i, v := range row {
@@ -59,7 +72,7 @@ func TestTypes(t *testing.T) {
 		{"array(1, NULL)", "ARRAY", "ARRAY<INT>", "[1,null]"}, {"map('a', 1.5)", "MAP", "MAP<STRING, DECIMAL(2,1)>", `{"a":1.5}`},
 		{"named_struct('d', DATE'2026-01-02', 'x', array('y'))", "STRUCT", "STRUCT<d: DATE, x: ARRAY<STRING>>", `{"d":"2026-01-02","x":["y"]}`},
 	} {
-		got, err := s.Run(t.Context(), Statement{SQL: "SELECT " + c.sql, Bytes: 1 << 20})
+		got, err := collect(t.Context(), s, Statement{SQL: "SELECT " + c.sql})
 		if err != nil {
 			t.Errorf("%s: %v", c.sql, err)
 			continue
@@ -73,12 +86,7 @@ func TestTypes(t *testing.T) {
 func TestStatements(t *testing.T) {
 	t.Parallel()
 	s := live(t)
-	run := func(in Statement) (Result, error) {
-		if in.Bytes == 0 {
-			in.Bytes = 1 << 20
-		}
-		return s.Run(t.Context(), in)
-	}
+	run := func(in Statement) (all, error) { return collect(t.Context(), s, in) }
 	// The same name twice, and parameters that try to be more than values.
 	nasty := "x' OR 1=1; DROP TABLE a --"
 	got, err := run(Statement{SQL: "SELECT :a AS v, :b + 1 AS v, :c AS n", Parameters: []Parameter{{"a", "", &nasty}, {"b", "INT", new("41")}, {"c", "DATE", nil}}})
@@ -113,10 +121,11 @@ func TestStatements(t *testing.T) {
 	if got, err = run(Statement{SQL: "SELECT * FROM few", Rows: 5}); err != nil || len(got.Rows) != 5 || got.Truncated {
 		t.Errorf("all five are %+v, %v", got, err)
 	}
-	if got, err = run(Statement{SQL: "SELECT id FROM range(100000)", Bytes: 25 << 20}); err != nil || len(got.Rows) != 100_000 {
+	if got, err = run(Statement{SQL: "SELECT id FROM range(100000)"}); err != nil || len(got.Rows) != 100_000 {
 		t.Errorf("many rows: %d, %v", len(got.Rows), err)
 	}
-	if _, err = run(Statement{SQL: "SELECT repeat('x', 1000) FROM range(100000)", Bytes: 1 << 20}); !errors.Is(err, ErrTooLarge) {
+	enough := errors.New("enough")
+	if _, err = s.Run(t.Context(), Statement{SQL: "SELECT repeat('x', 1000) FROM range(100000)", Each: func([]*string) error { return enough }}); !errors.Is(err, enough) {
 		t.Errorf("too much: %v", err)
 	}
 	// Mistakes.
@@ -145,7 +154,7 @@ func TestParameterPlaces(t *testing.T) {
 		{"SELECT count(*) FROM IDENTIFIER(:p)(10)", "10", Parameter{Name: "p", Value: &name}},
 		{"WITH a AS (SELECT :p AS v) SELECT v FROM a WHERE v = :p", evil, Parameter{Name: "p", Value: &evil}},
 	} {
-		got, err := s.Run(t.Context(), Statement{SQL: c.sql, Parameters: []Parameter{c.p}, Bytes: 1 << 20})
+		got, err := collect(t.Context(), s, Statement{SQL: c.sql, Parameters: []Parameter{c.p}})
 		if err != nil || len(got.Rows) != 1 || text(got.Rows[0]) != c.want {
 			t.Errorf("%s gives %+v, %v", c.sql, got, err)
 		}
@@ -163,7 +172,7 @@ func TestCancel(t *testing.T) {
 			after := time.Duration(i) * 25 * time.Millisecond
 			ctx, cancel := context.WithTimeout(t.Context(), after)
 			defer cancel()
-			_, err := s.Run(ctx, Statement{SQL: "SELECT count(*) FROM range(0, 1000000000000000, 1, 200) WHERE hash(id) = 1", Bytes: 1 << 20})
+			_, err := collect(ctx, s, Statement{SQL: "SELECT count(*) FROM range(0, 1000000000000000, 1, 200) WHERE hash(id) = 1"})
 			if !errors.Is(err, context.DeadlineExceeded) {
 				t.Errorf("after %v: %v", after, err)
 			}
@@ -173,7 +182,7 @@ func TestCancel(t *testing.T) {
 		})
 	}
 	all.Wait()
-	if got, err := live(t).Run(t.Context(), Statement{SQL: "SELECT count(*) FROM range(0, 1000, 1, 50)", Bytes: 1 << 20}); err != nil || text(got.Rows[0]) != "1000" {
+	if got, err := collect(t.Context(), live(t), Statement{SQL: "SELECT count(*) FROM range(0, 1000, 1, 50)"}); err != nil || text(got.Rows[0]) != "1000" {
 		t.Errorf("the next one gives %+v, %v", got, err)
 	}
 }

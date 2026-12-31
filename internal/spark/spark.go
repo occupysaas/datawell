@@ -59,13 +59,14 @@ type Statement struct {
 	SQL        string
 	Parameters []Parameter
 	Rows       int // at most so many come back; 0 for all
-	Bytes      int // more is ErrTooLarge
+	// Each gets one row after another, every value as text, or nil for NULL. The row is
+	// used again for the next one. An error from it ends the statement.
+	Each func(row []*string) error
 }
 
-// Result has every value as text, or nil for NULL.
+// Result is what a statement gave besides its rows.
 type Result struct {
 	Columns   []Column
-	Rows      [][]*string
 	Truncated bool // there were more than Statement.Rows
 }
 
@@ -215,15 +216,16 @@ func (s *Session) Run(ctx context.Context, in Statement) (out Result, err error)
 	if out.Columns, err = s.columns(ctx, from); err != nil || len(out.Columns) == 0 {
 		return out, err
 	}
-	rows := reader{columns: len(out.Columns), bytes: in.Bytes}
-	if _, err = s.execute(ctx, relation(asText(from, out.Columns, in.Rows)), &rows); err != nil {
-		return Result{}, err
-	}
-	out.Rows = rows.rows
-	if in.Rows > 0 && len(out.Rows) > in.Rows {
-		out.Rows, out.Truncated = out.Rows[:in.Rows:in.Rows], true
-	}
-	return out, nil
+	given := 0
+	rows := reader{columns: len(out.Columns), each: func(row []*string) error {
+		if given++; in.Rows > 0 && given > in.Rows {
+			out.Truncated = true
+			return nil
+		}
+		return in.Each(row)
+	}}
+	_, err = s.execute(ctx, relation(asText(from, out.Columns, in.Rows)), &rows)
+	return out, err
 }
 
 func cast(e *connect.Expression, to string) *connect.Expression {

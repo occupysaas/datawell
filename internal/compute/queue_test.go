@@ -3,6 +3,7 @@ package compute
 import (
 	"context"
 	"errors"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -200,6 +201,7 @@ type pretend struct {
 
 func (p *pretend) Sizes(context.Context) ([]string, error)            { return []string{"small"}, nil }
 func (p *pretend) List(context.Context) ([]runner.Environment, error) { return nil, nil }
+func (p *pretend) Dial(context.Context, string) (net.Conn, error)     { return nil, nil }
 func (p *pretend) Stop(context.Context, string) error                 { return nil }
 func (p *pretend) Start(_ context.Context, id, _ string) (runner.Environment, error) {
 	p.asked = append(p.asked, id)
