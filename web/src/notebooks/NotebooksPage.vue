@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, useTemplateRef, watch } from 'vue'
+import { computed, onMounted, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { api, compatible, type CompatibleSchemas } from '../api/client'
@@ -66,11 +66,17 @@ async function load() {
     if (mine === latest) problem.value = 'failed'
   }
 }
+function reload() {
+  entries.value = problem.value = undefined
+  return load()
+}
 watch(folder, () => {
-  entries.value = undefined
+  // A small dialog is about something in the folder that was left.
+  open.value = false
   start.value = 0
-  void load()
-}, { immediate: true })
+  void reload()
+})
+onMounted(load)
 const lists = computed(() => [
   { title: '', entries: (entries.value ?? []).slice(start.value, start.value + size) },
   { title: t('notebooks.shared'), entries: shared.value },
@@ -87,9 +93,13 @@ const language = ref<Language>('PYTHON')
 const nameError = ref('')
 const failed = ref('')
 const busy = ref(false)
+// Counts the uses of the dialog, so that a slow answer only closes its own.
+let use = 0
 const languageOptions = Object.entries(languages).map(([value, label]) => ({ value, label }))
 const menu = computed(() => [{ value: 'rename', label: t('notebooks.rename') }, { value: 'delete', label: t('action.delete') }])
 function begin(what: Task, entry?: Entry) {
+  use++
+  busy.value = false
   task.value = what
   chosen.value = entry
   name.value = what === 'rename' ? entry!.name : ''
@@ -99,10 +109,13 @@ function begin(what: Task, entry?: Entry) {
 }
 const changed = computed(() => task.value !== 'delete' && name.value !== (task.value === 'rename' ? chosen.value?.name : ''))
 
-function send(path: string) {
+async function send(path: string) {
   if (task.value === 'folder') return compatible.POST('/api/2.0/workspace/mkdirs', { body: { path } })
   if (task.value === 'notebook') return compatible.POST('/api/2.0/workspace/import', { body: { path, format: 'SOURCE', language: language.value, content: '' } })
   if (task.value === 'rename') return api.POST('/datawell/1/workspace/objects/{objectId}/move', { params: { path: { objectId: chosen.value!.id } }, body: { destinationPath: path } })
+  // Deleting goes by path, and something else may stand there by now.
+  const now = await compatible.GET('/api/2.0/workspace/get-status', { params: { query: { path: chosen.value!.path } } })
+  if (!now.data || Number(now.data.object_id) !== chosen.value!.id) return { response: now.data ? new Response(null, { status: 404 }) : now.response }
   return compatible.POST('/api/2.0/workspace/delete', { body: { path: chosen.value!.path, recursive: chosen.value!.folder } })
 }
 async function save() {
@@ -118,22 +131,30 @@ async function save() {
   }
   busy.value = true
   failed.value = ''
+  const [mine, what] = [use, task.value]
+  const current = () => mine === use && open.value
   try {
     const { response } = await send(path)
     // 404: someone else deleted it, which is just as good.
-    if (response.ok || (task.value === 'delete' && response.status === 404)) {
+    if (response.ok || (what === 'delete' && response.status === 404)) {
       await load()
-      open.value = false
-      if (task.value === 'notebook') await router.push(to(path, false))
+      if (!current()) return
+      busy.value = open.value = false
+      if (what === 'notebook') await router.push(to(path, false))
       else void catchFocus(() => content.value?.querySelector<HTMLElement>('button, a'))
-    } else if (response.status === 409) {
+    } else if (!current()) return
+    else if (response.status === 409) {
       nameError.value = t('notebooks.taken')
       void focusError('#workspace')
     } else failed.value = t(response.status === 403 || response.status === 404 ? 'notebooks.refused' : 'error.save')
   } catch {
-    failed.value = t('error.save')
+    if (current()) failed.value = t('error.save')
   }
-  busy.value = false
+  if (mine === use) busy.value = false
+}
+async function close() {
+  await router.push(to(folder.value))
+  void load() // the time of the last change is another one now
 }
 </script>
 
@@ -152,7 +173,7 @@ async function save() {
   </nav>
   <div ref="content">
     <EmptyState v-if="problem === 'missing'" :title="t('notebooks.missing')" :text="t('notebooks.missingText')" />
-    <EmptyState v-else-if="problem" :title="t('error.title')" :text="t('error.text')"><AppButton @click="load">{{ t('error.retry') }}</AppButton></EmptyState>
+    <EmptyState v-else-if="problem" :title="t('error.title')" :text="t('error.text')"><AppButton @click="reload">{{ t('error.retry') }}</AppButton></EmptyState>
     <LoadingSpinner v-else-if="!entries" />
     <EmptyState v-else-if="!lists.length" quiet :title="t('notebooks.empty')" />
     <template v-else>
@@ -189,5 +210,5 @@ async function save() {
       <AppButton type="submit" form="workspace" :busy="busy" :variant="task === 'delete' ? 'danger' : 'primary'">{{ t(task === 'delete' ? 'action.delete' : 'action.save') }}</AppButton>
     </template>
   </AppDialog>
-  <NotebookDialog v-if="opened" :key="opened" :path="opened" @close="router.push(to(folder))" />
+  <NotebookDialog v-if="opened" :key="opened" :path="opened" @close="close" />
 </template>

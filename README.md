@@ -4,9 +4,25 @@ DataWell is an open-source, self-hosted data workspace for small teams: notebook
 
 DataWell is an independent project. It is not affiliated with or endorsed by Databricks.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/notebook-dark.png">
+  <img src="docs/images/notebook-light.png" alt="A notebook about a bike shop's weekly sales: a text, Python code in colors, and a table with orders and revenue by category">
+</picture>
+
+A preview with made-up data. DataWell can't run notebooks yet, so the table came with the example.
+
+<details>
+<summary>More screenshots</summary>
+
+![The notebooks of a bike shop in a list, each with its language and when it was changed](docs/images/notebooks.png)
+
+<img src="docs/images/notebook-hebrew-phone.png" width="320" alt="The same notebook on a phone, with the app in Hebrew and laid out from right to left">
+
+</details>
+
 ## Status
 
-You can sign in, and manage people and groups. There are no notebooks, SQL, jobs or tables yet. The [roadmap](docs/paths/README.md) lists what is planned and what you can build, and you can [vote for what comes next](docs/voting.md).
+You can sign in, manage people and groups, and write and share notebooks. Notebooks can't be run yet, and there is no SQL, jobs or tables. The [roadmap](docs/paths/README.md) lists what is planned and what you can build, and you can [vote for what comes next](docs/voting.md).
 
 ## Try it
 

@@ -49,6 +49,8 @@ test('a notebook is made, changed, renamed and deleted', async ({ page }) => {
   await notebook.getByRole('button', { name: 'Add code' }).click()
   await notebook.getByRole('button', { name: 'Save' }).click()
   await expect(notebook.getByText('Someone else saved this notebook meanwhile.')).toBeVisible()
+  const stored = await (await page.request.get(`/api/2.0/workspace/export?path=${encodeURIComponent(path)}`)).json()
+  expect(Buffer.from(stored.content, 'base64').toString()).toContain('theirs = 1')
   await notebook.getByRole('button', { name: 'Close' }).click()
   await notebook.getByRole('button', { name: 'Discard' }).click()
 
@@ -64,6 +66,58 @@ test('a notebook is made, changed, renamed and deleted', async ({ page }) => {
   await dialog.getByRole('button', { name: 'Delete' }).click()
   await expect(page.getByRole('link', { name: folder })).toHaveCount(0)
   expect(refused).toEqual([])
+})
+
+test('going elsewhere loses nothing, and changes nothing by mistake', async ({ page }) => {
+  const id = unique()
+  await open(page, '/')
+  const post = async (path: string, data: object) => expect((await page.request.post(`/api/2.0/workspace/${path}`, { data })).ok()).toBe(true)
+  const make = (path: string) => post('import', { path, format: 'SOURCE', language: 'PYTHON', content: Buffer.from('x = 1').toString('base64') })
+  const folder = `/Shared/Going ${id}`
+  await post('mkdirs', { path: `${folder}/inside` })
+  await make(`${folder}/first`)
+  await make(`${folder}/second`)
+
+  // Straight from one open notebook to another one.
+  await open(page, `/notebooks?path=${encodeURIComponent(folder)}`)
+  await page.getByRole('link', { name: 'first' }).click()
+  await page.getByRole('dialog', { name: 'first' }).getByRole('button', { name: 'Close' }).click()
+  await page.getByRole('link', { name: 'second' }).click()
+  const second = page.getByRole('dialog', { name: 'second' })
+  await second.getByRole('button', { name: 'Add code' }).click()
+  // The editor stays while its cell becomes text.
+  await second.getByRole('textbox').last().click()
+  await page.keyboard.type('%md written on')
+  await expect(second.getByRole('textbox').last()).toContainText('%md written on')
+  await page.evaluate(() => history.go(-2))
+  await page.getByRole('dialog', { name: 'Discard your changes?' }).getByRole('button', { name: 'Keep editing' }).click()
+  await expect(second.getByRole('textbox').last()).toContainText('%md written on')
+  await second.getByRole('button', { name: 'Close' }).click()
+  await second.getByRole('button', { name: 'Discard' }).click()
+
+  // Someone replaces a folder while its question is open.
+  await page.getByRole('button', { name: 'Actions for inside' }).click()
+  await page.getByRole('menuitem', { name: 'Delete' }).click()
+  await post('delete', { path: `${folder}/inside`, recursive: true })
+  await post('mkdirs', { path: `${folder}/inside/theirs` })
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  expect((await page.request.get(`/api/2.0/workspace/get-status?path=${encodeURIComponent(folder)}/inside/theirs`)).ok()).toBe(true)
+
+  // A slow answer doesn't close the next dialog.
+  let go = () => {}
+  const wait = new Promise<void>((resolve) => (go = resolve))
+  await page.route('**/workspace/mkdirs', async (route) => { await wait; await route.continue() })
+  await page.getByRole('button', { name: 'New folder' }).click()
+  await page.getByRole('dialog').getByLabel('Name').fill('slow')
+  await page.getByRole('dialog').getByRole('button', { name: 'Save' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Discard' }).click()
+  await page.getByRole('button', { name: 'New notebook' }).click()
+  await page.getByRole('dialog').getByLabel('Name').fill('mine')
+  go()
+  await expect(page.getByRole('link', { name: 'slow', includeHidden: true })).toHaveCount(1)
+  await expect(page.getByRole('dialog').getByLabel('Name')).toHaveValue('mine')
 })
 
 test('someone who may only read sees no way to change a notebook', async ({ page, browser, baseURL }) => {

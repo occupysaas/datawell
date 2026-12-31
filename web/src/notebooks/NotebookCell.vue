@@ -27,6 +27,11 @@ function act(choice: string) {
   if (choice === 'remove') emit('remove')
   else emit('move', choice === 'up' ? -1 : 1)
 }
+// Typing %md turns code into text. The editor stays until its writer is done.
+function change(text: string) {
+  writing.value = true
+  emit('change', text)
+}
 async function write() {
   writing.value = !writing.value
   await nextTick()
@@ -44,7 +49,7 @@ async function write() {
       </template>
     </div>
     <div v-if="kind === 'MARKDOWN' && !writing" class="p-3"><MarkdownText :text="cell.text" /></div>
-    <CodeEditor v-else ref="editor" :model-value="cell.text" :label="label" :language="kind" :readonly="readonly" @update:model-value="emit('change', $event)" />
+    <CodeEditor v-else ref="editor" :model-value="cell.text" :label="label" :language="kind" :readonly="readonly" @update:model-value="change" />
     <div v-if="results.length" role="group" :aria-label="t('notebooks.output', { number })" class="grid gap-2 border-t border-hair bg-tag p-3">
       <template v-for="(result, i) in results" :key="i">
         <p v-if="result.hidden" class="text-sm text-muted">{{ t('notebooks.outputHidden', { kind: result.text }) }}</p>
