@@ -440,23 +440,46 @@ func TestAStatementAndItsEnvironment(t *testing.T) {
 	}
 }
 
+// The stop can come before the work on an accepted statement has begun, and before the
+// person ever had an environment.
 func TestStoppingEndsWhatWaits(t *testing.T) {
 	t.Parallel()
 	db, person, service := used(t, "0")
-	if _, err := db.Exec(t.Context(), "UPDATE clusters SET warehouse_id = (SELECT warehouse_id FROM warehouses), stops = 1"); err != nil {
-		t.Fatal(err)
-	}
 	var warehouse string
 	if err := db.QueryRow(t.Context(), "SELECT warehouse_id FROM warehouses").Scan(&warehouse); err != nil {
 		t.Fatal(err)
 	}
+	p := &pretend{start: func(string) error { return nil }}
 	s := service(Limits{})
-	s.Runner = &pretend{start: func(string) error { return nil }}
-	before, now := 0, -1
-	if _, err := s.openSince(t.Context(), person, warehouse, &before); !errors.Is(err, ErrStopped) {
-		t.Errorf("one from before the stop gives %v", err)
+	s.Runner = p
+	id, stops, err := Stops(t.Context(), db, person, warehouse)
+	if err != nil || stops != 0 {
+		t.Fatalf("%d stops, %v", stops, err)
 	}
-	if _, err := s.openSince(t.Context(), person, warehouse, &now); err != nil || now != 1 {
-		t.Errorf("a new one gives %v and %d", err, now)
+	if err := s.Close(t.Context(), person, []string{id}); err != nil {
+		t.Fatal(err)
+	}
+	enter := func() error {
+		_, _, _, err := s.Enter(t.Context(), person, warehouse, stops, func(context.Context, pgx.Tx, string) error {
+			t.Error("it runs")
+			return nil
+		})
+		return err
+	}
+	if err := enter(); !errors.Is(err, ErrStopped) || len(p.asked) != 0 {
+		t.Errorf("gives %v and starts %v", err, p.asked)
+	}
+	// Started again by someone: still not for the old one, and it doesn't wait for that.
+	if _, err := s.Open(t.Context(), person, warehouse); err != nil || len(p.asked) != 1 {
+		t.Fatalf("starts %v, %v", p.asked, err)
+	}
+	if err := enter(); !errors.Is(err, ErrStopped) {
+		t.Errorf("gives %v", err)
+	}
+	if err := s.wait(t.Context(), id, stops); !errors.Is(err, ErrStopped) {
+		t.Errorf("waiting gives %v", err)
+	}
+	if _, now, err := Stops(t.Context(), db, person, warehouse); err != nil || now != 1 {
+		t.Errorf("%d stops, %v", now, err)
 	}
 }

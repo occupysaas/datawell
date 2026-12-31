@@ -49,8 +49,21 @@ func (s *Service) Open(ctx context.Context, person int64, warehouse string) (id 
 	return s.openSince(ctx, person, warehouse, nil)
 }
 
-// openSince gives ErrStopped if someone stopped the cluster since it had this many stops. For
-// -1 it notes how many there are.
+// Stops makes sure that someone has a cluster of their own behind a warehouse, which
+// needn't run, and says how often it was stopped. Ask in the transaction that accepts
+// something for Enter: a stop then comes before that, or ends it.
+func Stops(ctx context.Context, db access.Querier, person int64, warehouse string) (id string, stops int, err error) {
+	err = db.QueryRow(ctx, `INSERT INTO clusters (cluster_id, spec, name, size, person, creator, wanted, warehouse_id)
+		SELECT $1, '{}', name, size, $2, $2, false, warehouse_id FROM warehouses WHERE warehouse_id = $3
+		ON CONFLICT (warehouse_id, person) DO UPDATE SET person = excluded.person RETURNING cluster_id, stops`,
+		strings.ToLower(rand.Text()), person, warehouse).Scan(&id, &stops)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = httpapi.Fail(http.StatusNotFound, "The warehouse was deleted.")
+	}
+	return id, stops, err
+}
+
+// openSince gives ErrStopped if someone stopped the cluster since it had this many stops.
 func (s *Service) openSince(ctx context.Context, person int64, warehouse string, stops *int) (id string, err error) {
 	if err := MayQuery(ctx, s.DB, person, warehouse); err != nil {
 		return "", err
@@ -58,15 +71,9 @@ func (s *Service) openSince(ctx context.Context, person int64, warehouse string,
 	if err := s.ready(); err != nil {
 		return "", err
 	}
-	var seen int
-	if err := s.DB.QueryRow(ctx, `INSERT INTO clusters (cluster_id, spec, name, size, person, creator, wanted, warehouse_id)
-		SELECT $1, '{}', name, size, $2, $2, false, warehouse_id FROM warehouses WHERE warehouse_id = $3
-		ON CONFLICT (warehouse_id, person) DO UPDATE SET person = excluded.person RETURNING cluster_id, stops`,
-		strings.ToLower(rand.Text()), person, warehouse).Scan(&id, &seen); err != nil {
+	id, seen, err := Stops(ctx, s.DB, person, warehouse)
+	if err != nil {
 		return "", err
-	}
-	if stops != nil && *stops < 0 {
-		*stops = seen
 	}
 	next := ""
 	if err := s.alone(ctx, id, func(ctx context.Context, db *pgxpool.Conn) error {
@@ -118,11 +125,10 @@ func (s *Service) openSince(ctx context.Context, person int64, warehouse string,
 
 // Enter starts or finds someone's own cluster behind a warehouse, waits until it runs, and
 // uses it, as Use does. note runs in the transaction that settles in which environment
-// that is: from then on, Retire knows of it. If someone stops the warehouse meanwhile, the
-// error is ErrStopped, also if it was started again since. If it only stopped to save
+// that is: from then on, Retire knows of it. stops is from Stops. If someone stopped the
+// warehouse since, the error is ErrStopped, also if it was started again. If it only stopped to save
 // room, it starts again.
-func (s *Service) Enter(ctx context.Context, person int64, warehouse string, note func(ctx context.Context, tx pgx.Tx, environment string) error) (in context.Context, environment string, done func(), err error) {
-	stops := -1
+func (s *Service) Enter(ctx context.Context, person int64, warehouse string, stops int, note func(ctx context.Context, tx pgx.Tx, environment string) error) (in context.Context, environment string, done func(), err error) {
 	for try := 0; ; try++ {
 		id, err := s.openSince(ctx, person, warehouse, &stops)
 		if err != nil {
@@ -209,6 +215,12 @@ func (s *Service) wait(ctx context.Context, id string, stops int) error {
 		if len(found) == 0 {
 			return httpapi.Fail(http.StatusNotFound, "The warehouse was deleted.")
 		}
+		var now int
+		if err := s.DB.QueryRow(ctx, "SELECT stops FROM clusters WHERE cluster_id = $1", id).Scan(&now); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		} else if err == nil && now != stops {
+			return ErrStopped
+		}
 		state := found[0].state(s.states(ctx))
 		if state != compatible.ComputeStateUNKNOWN {
 			known = time.Now()
@@ -221,10 +233,6 @@ func (s *Service) wait(ctx context.Context, id string, stops int) error {
 		case compatible.ComputeStateRUNNING:
 			return nil
 		case compatible.ComputeStateTERMINATED:
-			var now int
-			if err := s.DB.QueryRow(ctx, "SELECT stops FROM clusters WHERE cluster_id = $1", id).Scan(&now); err == nil && now != stops {
-				return ErrStopped
-			}
 			_, why := found[0].reason()
 			if why == "" {
 				why = "It was stopped."

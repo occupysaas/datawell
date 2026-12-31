@@ -58,6 +58,7 @@ What came out:
 - **Cancelling needs more than Spark's own.** Spark 4.3 prepares parts of a query in other threads. These can still start work after it has cancelled the query, and then fill every core. The client waits until the operation is over, and then lets one with the same label fail in a new session, because Spark ends everything with that label then.
 - **Delta's parser drops parameters.** Spark's older way fills them in after parsing. It works for values, for `LIMIT` and for `IDENTIFIER`.
 - **The usual library for Arrow can't read this.** It makes as much room as the data asks for, so a few hundred bytes from an environment could end the server. `internal/spark/arrow.go` reads only text and only what is there.
+- **After a restart, an environment with lost work stops only when nothing else runs in it.** Someone who always has a statement running there can put that off. Later, such an environment should take no new statements.
 - **A list or struct is JSON,** in which text has quotes, unlike in a column of its own.
 
 ## Steps

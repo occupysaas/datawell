@@ -104,6 +104,7 @@ func (s *Service) execute(w http.ResponseWriter, r *http.Request, u auth.User) e
 		return bad("Running code isn't set up on this server.")
 	}
 	var id string
+	var stops int
 	if err := pgx.BeginFunc(r.Context(), s.DB, func(tx pgx.Tx) error {
 		if err := compute.MayQuery(r.Context(), tx, u.ID, in.Warehouse); err != nil {
 			return err
@@ -118,6 +119,9 @@ func (s *Service) execute(w http.ResponseWriter, r *http.Request, u auth.User) e
 		if running >= atOnce {
 			return &httpapi.Error{Status: http.StatusTooManyRequests, Code: "RESOURCE_EXHAUSTED", Message: fmt.Sprintf("You already have %d statements that run or wait. Let one end first, or cancel it.", atOnce)}
 		}
+		if _, stops, err = compute.Stops(r.Context(), tx, u.ID, in.Warehouse); err != nil {
+			return err
+		}
 		return tx.QueryRow(r.Context(), "INSERT INTO statements (person, warehouse_id, sql) VALUES ($1, $2, $3) RETURNING statement_id", u.ID, in.Warehouse, in.Statement).Scan(&id)
 	}); err != nil {
 		return err
@@ -126,7 +130,7 @@ func (s *Service) execute(w http.ResponseWriter, r *http.Request, u auth.User) e
 	ended := make(chan struct{})
 	go func() {
 		defer close(ended)
-		s.work(context.WithoutCancel(r.Context()), id, u.ID, in)
+		s.work(context.WithoutCancel(r.Context()), id, u.ID, stops, in)
 	}()
 	if wait > 0 {
 		select {

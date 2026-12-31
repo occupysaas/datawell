@@ -119,12 +119,12 @@ func (w *writer) add(row []*string) error {
 
 // work runs a statement and notes how it ended. Whatever ends it in the database, such
 // as cancelling, ends the work.
-func (s *Service) work(ctx context.Context, id string, person int64, in request) {
+func (s *Service) work(ctx context.Context, id string, person int64, stops int, in request) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	watched := make(chan struct{})
 	go func() { defer close(watched); s.watch(ctx, cancel, id) }()
 	out := writer{limit: in.ByteLimit}
-	result, err := s.run(ctx, id, person, in, &out)
+	result, err := s.run(ctx, id, person, stops, in, &out)
 	if errors.Is(err, errEnough) {
 		result.Truncated, err = true, nil
 	}
@@ -180,8 +180,8 @@ func (s *Service) watch(ctx context.Context, cancel context.CancelCauseFunc, id 
 	}
 }
 
-func (s *Service) run(ctx context.Context, id string, person int64, in request, out *writer) (none spark.Result, err error) {
-	ctx, environment, over, err := s.Compute.Enter(ctx, person, in.Warehouse, func(ctx context.Context, tx pgx.Tx, environment string) error {
+func (s *Service) run(ctx context.Context, id string, person int64, stops int, in request, out *writer) (none spark.Result, err error) {
+	ctx, environment, over, err := s.Compute.Enter(ctx, person, in.Warehouse, stops, func(ctx context.Context, tx pgx.Tx, environment string) error {
 		started, err := tx.Exec(ctx, "UPDATE statements SET state = 'RUNNING', environment = $2, loose = true WHERE statement_id = $1 AND state = 'PENDING'", id, environment)
 		if err == nil && started.RowsAffected() == 0 { // it was cancelled, so nothing may run
 			err = errEnded
