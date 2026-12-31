@@ -17,9 +17,14 @@ import FormField from '../ui/FormField.vue'
 import LoadingSpinner from '../ui/LoadingSpinner.vue'
 import PageHeader from '../ui/PageHeader.vue'
 import SelectInput from '../ui/SelectInput.vue'
+import TabList from '../ui/TabList.vue'
+import TabPanel from '../ui/TabPanel.vue'
+import { useTabs } from '../ui/tabs'
 import ExportDialog from './ExportDialog.vue'
+import type { Chart } from './chart'
 import QueriesDialog from './QueriesDialog.vue'
 import QueryDialog from './QueryDialog.vue'
+import ResultChart from './ResultChart.vue'
 import ShareDialog from './ShareDialog.vue'
 import { runStatement, StatementError, warehouses, type Rows } from './statement'
 
@@ -73,6 +78,9 @@ const got = ref<Rows>()
 /** What gave the rows on the page. The text may be another one by now. */
 const ran = ref({ text: '', warehouse: '' })
 const exporting = ref(false)
+const chart = ref<Chart>()
+const tab = ref('')
+useTabs(() => [{ key: 'table', label: t('sql.table') }, { key: 'chart', label: t('chart.title') }], tab)
 const problem = ref<StatementError>()
 const stopped = ref(false)
 const start = ref(0)
@@ -97,7 +105,9 @@ onBeforeUnmount(stop)
 
 const mayEdit = computed(() => !opened.value?.trashedAt && (opened.value?.level === 'CAN_EDIT' || opened.value?.level === 'CAN_MANAGE'))
 const mayManage = computed(() => !opened.value?.trashedAt && opened.value?.level === 'CAN_MANAGE')
-const dirty = computed(() => !!opened.value && (text.value !== opened.value.text || place.value !== first))
+/** Two charts, whatever order their fields are in. */
+const same = (a?: Chart, b?: Chart) => a?.kind === b?.kind && a?.x === b?.x && a?.y.join('\0') === b?.y.join('\0')
+const dirty = computed(() => !!opened.value && (text.value !== opened.value.text || place.value !== first || !same(chart.value, opened.value.chart)))
 useUnsaved(() => dirty.value)
 const saving = ref(false)
 const status = ref<'saved' | 'conflict' | 'refused' | 'failed'>()
@@ -116,6 +126,8 @@ async function load() {
     if (data) {
       opened.value = data
       text.value = data.text
+      chart.value = data.chart
+      tab.value = data.chart ? 'chart' : 'table'
       choosePlace()
     } else missing.value = response.status === 404 ? 'missing' : response.status === 403 ? 'refused' : 'failed'
   } catch {
@@ -131,6 +143,8 @@ watch(asked, (id) => {
   got.value = problem.value = undefined
   stopped.value = false
   text.value = id ? '' : draft()
+  chart.value = undefined
+  tab.value = 'table'
   void load()
 })
 
@@ -140,11 +154,11 @@ async function save() {
   if (saving.value || !mayEdit.value) return
   saving.value = true
   status.value = undefined
-  const [sent, chosen] = [text.value, place.value]
+  const [sent, chosen, drawn] = [text.value, place.value, chart.value]
   try {
     const { data, response } = await api.PUT('/datawell/1/query/{queryId}', {
       params: { path: { queryId: query.id } },
-      body: { name: query.name, description: query.description, text: sent, warehouseId: chosen === first ? query.warehouseId : chosen, version: query.version },
+      body: { name: query.name, description: query.description, text: sent, warehouseId: chosen === first ? query.warehouseId : chosen, version: query.version, chart: drawn },
     })
     if (opened.value?.id === query.id) {
       if (data) {
@@ -264,6 +278,7 @@ const summary = computed(() => {
       <AppButton v-if="running" @click="stop">{{ t('sql.stop') }}</AppButton>
       <AppButton v-else variant="primary" :disabled="!text.trim() || opened?.hasParameters" @click="run">{{ t('sql.run') }}</AppButton>
       <AppButton v-if="!opened || mayEdit" :busy="saving" :disabled="opened ? !dirty : !text.trim()" @click="save">{{ t('action.save') }}</AppButton>
+      <AppButton v-if="got?.columns.length" @click="exporting = true">{{ t('export.title') }}</AppButton>
       <p role="status" class="text-muted">{{ summary }}</p>
       <p role="status" class="text-muted">{{ status === 'saved' && !dirty ? t('notebooks.saved') : '' }}</p>
       <p role="alert" class="font-bold text-accent">{{ status && status !== 'saved' ? t(problems[status]) : '' }}</p>
@@ -271,14 +286,17 @@ const summary = computed(() => {
     <LoadingSpinner v-if="running" />
     <EmptyState v-else-if="problem" :title="t(problem.key)" :text="problem.said" />
     <template v-else-if="got?.columns.length">
-      <div class="mb-3"><AppButton @click="exporting = true">{{ t('export.title') }}</AppButton></div>
-      <DataTable :label="t('sql.result')" :columns="got.columns" :rows="shown" />
-      <AppPager v-model:start="start" :total="got.rows.length" :size="size" />
+      <TabList :label="t('sql.result')" class="mb-3" />
+      <TabPanel tab="table">
+        <DataTable :label="t('sql.result')" :columns="got.columns" :rows="shown" />
+        <AppPager v-model:start="start" :total="got.rows.length" :size="size" />
+      </TabPanel>
+      <TabPanel tab="chart"><ResultChart v-if="tab === 'chart'" v-model="chart" :result="got" /></TabPanel>
     </template>
   </template>
   <ExportDialog v-if="exporting && got" v-model:open="exporting" :shown="got" :ran="ran" :name="opened?.name ?? ''" />
   <QueriesDialog v-model:open="listing" @restored="restored" />
-  <QueryDialog v-if="naming" :key="form" v-model:open="naming" :from="opened" :copy="copying" :text="text" :warehouse="place" @saved="named" />
+  <QueryDialog v-if="naming" :key="form" v-model:open="naming" :from="opened" :copy="copying" :text="text" :warehouse="place" :chart="chart" @saved="named" />
   <ShareDialog v-if="sharing && opened" :key="`share-${form}`" v-model:open="sharing" :query="opened" />
   <AppDialog v-model:open="deleting" :title="t('sql.deleteTitle')">
     <p class="mb-3 wrap-anywhere"><bdi class="font-bold">{{ opened?.name }}</bdi></p>

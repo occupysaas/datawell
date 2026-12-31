@@ -3903,6 +3903,9 @@
           "hasParameters": {
             "type": "boolean",
             "description": "Whether it has parameters, which only the compatible API can set."
+          },
+          "chart": {
+            "$ref": "#/components/schemas/QueryChart"
           }
         }
       },
@@ -3931,8 +3934,12 @@
           "version": {
             "type": "integer",
             "description": "The version that the person saw."
+          },
+          "chart": {
+            "$ref": "#/components/schemas/QueryChart"
           }
-        }
+        },
+        "description": "All of it is saved. Without a chart, the query has none."
       },
       "SharingGroup": {
         "type": "object",
@@ -3961,6 +3968,36 @@
             "items": {
               "$ref": "#/components/schemas/SharingGroup"
             }
+          }
+        }
+      },
+      "QueryChart": {
+        "type": "object",
+        "required": [
+          "kind",
+          "x",
+          "y"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "bar",
+              "line"
+            ]
+          },
+          "x": {
+            "type": "string",
+            "description": "The column along the axis."
+          },
+          "y": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 5,
+            "description": "Columns with numbers."
           }
         }
       }

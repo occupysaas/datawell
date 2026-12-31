@@ -32,6 +32,12 @@
   --selected-ink: light-dark(#14643a, #8fe3b0);
   --selected-rule: light-dark(#1f9d57, #3fbf74);
   --focus: light-dark(#2563eb, #7aa7ff);
+  /* Columns of numbers in a chart, always in this order. Checked for color blindness. */
+  --series-1: light-dark(#257de0, #338ced);
+  --series-2: light-dark(#f47230, #e76624);
+  --series-3: light-dark(#00b894, #00a888);
+  --series-4: light-dark(#f2a600, #d28e05);
+  --series-5: light-dark(#ee7fac, #e24d8b);
 }
 :root[data-theme='light'] {
   color-scheme: light;
@@ -61,6 +67,11 @@
   --color-selected-ink: var(--selected-ink);
   --color-selected-rule: var(--selected-rule);
   --color-focus: var(--focus);
+  --color-series-1: var(--series-1);
+  --color-series-2: var(--series-2);
+  --color-series-3: var(--series-3);
+  --color-series-4: var(--series-4);
+  --color-series-5: var(--series-5);
   --font-sans: 'Glacial Indifference', system-ui, sans-serif;
 }
 

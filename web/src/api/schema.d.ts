@@ -859,7 +859,9 @@ export interface components {
             level: "CAN_READ" | "CAN_RUN" | "CAN_EDIT" | "CAN_MANAGE";
             /** @description Whether it has parameters, which only the compatible API can set. */
             hasParameters: boolean;
+            chart?: components["schemas"]["QueryChart"];
         };
+        /** @description All of it is saved. Without a chart, the query has none. */
         SavedQueryChange: {
             name: string;
             description: string;
@@ -867,6 +869,7 @@ export interface components {
             warehouseId: string;
             /** @description The version that the person saw. */
             version: number;
+            chart?: components["schemas"]["QueryChart"];
         };
         SharingGroup: {
             /** @description As the operations for permissions call it. */
@@ -875,6 +878,14 @@ export interface components {
         };
         SharingGroups: {
             values: components["schemas"]["SharingGroup"][];
+        };
+        QueryChart: {
+            /** @enum {string} */
+            kind: "bar" | "line";
+            /** @description The column along the axis. */
+            x: string;
+            /** @description Columns with numbers. */
+            y: string[];
         };
     };
     responses: never;

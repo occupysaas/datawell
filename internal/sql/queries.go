@@ -45,11 +45,12 @@ type query struct {
 	Version                                                 int
 	Created, Updated                                        time.Time
 	Trashed                                                 *time.Time
-	Level                                                   string // the best that the person who asks has
+	Chart                                                   json.RawMessage // of DataWell's page, or nil
+	Level                                                   string          // the best that the person who asks has
 }
 
 const selectQueries = `SELECT q.query_id, q.name, q.description, q.sql, q.warehouse_id, q.catalog, q.schema, q.auto_limit, q.tags, q.parameters,
-	q.owner, coalesce(o.email::text, o.application_id::text, ''), coalesce(m.email::text, m.application_id::text, ''), q.version, q.created_at, q.updated_at, q.trashed_at,
+	q.owner, coalesce(o.email::text, o.application_id::text, ''), coalesce(m.email::text, m.application_id::text, ''), q.version, q.created_at, q.updated_at, q.trashed_at, q.chart,
 	coalesce((SELECT level FROM object_levels WHERE kind = 'queries' AND rank = mine.rank), '')
 	FROM queries q JOIN users o ON o.user_id = q.owner JOIN users m ON m.user_id = q.modifier,
 	LATERAL (SELECT access_rank($1, 'queries', q.query_id) AS rank) mine WHERE mine.rank > 0 AND `
@@ -344,8 +345,8 @@ var inTrash = &httpapi.Error{Status: http.StatusBadRequest, Code: "INVALID_STATE
 
 func writeQuery(ctx context.Context, tx pgx.Tx, person int64, q query) error {
 	_, err := tx.Exec(ctx, `UPDATE queries SET name = $2, description = $3, sql = $4, warehouse_id = $5, catalog = $6, schema = $7, auto_limit = $8, tags = $9,
-		parameters = $10, owner = $11, modifier = $12, version = version + 1, updated_at = now() WHERE query_id = $1`,
-		q.ID, q.Name, q.Description, q.Text, q.Warehouse, q.Catalog, q.Schema, q.AutoLimit, q.Tags, q.Parameters, q.Owner, person)
+		parameters = $10, owner = $11, modifier = $12, chart = $13, version = version + 1, updated_at = now() WHERE query_id = $1`,
+		q.ID, q.Name, q.Description, q.Text, q.Warehouse, q.Catalog, q.Schema, q.AutoLimit, q.Tags, q.Parameters, q.Owner, person, q.Chart)
 	return err
 }
 
@@ -455,8 +456,11 @@ func (s *Service) restoreQuery(w http.ResponseWriter, r *http.Request, u auth.Us
 func ownAnswer(q query) api.SavedQuery {
 	var parameters []json.RawMessage
 	_ = json.Unmarshal(q.Parameters, &parameters)
+	var chart *api.QueryChart
+	_ = json.Unmarshal(q.Chart, &chart) // null, or what saveQuery wrote
 	return api.SavedQuery{
-		Id: q.ID, Name: q.Name, Description: q.Description, Text: q.Text, WarehouseId: q.Warehouse, Owner: q.OwnerName, ChangedBy: q.ModifierName,
+		Chart: chart,
+		Id:    q.ID, Name: q.Name, Description: q.Description, Text: q.Text, WarehouseId: q.Warehouse, Owner: q.OwnerName, ChangedBy: q.ModifierName,
 		UpdatedAt: q.Updated, TrashedAt: q.Trashed, Version: q.Version, Level: api.SavedQueryLevel(q.Level), HasParameters: len(parameters) > 0,
 	}
 }
@@ -503,6 +507,23 @@ func (s *Service) openQuery(w http.ResponseWriter, r *http.Request, u auth.User)
 	return nil
 }
 
+// chartOf checks a chart. Its columns are names in a result, which can be anything.
+func chartOf(c *api.QueryChart) (json.RawMessage, error) {
+	if c == nil {
+		return nil, nil
+	}
+	names := append([]string{c.X}, c.Y...)
+	switch {
+	case c.Kind != "bar" && c.Kind != "line":
+		return nil, bad("The kind of a chart must be bar or line.")
+	case len(c.Y) == 0 || len(c.Y) > 5:
+		return nil, bad("A chart has 1 to 5 columns of values.")
+	case slices.ContainsFunc(names, func(name string) bool { return utf8.RuneCountInString(name) > 1000 || strings.Contains(name, "\x00") }):
+		return nil, bad("A column in a chart has a name that can't be saved.")
+	}
+	return json.Marshal(c)
+}
+
 // saveQuery saves over the version that the person saw, and no other.
 func (s *Service) saveQuery(w http.ResponseWriter, r *http.Request, u auth.User) error {
 	in, err := httpapi.Read[api.SavedQueryChange](w, r)
@@ -524,6 +545,9 @@ func (s *Service) saveQuery(w http.ResponseWriter, r *http.Request, u auth.User)
 			}
 		}
 		q.Name, q.Description, q.Text, q.Warehouse = strings.TrimSpace(in.Name), in.Description, in.Text, in.WarehouseId
+		if q.Chart, err = chartOf(in.Chart); err != nil {
+			return err
+		}
 		if _, err := (fields{}).intoQuery(&q, nil); err != nil {
 			return err
 		}

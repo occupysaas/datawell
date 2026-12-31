@@ -356,3 +356,36 @@ func TestTakingAQueryBackDuringTheCleanup(t *testing.T) {
 	}
 	mei.want(200, "GET", queryPath+"/"+id, "")
 }
+
+func TestTheChartOfAQuery(t *testing.T) {
+	t.Parallel()
+	_, _, _, mei, _, _ := newSQLSite(t)
+	id := mei.saved("Sales", "SELECT 1")
+	own := ownQueryPath + "/" + id
+	save := func(status int, version any, chart string) reply {
+		t.Helper()
+		return mei.want(status, "PUT", own, fmt.Sprintf(`{"name":"Sales","description":"","text":"","warehouseId":"","version":%v%s}`, version, chart))
+	}
+	if got := mei.want(200, "GET", own, ""); got.at("chart") != nil {
+		t.Errorf("a new query has the chart %v", got.at("chart"))
+	}
+	const line = `,"chart":{"kind":"line","x":"day","y":["bikes","שלום \"x\""]}`
+	save(200, 1, line)
+	// Changes over the compatible API keep it, and don't show it.
+	if got := mei.want(200, "PATCH", queryPath+"/"+id, `{"update_mask":"description","query":{"description":"x"}}`); got.at("chart") != nil {
+		t.Error("the compatible API shows a field that it doesn't have")
+	}
+	got := mei.want(200, "GET", own, "")
+	if got.at("chart", "kind") != "line" || got.at("chart", "x") != "day" || got.at("chart", "y", 1) != `שלום "x"` {
+		t.Errorf("the chart is %v", got.at("chart"))
+	}
+	for _, wrong := range []string{
+		`{"kind":"pie","x":"a","y":["b"]}`, `{"kind":"bar","x":"a","y":[]}`, `{"kind":"bar","x":"a"}`, `{"kind":"bar","x":"a","y":["1","2","3","4","5","6"]}`,
+		`{"kind":"bar","x":"\u0000","y":["b"]}`, `{"kind":"bar","x":"a","y":["` + strings.Repeat("a", 1001) + `"]}`, `{"kind":7}`,
+	} {
+		save(400, got.at("version"), `,"chart":`+wrong)
+	}
+	if got = save(200, got.at("version"), ""); got.at("chart") != nil {
+		t.Errorf("taken away, but there is %v", got.at("chart"))
+	}
+}

@@ -1,8 +1,9 @@
+import { readFile } from 'node:fs/promises'
 import { expect, test, type Page } from '@playwright/test'
 import { checkPage, open } from './helpers'
 
 // There is no Spark in this test, so it answers for DataWell.
-interface Sent { statement: string; warehouse_id: string; row_limit: number }
+interface Sent { statement: string; warehouse_id: string; row_limit: number; byte_limit?: number }
 const api = '**/api/2.0/sql/'
 async function pretend(page: Page, warehouses = [{ id: 'w1', name: 'SQL' }]) {
   const [sent, cancelled]: [Sent[], string[]] = [[], []]
@@ -22,6 +23,8 @@ async function pretend(page: Page, warehouses = [{ id: 'w1', name: 'SQL' }]) {
     if (statement.includes('forever') || asked[statement_id] === 1) return reply('RUNNING')
     if (statement.includes('wrong')) return route.fulfill({ json: { statement_id, status: { state: 'FAILED', error: { message: '[NO] <b>wrong</b>' } } } })
     if (statement.includes('CREATE')) return table([], [])
+    if (statement.includes('days')) return table(['day', 'bikes', 'lent', 'shop'], [['2026-01-01', '12', '-3', 'Kyoto'], ['2026-01-02', null, '4', 'Lyon'], ['2026-01-05', '31', '9', 'Porto']])
+    if (statement.includes('few')) return table(['n', 'a,b'], [['-1', '=1+1'], [null, 'שלום "x"']])
     return table(['n', 'text'], Array.from({ length: 150 }, (_, i) => [String(i), i ? '<i>x</i>' : null]), { next_chunk_index: 1 }, true)
   })
   await page.route(api + 'statements/*/result/chunks/1', (route) => route.fulfill({ json: { data_array: [['last', 'part']] } }))
@@ -103,5 +106,90 @@ test('without the runner, the page says so', async ({ page }) => {
   await write(page, 'SELECT 1')
   await page.getByRole('button', { name: 'Run' }).click()
   await expect(page.getByText('Running code isn\'t set up on this server.')).toBeVisible()
+  await checkPage(page)
+})
+
+test('a result is downloaded as a file', async ({ page }) => {
+  const { sent } = await pretend(page)
+  const refused: string[] = []
+  page.on('console', (message) => { if (/Content.Security.Policy/i.test(message.text())) refused.push(message.text()) })
+  await open(page, '/sql')
+  await write(page, 'few')
+  await page.getByRole('button', { name: 'Run' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Download as CSV' })
+  const save = async () => {
+    const [file] = await Promise.all([page.waitForEvent('download'), dialog.getByRole('button', { name: 'Download' }).click()])
+    return { name: file.suggestedFilename(), text: await readFile(await file.path(), 'utf8') }
+  }
+  await page.getByRole('button', { name: 'Download as CSV' }).click()
+  await expect(dialog.getByText('Rows in the file: 2')).toBeVisible()
+  await checkPage(page)
+  expect(await save()).toEqual({ name: 'result.csv', text: 'n,"a,b"\r\n-1,\'=1+1\r\n,"שלום ""x"""\r\n' })
+  await expect(dialog.getByText('Done. Rows in the file: 2')).toBeVisible()
+  expect(sent).toHaveLength(1) // The page had all of it, so nothing ran again.
+  await dialog.getByRole('button', { name: 'Close' }).first().click()
+
+  // Too much for the page. What ran is what is downloaded, not what was typed since.
+  await write(page, 'SELECT * FROM many')
+  await page.getByRole('button', { name: 'Run' }).click()
+  await expect(page.getByText('There are more.')).toBeVisible()
+  await write(page, 'something else')
+  await page.getByRole('button', { name: 'Download as CSV' }).click()
+  await expect(dialog.getByText('the query runs again')).toBeVisible()
+  await checkPage(page)
+  const { text } = await save()
+  expect(text.split('\r\n')).toHaveLength(153)
+  await expect(dialog.getByText('The file has the first 151 rows. There are more.')).toBeVisible()
+  expect(sent.at(-1)).toMatchObject({ statement: 'SELECT * FROM many', row_limit: 100_000, byte_limit: 26_214_400 })
+  expect(refused).toEqual([])
+})
+
+test('a result is drawn, and the chart is saved with the query', async ({ page }) => {
+  // Saving checks the warehouse, so this one is real.
+  const { warehouses } = await (await page.request.get('/api/2.0/sql/warehouses')).json() as { warehouses: { id: string; name: string }[] }
+  await pretend(page, warehouses)
+  const refused: string[] = []
+  page.on('console', (message) => { if (/Content.Security.Policy/i.test(message.text())) refused.push(message.text()) })
+  await open(page, '/sql')
+  await write(page, 'days')
+  await page.getByRole('button', { name: 'Run' }).click()
+  await page.getByRole('tab', { name: 'Chart' }).click()
+  const chart = page.getByRole('group', { name: 'Chart' })
+  const marks = chart.locator('[data-mark]')
+  // Dates become a line, with a gap where a value is missing.
+  await expect(page.getByLabel('Kind of chart')).toHaveValue('line')
+  await expect(marks).toHaveCount(2)
+  await page.getByLabel('Kind of chart').selectOption('Bars')
+  await expect(marks).toHaveCount(2)
+  await page.getByLabel('Values 2').selectOption('lent')
+  await expect(marks).toHaveCount(5)
+  await checkPage(page)
+  await chart.focus()
+  await page.keyboard.press('End')
+  await expect(page.getByRole('status').filter({ hasText: '2026-01-05' })).toContainText(/bikes 31\s*lent 9/)
+  await page.keyboard.press('ArrowLeft')
+  await expect(page.getByRole('status').filter({ hasText: '2026-01-02' })).toContainText(/bikes NULL\s*lent 4/)
+  await chart.locator('svg').hover({ position: { x: 90, y: 100 } })
+  await expect(page.getByRole('status').filter({ hasText: '2026-01-01' })).toBeVisible()
+
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  await page.getByRole('dialog').getByLabel('Name').fill(`Chart ${Date.now()}`)
+  await page.getByRole('dialog').getByRole('button', { name: 'Save' }).click()
+  await expect(page).toHaveURL(/\/sql\/./)
+  await expect(marks).toHaveCount(5) // The result stays.
+  await page.reload()
+  await page.getByRole('button', { name: 'Run' }).click()
+  await expect(marks).toHaveCount(5)
+  await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled()
+  await page.getByLabel('Values 1').selectOption('None')
+  await expect(marks).toHaveCount(3)
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+  expect(refused).toEqual([])
+
+  await write(page, 'many')
+  await page.getByRole('button', { name: 'Run' }).click()
+  await page.getByRole('button', { name: 'Stop' }).waitFor({ state: 'detached' })
+  await expect(page.getByText('There are no numbers to draw')).toBeVisible()
   await checkPage(page)
 })

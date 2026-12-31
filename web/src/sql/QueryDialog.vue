@@ -8,9 +8,10 @@ import AppDialog from '../ui/AppDialog.vue'
 import FormField from '../ui/FormField.vue'
 import TextArea from '../ui/TextArea.vue'
 import TextInput from '../ui/TextInput.vue'
+import type { Chart } from './chart'
 
 // The name and description of a query: for a new one, for a copy, or to change them.
-const { from, copy, text, warehouse } = defineProps<{ from?: Schemas['SavedQuery']; copy?: boolean; text: string; warehouse: string }>()
+const { from, copy, text, warehouse, chart } = defineProps<{ from?: Schemas['SavedQuery']; copy?: boolean; text: string; warehouse: string; chart?: Chart }>()
 const open = defineModel<boolean>('open', { required: true })
 const emit = defineEmits<{ saved: [query: Schemas['SavedQuery']] }>()
 const { t } = useI18n()
@@ -37,7 +38,12 @@ async function add(display_name: string) {
     body: { query: { display_name, description: description.value, query_text: text, warehouse_id: warehouse, parameters } },
   })
   if (!made.data?.id) return made
-  return api.GET('/datawell/1/query/{queryId}', { params: { path: { queryId: made.data.id } } })
+  const params = { path: { queryId: made.data.id } }
+  const saved = await api.GET('/datawell/1/query/{queryId}', { params })
+  if (!chart || !saved.data) return saved
+  // The compatible API has no field for a chart. Without it the query is saved all the same.
+  const drawn = await api.PUT('/datawell/1/query/{queryId}', { params, body: { name: display_name, description: description.value, text, warehouseId: warehouse, version: saved.data.version, chart } }).catch(() => undefined)
+  return drawn?.data ? drawn : saved
 }
 async function save() {
   if (busy.value) return
@@ -49,7 +55,7 @@ async function save() {
   try {
     // Changing the name leaves the text as it was saved. What was typed since stays unsaved.
     const { data, response } = from && !copy
-      ? await api.PUT('/datawell/1/query/{queryId}', { params: { path: { queryId: from.id } }, body: { name: wanted, description: description.value, text: from.text, warehouseId: from.warehouseId, version: from.version } })
+      ? await api.PUT('/datawell/1/query/{queryId}', { params: { path: { queryId: from.id } }, body: { name: wanted, description: description.value, text: from.text, warehouseId: from.warehouseId, version: from.version, chart: from.chart } })
       : await add(wanted)
     if (data && 'version' in data) emit('saved', data)
     else failed.value = response.status === 409 ? 'sql.conflict' : response.status === 403 || response.status === 404 ? 'notebooks.refused' : 'error.save'
