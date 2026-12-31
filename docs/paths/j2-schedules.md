@@ -6,7 +6,7 @@ Issue: [#27](https://github.com/occupysaas/datawell/issues/27)
 - **Size:** Medium
 - **Needs:** [J1](j1-jobs-runs.md), [N1](n1-notifications.md)
 - **For 0.1.0:** yes
-- **Unblocks:** [S1](s1-suite-data.md), [I3](i3-real-import-check.md)
+- **Unblocks:** [S3](s3-postgresql-copy.md), [I3](i3-real-import-check.md)
 
 ## Scope
 

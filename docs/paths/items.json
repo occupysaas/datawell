@@ -347,7 +347,7 @@
   "title": "S1: Data from the other nine products",
   "slug": "s1-suite-data",
   "needs": [
-   "J2",
+   "S3",
    "C4"
   ],
   "labels": [
@@ -360,6 +360,18 @@
   "slug": "s2-suite-sign-in-alerts",
   "needs": [
    "J2"
+  ],
+  "labels": [
+   "path"
+  ]
+ },
+ {
+  "id": "S3",
+  "title": "S3: Daily copy from PostgreSQL",
+  "slug": "s3-postgresql-copy",
+  "needs": [
+   "J2",
+   "A2"
   ],
   "labels": [
    "path"
@@ -459,7 +471,8 @@
    "J3",
    "B3",
    "B4",
-   "A3"
+   "A3",
+   "S3"
   ],
   "labels": [
    "path",
