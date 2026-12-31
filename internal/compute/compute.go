@@ -413,6 +413,13 @@ func (c cluster) state(states map[string]string) compatible.ComputeState {
 	return compatible.ComputeStateTERMINATED // it ended by itself
 }
 
+// settled is state for whoever asked for states in alone. Nothing is being started then,
+// so an environment that isn't there is gone, however short ago it started.
+func (c cluster) settled(states map[string]string) compatible.ComputeState {
+	c.Started = nil
+	return c.state(states)
+}
+
 func millis(t *time.Time) *int64 {
 	if t == nil {
 		return nil
@@ -583,7 +590,7 @@ func (s *Service) run(ctx context.Context, u auth.User, id string, again bool) e
 			if err := s.ready(); err != nil {
 				return err
 			}
-			state := c.state(states)
+			state := c.settled(states)
 			if again != (state == compatible.ComputeStateRUNNING || state == compatible.ComputeStatePENDING) && state != compatible.ComputeStateUNKNOWN {
 				return &httpapi.Error{Status: http.StatusBadRequest, Code: "INVALID_STATE", Message: "The cluster is " + string(state) + "."}
 			}
