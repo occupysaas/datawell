@@ -124,7 +124,7 @@ func (s *Store) Resolve(ctx context.Context, from Source, wants []Want, before [
 	if len(wants) == 0 {
 		return nil, nil
 	}
-	return all, s.alone(ctx, func(work string) error {
+	err = s.alone(ctx, func(work string) error {
 		if err := s.makeRoom(ctx, work, s.finding()); err != nil {
 			return err
 		}
@@ -170,6 +170,7 @@ func (s *Store) Resolve(ctx context.Context, from Source, wants []Want, before [
 		all, err = parse(string(text))
 		return err
 	})
+	return all, err
 }
 
 var (
@@ -241,7 +242,7 @@ func (s *Store) Fetch(ctx context.Context, from Source, all []Package) (list []L
 	if err != nil {
 		return nil, err
 	}
-	return list, s.alone(ctx, func(work string) error {
+	err = s.alone(ctx, func(work string) error {
 		set, err := s.have(ctx, from, all, work, key)
 		if err != nil {
 			return err
@@ -249,6 +250,7 @@ func (s *Store) Fetch(ctx context.Context, from Source, all []Package) (list []L
 		list, err = licences(ctx, set, all)
 		return err
 	})
+	return list, err
 }
 
 // have returns the folder of a set, and fetches it first if it isn't here.
@@ -274,16 +276,19 @@ func (s *Store) Give(ctx context.Context, from Source, all []Package, environmen
 	if key, err = s.Key(all); err != nil {
 		return "", err
 	}
+	own := filepath.Join(s.Folder, "env", environment)
+	// Not made here: only the runner knows which environments there are.
+	// Kept open, because waiting and fetching take a while: another environment may
+	// have the same name by then.
+	folder, err := os.OpenFile(own, syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return "", invalid("there is no such environment")
+	}
+	defer folder.Close()
 	return key, s.alone(ctx, func(work string) error {
-		own := filepath.Join(s.Folder, "env", environment)
-		// Not made here: only the runner knows which environments there are.
-		// Kept open, because fetching takes a while: another environment may have the
-		// same name by then.
-		folder, err := os.OpenFile(own, syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
-		if err != nil {
-			return invalid("there is no such environment")
+		if err := still(folder, own); err != nil {
+			return err
 		}
-		defer folder.Close()
 		if _, err := os.Lstat(filepath.Join(own, key)); err == nil {
 			return nil
 		}
@@ -306,6 +311,15 @@ func publish(from string, folder *os.File, path, name string) error {
 	if err := syscall.Renameat(here, from, int(folder.Fd()), name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
+	if err := still(folder, path); err != nil {
+		return err
+	}
+	_, err := os.Lstat(filepath.Join(path, name))
+	return err
+}
+
+// still says whether an open folder is the one at path.
+func still(folder *os.File, path string) error {
 	was, err := folder.Stat()
 	if err != nil {
 		return err
@@ -313,8 +327,7 @@ func publish(from string, folder *os.File, path, name string) error {
 	if is, err := os.Lstat(path); err != nil || !os.SameFile(was, is) {
 		return invalid("the environment has ended")
 	}
-	_, err = os.Lstat(filepath.Join(path, name))
-	return err
+	return nil
 }
 
 func (s *Store) fetch(ctx context.Context, from Source, all []Package, work, set string) error {
@@ -533,6 +546,26 @@ func size(ctx context.Context, folder string, most int) (all int64, files int, e
 	return all, files, err
 }
 
+// inUse says whether files of a set have another link: in an environment's folder, or
+// in one that the runner hasn't deleted yet. Removing the set would free nothing.
+func inUse(ctx context.Context, set string) (used bool, err error) {
+	err = filepath.WalkDir(set, func(_ string, d fs.DirEntry, err error) error {
+		if err = errors.Join(err, ctx.Err()); err != nil || !d.Type().IsRegular() {
+			return err
+		}
+		at, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if on, ok := at.Sys().(*syscall.Stat_t); ok && on.Nlink > 1 {
+			used = true
+			return fs.SkipAll
+		}
+		return nil
+	})
+	return used, err
+}
+
 // makeRoom removes sets that no environment has, the one that was unused longest
 // first, until there is room for what is needed.
 func (s *Store) makeRoom(ctx context.Context, work string, need int64) error {
@@ -540,14 +573,6 @@ func (s *Store) makeRoom(ctx context.Context, work string, need int64) error {
 		key  string
 		used time.Time
 		size int64
-	}
-	inUse := map[string]bool{}
-	given, err := filepath.Glob(filepath.Join(s.Folder, "env", "*", "*"))
-	if err != nil {
-		return err
-	}
-	for _, g := range given {
-		inUse[filepath.Base(g)] = true
 	}
 	all, err := os.ReadDir(filepath.Join(s.Folder, "sets"))
 	if err != nil {
@@ -579,7 +604,11 @@ func (s *Store) makeRoom(ctx context.Context, work string, need int64) error {
 			return err
 		}
 		taken += n
-		if !inUse[d.Name()] {
+		used, err := inUse(ctx, filepath.Join(s.Folder, "sets", d.Name()))
+		if err != nil {
+			return err
+		}
+		if !used {
 			free = append(free, set{d.Name(), at.ModTime(), n})
 		}
 	}
