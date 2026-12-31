@@ -14,12 +14,13 @@ import (
 
 // shop plays the server, with a catalog in memory.
 type shop struct {
-	schema string // its comment
-	tables map[string]string
-	shared map[string]string
-	did    int
-	fails  string // the statement that starts with this doesn't work
-	gone   bool   // statements are forgotten
+	schema  string // its comment
+	tables  map[string]string
+	shared  map[string]string
+	did     int
+	fails   string // the statement that starts with this doesn't work
+	gone    bool   // statements are forgotten
+	private bool   // the tables have other columns
 }
 
 func (s *shop) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -28,20 +29,26 @@ func (s *shop) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Header.Get("Authorization") != "Bearer secret":
 		w.WriteHeader(http.StatusUnauthorized)
+	case strings.Contains(r.URL.Path, "/schemas/") && r.Method == http.MethodPatch:
+		var sent struct{ Comment string }
+		_ = json.NewDecoder(r.Body).Decode(&sent)
+		s.schema = sent.Comment
 	case strings.Contains(r.URL.Path, "/schemas/") && s.schema != "":
 		answer(map[string]string{"comment": s.schema})
 	case strings.Contains(r.URL.Path, "/tables/") && s.tables[last] != "":
-		answer(struct{}{})
+		var columns []map[string]string
+		for _, t := range sampleTables {
+			if last == sampleSchema+"."+t.name && !s.private {
+				for _, c := range strings.Fields(t.columns) {
+					columns = append(columns, map[string]string{"name": c})
+				}
+			}
+		}
+		answer(map[string]any{"columns": columns})
 	case strings.Contains(r.URL.Path, "/permissions/") && r.Method == http.MethodPatch:
 		var sent struct{ Changes []struct{ Add []string } }
 		_ = json.NewDecoder(r.Body).Decode(&sent)
 		s.shared[last] = sent.Changes[0].Add[0]
-	case strings.Contains(r.URL.Path, "/permissions/"):
-		var all []any
-		if right := s.shared[last]; right != "" {
-			all = append(all, map[string]any{"principal": "users", "privileges": []string{right}})
-		}
-		answer(map[string]any{"privilege_assignments": all})
 	case strings.HasSuffix(r.URL.Path, "/warehouses"):
 		_, _ = io.WriteString(w, `{"warehouses": [{"id": "w"}]}`)
 	case r.Method == http.MethodPost:
@@ -89,6 +96,13 @@ func TestSampleData(t *testing.T) {
 	for _, s.fails = range []string{"CREATE SCHEMA", "CREATE TABLE main.bike_shop.customers", "INSERT INTO main.bike_shop.orders"} {
 		fill("no space")
 	}
+	s.private = true
+	delete(s.shared, "main.bike_shop.products")
+	fill("isn't the sample table")
+	if s.shared["main.bike_shop.products"] != "" {
+		t.Error("it shared someone else's table")
+	}
+	s.private = false
 	s.fails, s.tables["main.bike_shop.products"] = "", "10" // someone added a row
 	fill("Done.")
 	if len(s.tables) != 3 || s.tables["main.bike_shop.products"] != "10" || s.tables["main.bike_shop.customers"] != "9" || s.tables["main.bike_shop.orders"] != "9" {
@@ -98,7 +112,11 @@ func TestSampleData(t *testing.T) {
 		t.Errorf("everyone has %v", s.shared)
 	}
 	did := s.did
+	delete(s.shared, "main.bike_shop.orders") // an administrator took it back
 	fill("there already")
+	if s.shared["main.bike_shop.orders"] != "" {
+		t.Error("it shared a table again")
+	}
 	s.schema = "Our real shop"
 	fill("There is another")
 	if s.did != did {

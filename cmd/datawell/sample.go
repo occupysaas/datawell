@@ -12,7 +12,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"slices"
 	"strings"
 	"time"
 
@@ -105,11 +104,17 @@ func (s sampler) ask(ctx context.Context, method, path string, body, into any) (
 }
 
 // sampleTables are in the order of the statements: one makes the table, the next fills it.
-var sampleTables = []string{"products", "customers", "orders"}
+var sampleTables = []struct{ name, columns string }{
+	{"products", "product_id name category price"},
+	{"customers", "customer_id name city joined"},
+	{"orders", "order_id customer_id product_id quantity ordered_at note"},
+}
 
 const (
 	catalogAPI    = "/api/2.1/unity-catalog/"
 	sampleComment = "A made-up bike shop, to try things out"
+	// The schema's comment until all of it is there.
+	sampleUnfinished = sampleComment + " (not finished)"
 )
 
 // fill makes what is missing, so it goes on where an earlier try stopped. It deletes nothing.
@@ -124,14 +129,13 @@ func (s sampler) fill(ctx context.Context) error {
 		return err
 	}
 	if there {
-		if schema.Comment != sampleComment {
-			_, err := fmt.Fprintf(s.out, "There is another %s already, so no sample data was added.\n", sampleSchema)
-			return err
-		}
-		if done, err := s.shared(ctx, sampleTables[len(sampleTables)-1]); err != nil {
-			return err
-		} else if done {
+		switch schema.Comment {
+		case sampleComment:
 			_, err := fmt.Fprintf(s.out, "The sample data is there already, in %s.\n", sampleSchema)
+			return err
+		case sampleUnfinished:
+		default:
+			_, err := fmt.Fprintf(s.out, "There is another %s already, so no sample data was added.\n", sampleSchema)
 			return err
 		}
 	}
@@ -158,15 +162,28 @@ func (s sampler) fill(ctx context.Context) error {
 	if err := s.share(ctx, "schema/"+sampleSchema, "USE_SCHEMA"); err != nil {
 		return err
 	}
-	for i, name := range sampleTables {
-		table := sampleSchema + "." + name
-		there, err := s.ask(ctx, http.MethodGet, catalogAPI+"tables/"+table, nil, nil)
+	for i, t := range sampleTables {
+		table := sampleSchema + "." + t.name
+		var is struct {
+			Columns []struct {
+				Name string `json:"name"`
+			} `json:"columns"`
+		}
+		there, err := s.ask(ctx, http.MethodGet, catalogAPI+"tables/"+table, nil, &is)
 		if err != nil {
 			return err
 		}
 		if !there {
 			if _, err := s.run(ctx, warehouse, statements[2*i+1]); err != nil {
 				return err
+			}
+		} else {
+			var columns []string
+			for _, c := range is.Columns {
+				columns = append(columns, c.Name)
+			}
+			if strings.Join(columns, " ") != t.columns { // someone else's, so never share it
+				return fmt.Errorf("%s isn't the sample table. Rename or delete it, then try again", table)
 			}
 		}
 		rows, err := s.run(ctx, warehouse, "SELECT count(*) FROM "+table)
@@ -183,27 +200,12 @@ func (s sampler) fill(ctx context.Context) error {
 			return err
 		}
 	}
+	// From now on the tables and who may read them are left alone.
+	if _, err := s.ask(ctx, http.MethodPatch, catalogAPI+"schemas/"+sampleSchema, map[string]string{"comment": sampleComment}, nil); err != nil {
+		return err
+	}
 	_, err = fmt.Fprintf(s.out, "Done. Everyone can read the tables in %s.\n", sampleSchema)
 	return err
-}
-
-// shared says whether everyone may read a table. The last one is shared at the very end.
-func (s sampler) shared(ctx context.Context, table string) (bool, error) {
-	var rights struct {
-		Assignments []struct {
-			Principal  string   `json:"principal"`
-			Privileges []string `json:"privileges"`
-		} `json:"privilege_assignments"`
-	}
-	if _, err := s.ask(ctx, http.MethodGet, catalogAPI+"permissions/table/"+sampleSchema+"."+table, nil, &rights); err != nil {
-		return false, err
-	}
-	for _, a := range rights.Assignments {
-		if slices.Contains([]string{"users", "account users"}, a.Principal) && slices.Contains(a.Privileges, "SELECT") {
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 func (s sampler) share(ctx context.Context, on, right string) error {

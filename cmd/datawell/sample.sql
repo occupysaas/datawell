@@ -1,4 +1,4 @@
-CREATE SCHEMA main.bike_shop COMMENT 'A made-up bike shop, to try things out'
+CREATE SCHEMA main.bike_shop COMMENT 'A made-up bike shop, to try things out (not finished)'
 ;
 CREATE TABLE main.bike_shop.products (
   product_id INT COMMENT 'Number of the product',
