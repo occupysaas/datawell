@@ -14,13 +14,12 @@ import (
 
 // shop plays the server, with a catalog in memory.
 type shop struct {
-	schema  string // its comment
-	tables  map[string]string
-	shared  map[string]string
-	did     int
-	fails   string // the statement that starts with this doesn't work
-	gone    bool   // statements are forgotten
-	private bool   // the tables have other columns
+	schema string // its comment
+	tables map[string]string
+	shared map[string]string
+	did    int
+	fails  string // the statement that starts with this doesn't work
+	gone   bool   // statements are forgotten
 }
 
 func (s *shop) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -36,15 +35,7 @@ func (s *shop) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.Contains(r.URL.Path, "/schemas/") && s.schema != "":
 		answer(map[string]string{"comment": s.schema})
 	case strings.Contains(r.URL.Path, "/tables/") && s.tables[last] != "":
-		var columns []map[string]string
-		for _, t := range sampleTables {
-			if last == sampleSchema+"."+t.name && !s.private {
-				for _, c := range strings.Fields(t.columns) {
-					columns = append(columns, map[string]string{"name": c})
-				}
-			}
-		}
-		answer(map[string]any{"columns": columns})
+		answer(struct{}{})
 	case strings.Contains(r.URL.Path, "/permissions/") && r.Method == http.MethodPatch:
 		var sent struct{ Changes []struct{ Add []string } }
 		_ = json.NewDecoder(r.Body).Decode(&sent)
@@ -56,7 +47,7 @@ func (s *shop) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var sent struct{ Statement string }
 		_ = json.NewDecoder(r.Body).Decode(&sent)
 		words := strings.Fields(sent.Statement)
-		state, rows := "SUCCEEDED", [][]string{}
+		state := "SUCCEEDED"
 		switch {
 		case s.gone:
 			state = "PENDING"
@@ -64,65 +55,73 @@ func (s *shop) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			state = "FAILED"
 		case words[1] == "SCHEMA":
 			s.schema = strings.Split(sent.Statement, "'")[1]
+		case words[0] == "CREATE" && s.tables[words[2]] != "":
+			state = "FAILED"
 		case words[0] == "CREATE":
 			s.tables[words[2]] = "0"
 		case words[0] == "INSERT":
 			s.tables[words[2]] = "9"
-		case words[0] == "SELECT":
-			rows = append(rows, []string{s.tables[words[3]]})
 		}
-		answer(map[string]any{"statement_id": "s", "status": map[string]any{"state": state, "error": map[string]string{"message": "no space"}}, "result": map[string]any{"data_array": rows}})
+		answer(map[string]any{"statement_id": "s", "status": map[string]any{"state": state, "error": map[string]string{"message": "no space"}}})
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
 }
 
 func TestSampleData(t *testing.T) {
-	s := &shop{tables: map[string]string{}, shared: map[string]string{}}
-	srv := httptest.NewServer(s)
+	var s *shop
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { s.ServeHTTP(w, r) }))
 	defer srv.Close()
+	empty := func() { s = &shop{tables: map[string]string{}, shared: map[string]string{}} }
 	fill := func(want string) {
 		t.Helper()
 		var said strings.Builder
-		err := sampler{srv.URL, "secret", &said}.fill(t.Context())
-		if err != nil {
+		if err := (sampler{srv.URL, "secret", &said}).fill(t.Context()); err != nil {
 			said.WriteString(err.Error())
 		}
 		if !strings.Contains(said.String(), want) {
 			t.Fatalf("it said %q, want %q", said.String(), want)
 		}
 	}
-	// Each try stops somewhere else, and the next one goes on from there.
-	for _, s.fails = range []string{"CREATE SCHEMA", "CREATE TABLE main.bike_shop.customers", "INSERT INTO main.bike_shop.orders"} {
-		fill("no space")
+	// again fills it once more, which may change nothing.
+	again := func(want string) {
+		t.Helper()
+		did, shared := s.did, len(s.shared)
+		fill(want)
+		if s.did != did || len(s.shared) != shared {
+			t.Error("it changed what was there")
+		}
 	}
-	s.private = true
-	delete(s.shared, "main.bike_shop.products")
-	fill("isn't the sample table")
-	if s.shared["main.bike_shop.products"] != "" {
-		t.Error("it shared someone else's table")
-	}
-	s.private = false
-	s.fails, s.tables["main.bike_shop.products"] = "", "10" // someone added a row
+
+	empty()
 	fill("Done.")
-	if len(s.tables) != 3 || s.tables["main.bike_shop.products"] != "10" || s.tables["main.bike_shop.customers"] != "9" || s.tables["main.bike_shop.orders"] != "9" {
+	if len(s.tables) != 3 || s.tables["main.bike_shop.products"] != "9" || s.tables["main.bike_shop.customers"] != "9" || s.tables["main.bike_shop.orders"] != "9" {
 		t.Errorf("the tables have %v", s.tables)
 	}
 	if len(s.shared) != 4 || s.shared["main.bike_shop"] != "USE_SCHEMA" || s.shared["main.bike_shop.orders"] != "SELECT" {
 		t.Errorf("everyone has %v", s.shared)
 	}
-	did := s.did
 	delete(s.shared, "main.bike_shop.orders") // an administrator took it back
-	fill("there already")
-	if s.shared["main.bike_shop.orders"] != "" {
-		t.Error("it shared a table again")
-	}
+	again("there already")
 	s.schema = "Our real shop"
-	fill("There is another")
-	if s.did != did {
-		t.Error("it ran statements though nothing was missing")
+	again("There is another")
+
+	empty()
+	s.fails = "INSERT INTO main.bike_shop.customers"
+	fill("no space")
+	s.fails = ""
+	delete(s.shared, "main.bike_shop.products")
+	again("DROP SCHEMA main.bike_shop CASCADE")
+
+	empty() // someone makes a table of the same name just then
+	s.tables["main.bike_shop.orders"] = "private"
+	fill("ended as")
+	if s.shared["main.bike_shop.orders"] != "" || s.tables["main.bike_shop.orders"] != "private" {
+		t.Error("it changed or shared someone else's table")
 	}
-	s.schema, s.gone = "", true
+
+	empty()
+	s.gone = true
 	fill("a statement is gone")
 }
 

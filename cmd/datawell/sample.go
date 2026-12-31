@@ -104,11 +104,7 @@ func (s sampler) ask(ctx context.Context, method, path string, body, into any) (
 }
 
 // sampleTables are in the order of the statements: one makes the table, the next fills it.
-var sampleTables = []struct{ name, columns string }{
-	{"products", "product_id name category price"},
-	{"customers", "customer_id name city joined"},
-	{"orders", "order_id customer_id product_id quantity ordered_at note"},
-}
+var sampleTables = []string{"products", "customers", "orders"}
 
 const (
 	catalogAPI    = "/api/2.1/unity-catalog/"
@@ -117,7 +113,8 @@ const (
 	sampleUnfinished = sampleComment + " (not finished)"
 )
 
-// fill makes what is missing, so it goes on where an earlier try stopped. It deletes nothing.
+// fill shares only tables that it made itself, just now. So it never goes on with what is
+// there already, which someone may have changed or shared differently, and deletes nothing.
 func (s sampler) fill(ctx context.Context) error {
 	ctx, stop := context.WithTimeout(ctx, 20*time.Minute)
 	defer stop()
@@ -134,6 +131,8 @@ func (s sampler) fill(ctx context.Context) error {
 			_, err := fmt.Fprintf(s.out, "The sample data is there already, in %s.\n", sampleSchema)
 			return err
 		case sampleUnfinished:
+			_, err := fmt.Fprintf(s.out, "Adding the sample data stopped halfway earlier. To start over, run DROP SCHEMA %s CASCADE in the SQL editor, which deletes every table in it, and then start the preview again.\n", sampleSchema)
+			return err
 		default:
 			_, err := fmt.Fprintf(s.out, "There is another %s already, so no sample data was added.\n", sampleSchema)
 			return err
@@ -153,55 +152,30 @@ func (s sampler) fill(ctx context.Context) error {
 	warehouse := list.Warehouses[0].ID
 	_, _ = fmt.Fprintln(s.out, "Making the tables of a bike shop. The first time, this takes a minute or two.")
 	statements := strings.Split(strings.TrimSuffix(strings.TrimSpace(sampleSQL), "\n;"), "\n;\n")
-	if !there {
-		if _, err := s.run(ctx, warehouse, statements[0]); err != nil {
-			return err
-		}
+	if err := s.run(ctx, warehouse, statements[0]); err != nil {
+		return err
 	}
 	// Everyone may use the catalog main already.
 	if err := s.share(ctx, "schema/"+sampleSchema, "USE_SCHEMA"); err != nil {
 		return err
 	}
-	for i, t := range sampleTables {
-		table := sampleSchema + "." + t.name
-		var is struct {
-			Columns []struct {
-				Name string `json:"name"`
-			} `json:"columns"`
-		}
-		there, err := s.ask(ctx, http.MethodGet, catalogAPI+"tables/"+table, nil, &is)
-		if err != nil {
-			return err
-		}
-		if !there {
-			if _, err := s.run(ctx, warehouse, statements[2*i+1]); err != nil {
-				return err
-			}
-		} else {
-			var columns []string
-			for _, c := range is.Columns {
-				columns = append(columns, c.Name)
-			}
-			if strings.Join(columns, " ") != t.columns { // someone else's, so never share it
-				return fmt.Errorf("%s isn't the sample table. Rename or delete it, then try again", table)
-			}
-		}
-		rows, err := s.run(ctx, warehouse, "SELECT count(*) FROM "+table)
-		if err != nil {
-			return err
-		}
-		if len(rows) == 1 && len(rows[0]) == 1 && rows[0][0] == "0" {
-			if _, err := s.run(ctx, warehouse, statements[2*i+2]); err != nil {
+	for i, name := range sampleTables {
+		// Making a table fails if there is one, so this one is ours.
+		for _, statement := range statements[2*i+1 : 2*i+3] {
+			if err := s.run(ctx, warehouse, statement); err != nil {
 				return err
 			}
 		}
 		// Each one by itself: a right on the schema would count for later tables too.
-		if err := s.share(ctx, "table/"+table, "SELECT"); err != nil {
+		if err := s.share(ctx, "table/"+sampleSchema+"."+name, "SELECT"); err != nil {
 			return err
 		}
 	}
-	// From now on the tables and who may read them are left alone.
-	if _, err := s.ask(ctx, http.MethodPatch, catalogAPI+"schemas/"+sampleSchema, map[string]string{"comment": sampleComment}, nil); err != nil {
+	found, err := s.ask(ctx, http.MethodPatch, catalogAPI+"schemas/"+sampleSchema, map[string]string{"comment": sampleComment}, nil)
+	if err == nil && !found {
+		err = fmt.Errorf("%s is gone", sampleSchema)
+	}
+	if err != nil {
 		return err
 	}
 	_, err = fmt.Fprintf(s.out, "Done. Everyone can read the tables in %s.\n", sampleSchema)
@@ -217,8 +191,8 @@ func (s sampler) share(ctx context.Context, on, right string) error {
 	return err
 }
 
-// run waits until a statement has ended, and returns its rows.
-func (s sampler) run(ctx context.Context, warehouse, statement string) ([][]string, error) {
+// run waits until a statement has ended.
+func (s sampler) run(ctx context.Context, warehouse, statement string) error {
 	var answer struct {
 		ID     string `json:"statement_id"`
 		Status struct {
@@ -227,17 +201,14 @@ func (s sampler) run(ctx context.Context, warehouse, statement string) ([][]stri
 				Message string `json:"message"`
 			} `json:"error"`
 		} `json:"status"`
-		Result struct {
-			Rows [][]string `json:"data_array"`
-		} `json:"result"`
 	}
 	if _, err := s.ask(ctx, http.MethodPost, "/api/2.0/sql/statements", map[string]string{"statement": statement, "warehouse_id": warehouse, "wait_timeout": "30s"}, &answer); err != nil {
-		return nil, err
+		return err
 	}
 	for answer.Status.State == "PENDING" || answer.Status.State == "RUNNING" {
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return ctx.Err()
 		case <-time.After(time.Second):
 		}
 		found, err := s.ask(ctx, http.MethodGet, "/api/2.0/sql/statements/"+answer.ID, nil, &answer)
@@ -245,12 +216,12 @@ func (s sampler) run(ctx context.Context, warehouse, statement string) ([][]stri
 			err = errors.New("a statement is gone")
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
 	}
 	if answer.Status.State != "SUCCEEDED" {
 		first, _, _ := strings.Cut(statement, "\n")
-		return nil, fmt.Errorf("%q ended as %q: %s", first, answer.Status.State, answer.Status.Error.Message)
+		return fmt.Errorf("%q ended as %q: %s", first, answer.Status.State, answer.Status.Error.Message)
 	}
-	return answer.Result.Rows, nil
+	return nil
 }

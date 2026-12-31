@@ -77,6 +77,11 @@ grep -q 'The sample data is there already' "$work/said"
 sign_in ada
 same "the tables are still there" "$(query ada 'SELECT id FROM main.bike_shop.mine')" '[["7"]]'
 
+echo "The sample data can be added again, as a failed setup says"
+query ada 'DROP SCHEMA main.bike_shop CASCADE' >/dev/null
+docker compose -p datawell-preview exec -T datawell /datawell add-sample-data -email ada@example.com </dev/null | grep '^Done'
+same "it is all there" "$(query ben 'SELECT count(*) FROM main.bike_shop.orders')" '[["5000"]]'
+
 echo "Deleting leaves nothing"
 if ./preview.sh delete </dev/null; then echo "FAILED it deletes without being sure" >&2; exit 1; fi
 ./preview.sh delete --yes </dev/null

@@ -94,6 +94,6 @@ if [ -z "$admin" ]; then
 		server exec -T datawell /datawell add-user -email "$admin" -name "$person" -admin
 	fi
 fi
-server exec -T datawell /datawell add-sample-data -email "$admin" </dev/null
+server exec -T datawell /datawell add-sample-data -email "$admin" </dev/null || echo "The sample data could not be added. The rest works." >&2
 warning
 echo "Open $site and sign in as $admin."
