@@ -14,6 +14,7 @@ CREATE TABLE warehouses (
 CREATE UNIQUE INDEX warehouses_name ON warehouses (lower(name));
 ALTER TABLE clusters
     ADD warehouse_id text REFERENCES warehouses ON DELETE CASCADE, -- empty for an ordinary cluster
+    ADD stops integer NOT NULL DEFAULT 0, -- how often someone stopped the warehouse for this person
     ADD CONSTRAINT clusters_warehouse UNIQUE (warehouse_id, person);
 
 INSERT INTO object_kinds VALUES ('warehouses', 'warehouses');
@@ -46,7 +47,7 @@ CREATE TABLE statements (
     created_at   timestamptz NOT NULL DEFAULT now(),
     seen_at      timestamptz NOT NULL DEFAULT now(), -- renewed by the server that runs it
     environment  text NOT NULL DEFAULT '', -- where it runs
-    loose        boolean NOT NULL DEFAULT false, -- it was lost, and its work may still go on there
+    loose        boolean NOT NULL DEFAULT false, -- its work there may still go on, until its server says that it ended
     finished_at  timestamptz
 );
 CREATE INDEX statements_unfinished ON statements (person) WHERE finished_at IS NULL;

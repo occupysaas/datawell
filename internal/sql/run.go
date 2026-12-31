@@ -53,10 +53,11 @@ type writer struct {
 func quoted(v string) (n int64) {
 	n = int64(len(v)) + 2
 	for i := range len(v) {
-		if c := v[i]; c < ' ' {
-			n += 5
-		} else if c == '"' || c == '\\' {
+		switch c := v[i]; {
+		case c == '"', c == '\\', c == '\b', c == '\t', c == '\n', c == '\f', c == '\r':
 			n++
+		case c < ' ':
+			n += 5
 		}
 	}
 	return n
@@ -180,70 +181,33 @@ func (s *Service) watch(ctx context.Context, cancel context.CancelCauseFunc, id 
 }
 
 func (s *Service) run(ctx context.Context, id string, person int64, in request, out *writer) (none spark.Result, err error) {
-	var environment string
-	var over func()
-	for try := 0; ; try++ {
-		cluster, err := s.Compute.Ready(ctx, person, in.Warehouse)
-		if err != nil {
-			return none, err
+	ctx, environment, over, err := s.Compute.Enter(ctx, person, in.Warehouse, func(ctx context.Context, tx pgx.Tx, environment string) error {
+		started, err := tx.Exec(ctx, "UPDATE statements SET state = 'RUNNING', environment = $2, loose = true WHERE statement_id = $1 AND state = 'PENDING'", id, environment)
+		if err == nil && started.RowsAffected() == 0 { // it was cancelled, so nothing may run
+			err = errEnded
 		}
-		inside, name, done, err := s.Compute.Use(ctx, person, cluster)
-		// It can have stopped as idle just now.
-		if e := (*httpapi.Error)(nil); errors.As(err, &e) && e.Code == "INVALID_STATE" && try < 3 {
-			rested, wrong := s.Compute.Rested(ctx, cluster)
-			if wrong != nil {
-				return none, wrong
-			}
-			if rested {
-				continue
-			}
-			err = compute.ErrStopped
-		}
-		if err != nil {
-			return none, err
-		}
-		ctx, environment, over = inside, name, done
-		break
-	}
-	defer over()
-	started, err := s.DB.Exec(ctx, "UPDATE statements SET state = 'RUNNING', environment = $2 WHERE statement_id = $1 AND state = 'PENDING'", id, environment)
+		return err
+	})
 	if err != nil {
 		return none, err
 	}
-	if started.RowsAffected() == 0 { // it was cancelled, so nothing may run
-		return none, errEnded
-	}
+	defer over()
+	var session *spark.Session
+	// Ending the work in Spark can take a while. Nobody has to wait for it.
+	defer func() { go s.leave(id, session) }()
 	settings := map[string]string{}
 	if s.Settings != nil {
 		if settings, err = s.Settings(ctx, person); err != nil {
 			return none, err
 		}
 	}
-	// The environment knows these, so an error from it could have one in it.
-	defer func() {
-		if said := (*spark.Error)(nil); errors.As(err, &said) {
-			for name, value := range settings {
-				if strings.HasSuffix(name, ".token") {
-					said.Message = strings.ReplaceAll(said.Message, value, "[token]")
-				}
-			}
-		}
-	}()
 	settings["spark.sql.session.timeZone"] = "UTC"
 	opening, stop := context.WithTimeout(ctx, connecting)
-	session, err := spark.Open(opening, func(ctx context.Context) (net.Conn, error) { return s.Dial(ctx, environment) }, settings)
+	session, err = spark.Open(opening, func(ctx context.Context) (net.Conn, error) { return s.Dial(ctx, environment) }, settings)
 	stop()
 	if err != nil {
 		return none, because(ctx, err)
 	}
-	// Ending the work in Spark can take a while. Nobody has to wait for it.
-	defer func() {
-		go func() {
-			if err := session.Close(); err != nil {
-				slog.Warn("could not end a session in Spark", "error", err)
-			}
-		}()
-	}()
 	if err := session.Use(ctx, in.Catalog, in.Schema); err != nil {
 		return none, because(ctx, err)
 	}
@@ -257,6 +221,21 @@ func (s *Service) run(ctx context.Context, id string, person int64, in request, 
 	}
 	result, err := session.Run(ctx, statement)
 	return result, because(ctx, err)
+}
+
+// leave ends what a statement may still do in Spark. If it can't, Tidy stops the environment.
+func (s *Service) leave(id string, session *spark.Session) {
+	if session != nil {
+		if err := session.Close(); err != nil {
+			slog.Warn("could not end a session in Spark", "error", err)
+			return
+		}
+	}
+	ctx, done := context.WithTimeout(context.Background(), 30*time.Second)
+	defer done()
+	if _, err := s.DB.Exec(ctx, "UPDATE statements SET loose = false WHERE statement_id = $1", id); err != nil {
+		slog.Warn("could not note that a SQL statement left Spark", "statement", id, "error", err)
+	}
 }
 
 // because says why something ended, if its context did. over ends that too, so ask before.

@@ -5,9 +5,11 @@ import (
 	"errors"
 	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/occupysaas/datawell/internal/runner"
 	"github.com/occupysaas/datawell/internal/store/storetest"
@@ -388,4 +390,73 @@ func TestAFailedCreateDoesntDeleteWhatSomeoneElseStarted(t *testing.T) {
 	}
 	is(t, db, "cluster_id = 'b' AND wanted AND EXISTS (SELECT FROM object_grants g WHERE g.id = 'b')")
 	is(t, db, "NOT EXISTS (SELECT FROM clusters c WHERE c.cluster_id = 'c') AND NOT EXISTS (SELECT FROM objects o WHERE o.id = 'c')")
+}
+
+// A statement belongs to one environment. It never gets into one that was started after
+// someone stopped the first, and an environment that it is in isn't retired.
+func TestAStatementAndItsEnvironment(t *testing.T) {
+	t.Parallel()
+	db, _, service := used(t, "0")
+	s := service(Limits{})
+	settle := func(name string, stops int) error {
+		return s.attach(t.Context(), "a", name, stops, func(context.Context, pgx.Tx, string) error { return nil })
+	}
+	if err := settle("a-1", 0); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []string{"stops = 1", "stops = 0, wanted = false", "wanted = true, run = 2"} {
+		if _, err := db.Exec(t.Context(), "UPDATE clusters SET "+change); err != nil {
+			t.Fatal(err)
+		}
+		if err := settle("a-1", 0); err == nil {
+			t.Errorf("it gets into one with %s", change)
+		}
+	}
+	// Whoever settles first is seen by Retire, which waits.
+	inside, asked := make(chan struct{}), make(chan bool, 1)
+	var noted atomic.Bool
+	go func() {
+		<-inside
+		gone, err := s.Retire(t.Context(), "a-2", func(context.Context, pgx.Tx) (bool, error) { return noted.Load(), nil })
+		asked <- gone || err != nil
+	}()
+	if err := s.attach(t.Context(), "a", "a-2", 0, func(context.Context, pgx.Tx, string) error {
+		close(inside)
+		time.Sleep(50 * time.Millisecond)
+		noted.Store(true)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if <-asked {
+		t.Error("an environment in use was retired")
+	}
+	if gone, err := s.Retire(t.Context(), "a-1", nil); !gone || err != nil {
+		t.Errorf("an earlier one gives %v, %v", gone, err)
+	}
+	var wanted bool
+	if err := db.QueryRow(t.Context(), "SELECT wanted FROM clusters").Scan(&wanted); err != nil || !wanted {
+		t.Errorf("the later one was stopped, %v", err)
+	}
+}
+
+func TestStoppingEndsWhatWaits(t *testing.T) {
+	t.Parallel()
+	db, person, service := used(t, "0")
+	if _, err := db.Exec(t.Context(), "UPDATE clusters SET warehouse_id = (SELECT warehouse_id FROM warehouses), stops = 1"); err != nil {
+		t.Fatal(err)
+	}
+	var warehouse string
+	if err := db.QueryRow(t.Context(), "SELECT warehouse_id FROM warehouses").Scan(&warehouse); err != nil {
+		t.Fatal(err)
+	}
+	s := service(Limits{})
+	s.Runner = &pretend{start: func(string) error { return nil }}
+	before, now := 0, -1
+	if _, err := s.openSince(t.Context(), person, warehouse, &before); !errors.Is(err, ErrStopped) {
+		t.Errorf("one from before the stop gives %v", err)
+	}
+	if _, err := s.openSince(t.Context(), person, warehouse, &now); err != nil || now != 1 {
+		t.Errorf("a new one gives %v and %d", err, now)
+	}
 }

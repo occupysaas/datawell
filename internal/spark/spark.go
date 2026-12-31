@@ -77,6 +77,7 @@ type Session struct {
 	id      string
 	conn    *grpc.ClientConn
 	api     connect.SparkConnectServiceClient
+	secrets []string // which Spark knows, so it could say them in an error
 	mu      sync.Mutex
 	stopped []string       // operations that didn't run to their end
 	ending  sync.WaitGroup // until Spark has ended these
@@ -96,6 +97,9 @@ func Open(ctx context.Context, dial func(context.Context) (net.Conn, error), set
 	late := "true"
 	pairs := []*connect.KeyValue{{Key: "spark.sql.legacy.parameterSubstitution.constantsOnly", Value: &late}}
 	for name, value := range settings {
+		if strings.HasSuffix(name, ".token") && value != "" {
+			s.secrets = append(s.secrets, value)
+		}
 		pairs = append(pairs, &connect.KeyValue{Key: name, Value: &value})
 	}
 	_, err = s.api.Config(ctx, &connect.ConfigRequest{SessionId: s.id, UserContext: who, Operation: &connect.ConfigRequest_Operation{
@@ -103,7 +107,7 @@ func Open(ctx context.Context, dial func(context.Context) (net.Conn, error), set
 	}}, grpc.WaitForReady(true))
 	if err != nil {
 		conn.Close()
-		return nil, failure(ctx, err)
+		return nil, s.failure(ctx, err)
 	}
 	return s, nil
 }
@@ -138,8 +142,11 @@ func (s *Session) Close() error {
 
 func (s *Session) release(ctx context.Context, again bool) (err error) {
 	for range 5 { // Spark can fail while one of its operations is just beginning or ending
-		if _, err = s.api.ReleaseSession(ctx, &connect.ReleaseSessionRequest{SessionId: s.id, UserContext: who, AllowReconnect: again}); err == nil || ctx.Err() != nil {
-			return err
+		if _, err = s.api.ReleaseSession(ctx, &connect.ReleaseSessionRequest{SessionId: s.id, UserContext: who, AllowReconnect: again}); err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			break
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
@@ -293,13 +300,13 @@ func (s *Session) execute(ctx context.Context, plan *connect.Plan, rows *reader)
 func (s *Session) follow(ctx context.Context, operation string, plan *connect.Plan, rows *reader, stop func()) (from *connect.Relation, wrong error) {
 	answers, err := s.api.ExecutePlan(ctx, &connect.ExecutePlanRequest{SessionId: s.id, UserContext: who, OperationId: &operation, Plan: plan})
 	if err != nil {
-		return nil, failure(ctx, err)
+		return nil, s.failure(ctx, err)
 	}
 	for {
 		answer, err := answers.Recv()
 		if err != nil {
 			if wrong == nil {
-				wrong = failure(ctx, err)
+				wrong = s.failure(ctx, err)
 			}
 			return from, wrong
 		}
@@ -343,7 +350,7 @@ func (s *Session) schema(ctx context.Context, from *connect.Relation) ([]*connec
 		Schema: &connect.AnalyzePlanRequest_Schema{Plan: relation(from)},
 	}})
 	if err != nil {
-		return nil, failure(ctx, err)
+		return nil, s.failure(ctx, err)
 	}
 	fields := answer.GetSchema().GetSchema().GetStruct().GetFields()
 	if len(fields) > mostColumns {
@@ -365,9 +372,12 @@ func (s *Session) columns(ctx context.Context, from *connect.Relation) ([]Column
 }
 
 // failure turns an error from Spark into one to show, and the end of a stream into none.
+// anyToken is what a token of the catalog looks like.
+var anyToken = regexp.MustCompile(`eyJ[\w-]+\.[\w-]+\.[\w-]*`)
+
 var sqlState = regexp.MustCompile(`^[0-9A-Z]{5}$`)
 
-func failure(ctx context.Context, err error) error {
+func (s *Session) failure(ctx context.Context, err error) error {
 	if isEnd(err) {
 		return nil
 	}
@@ -396,6 +406,11 @@ func failure(ctx context.Context, err error) error {
 		}
 	}
 	e.Message, _, _ = strings.Cut(e.Message, "\n\nJVM stacktrace:")
+	// Before it is cut, or a part of one could stay. The last one is of an earlier session.
+	for _, secret := range s.secrets {
+		e.Message = strings.ReplaceAll(e.Message, secret, "[token]")
+	}
+	e.Message = anyToken.ReplaceAllString(e.Message, "[token]")
 	if len(e.Message) > longestError {
 		e.Message = strings.ToValidUTF8(e.Message[:longestError], "") + "…"
 	}

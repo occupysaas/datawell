@@ -46,17 +46,27 @@ func mayRun(ctx context.Context, db access.Querier, person int64, id, warehouse 
 
 // Open starts someone's own cluster behind a warehouse, unless it runs or waits already.
 func (s *Service) Open(ctx context.Context, person int64, warehouse string) (id string, err error) {
+	return s.openSince(ctx, person, warehouse, nil)
+}
+
+// openSince gives ErrStopped if someone stopped the cluster since it had this many stops. For
+// -1 it notes how many there are.
+func (s *Service) openSince(ctx context.Context, person int64, warehouse string, stops *int) (id string, err error) {
 	if err := MayQuery(ctx, s.DB, person, warehouse); err != nil {
 		return "", err
 	}
 	if err := s.ready(); err != nil {
 		return "", err
 	}
+	var seen int
 	if err := s.DB.QueryRow(ctx, `INSERT INTO clusters (cluster_id, spec, name, size, person, creator, wanted, warehouse_id)
 		SELECT $1, '{}', name, size, $2, $2, false, warehouse_id FROM warehouses WHERE warehouse_id = $3
-		ON CONFLICT (warehouse_id, person) DO UPDATE SET person = excluded.person RETURNING cluster_id`,
-		strings.ToLower(rand.Text()), person, warehouse).Scan(&id); err != nil {
+		ON CONFLICT (warehouse_id, person) DO UPDATE SET person = excluded.person RETURNING cluster_id, stops`,
+		strings.ToLower(rand.Text()), person, warehouse).Scan(&id, &seen); err != nil {
 		return "", err
+	}
+	if stops != nil && *stops < 0 {
+		*stops = seen
 	}
 	next := ""
 	if err := s.alone(ctx, id, func(ctx context.Context, db *pgxpool.Conn) error {
@@ -67,6 +77,14 @@ func (s *Service) Open(ctx context.Context, person int64, warehouse string) (id 
 		if err := pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
 			if err := MayQuery(ctx, tx, person, warehouse); err != nil { // it can have changed while this waited
 				return err
+			}
+			if stops != nil {
+				if err := tx.QueryRow(ctx, "SELECT stops FROM clusters WHERE cluster_id = $1", id).Scan(&seen); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
+				if seen != *stops {
+					return ErrStopped
+				}
 			}
 			found, err := read(ctx, tx, "c.cluster_id = $1", id)
 			if err != nil {
@@ -98,39 +116,98 @@ func (s *Service) Open(ctx context.Context, person int64, warehouse string) (id 
 	return id, s.admit(ctx, next)
 }
 
-// Rested says whether a cluster that can't be used only stopped to save room, or starts
-// already. It is false if someone stopped it.
-func (s *Service) Rested(ctx context.Context, id string) (ok bool, err error) {
-	err = s.DB.QueryRow(ctx, "SELECT EXISTS (SELECT FROM clusters WHERE cluster_id = $1 AND (wanted OR ended IN ('idle', 'room')))", id).Scan(&ok)
-	return ok, err
+// Enter starts or finds someone's own cluster behind a warehouse, waits until it runs, and
+// uses it, as Use does. note runs in the transaction that settles in which environment
+// that is: from then on, Retire knows of it. If someone stops the warehouse meanwhile, the
+// error is ErrStopped, also if it was started again since. If it only stopped to save
+// room, it starts again.
+func (s *Service) Enter(ctx context.Context, person int64, warehouse string, note func(ctx context.Context, tx pgx.Tx, environment string) error) (in context.Context, environment string, done func(), err error) {
+	stops := -1
+	for try := 0; ; try++ {
+		id, err := s.openSince(ctx, person, warehouse, &stops)
+		if err != nil {
+			return nil, "", nil, err
+		}
+		if err := s.wait(ctx, id, stops); err != nil {
+			return nil, "", nil, err
+		}
+		in, environment, done, err := s.Use(ctx, person, id)
+		if err == nil {
+			if err = s.attach(ctx, id, environment, stops, note); err == nil {
+				return in, environment, done, nil
+			}
+			done()
+		}
+		if e := (*httpapi.Error)(nil); try < 3 && errors.As(err, &e) && e.Code == "INVALID_STATE" {
+			continue // it stopped just now, and openSince says whether someone wanted that
+		}
+		return nil, "", nil, err
+	}
 }
 
-// Retire stops an environment in which something may still run that nobody waits for.
-func (s *Service) Retire(ctx context.Context, name string) error {
+func (s *Service) attach(ctx context.Context, id, name string, stops int, note func(context.Context, pgx.Tx, string) error) error {
+	return pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+		var runs bool
+		err := tx.QueryRow(ctx, "SELECT wanted AND waiting_since IS NULL AND stops = $2 AND cluster_id || '-' || run = $3 FROM clusters WHERE cluster_id = $1 FOR SHARE", id, stops, name).Scan(&runs)
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && !runs {
+			return &httpapi.Error{Status: http.StatusBadRequest, Code: "INVALID_STATE", Message: "The warehouse was stopped."}
+		}
+		if err != nil {
+			return err
+		}
+		return note(ctx, tx, name)
+	})
+}
+
+// Retire stops one environment, unless busy says that it is needed. It says whether the
+// environment is gone. One that came after it stays.
+func (s *Service) Retire(ctx context.Context, name string, busy func(ctx context.Context, tx pgx.Tx) (bool, error)) (gone bool, err error) {
 	id := clusterOf(name)
-	var now bool
-	if err := s.DB.QueryRow(ctx, "SELECT EXISTS (SELECT FROM clusters WHERE cluster_id = $1 AND wanted AND cluster_id || '-' || run = $2)", id, name).Scan(&now); err != nil || !now {
-		return err
-	}
-	return s.Close(ctx, 0, []string{id})
+	err = s.alone(ctx, id, func(ctx context.Context, db *pgxpool.Conn) error {
+		stopped := false
+		if err := pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+			var now bool
+			err := tx.QueryRow(ctx, "SELECT wanted AND cluster_id || '-' || run = $2 FROM clusters WHERE cluster_id = $1 FOR UPDATE", id, name).Scan(&now)
+			if errors.Is(err, pgx.ErrNoRows) || err == nil && !now {
+				gone = true
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			// Nobody can settle in it from here on.
+			if needed, err := busy(ctx, tx); err != nil || needed {
+				return err
+			}
+			if _, err := tx.Exec(ctx, "UPDATE clusters SET "+stop+" WHERE cluster_id = $1", id); err != nil {
+				return err
+			}
+			stopped = true
+			return event(ctx, tx, id, "TERMINATING", 0)
+		}); err != nil || !stopped {
+			return err
+		}
+		gone = true
+		return s.end(ctx, id)
+	})
+	return gone && err == nil, err
 }
 
-// Ready is Open, and waits until the cluster runs. It gives up after longestStart, or
-// when the runner doesn't answer.
-func (s *Service) Ready(ctx context.Context, person int64, warehouse string) (id string, err error) {
-	if id, err = s.Open(ctx, person, warehouse); err != nil {
-		return "", err
-	}
-	ctx, stop := context.WithTimeoutCause(ctx, longestStart, failed(errors.New("a warehouse took too long to start")))
-	defer stop()
+const stop = "wanted = false, stopped_at = now(), ended = '', waiting_since = NULL, waits_first = false"
+
+// wait returns when a cluster runs. It gives up after longestStart, or when the runner
+// doesn't answer.
+func (s *Service) wait(ctx context.Context, id string, stops int) error {
+	ctx, end := context.WithTimeoutCause(ctx, longestStart, failed(errors.New("a warehouse took too long to start")))
+	defer end()
 	known := time.Now()
 	for {
 		found, err := read(ctx, s.DB, "c.cluster_id = $1", id)
 		if err != nil {
-			return "", err
+			return err
 		}
 		if len(found) == 0 {
-			return "", httpapi.Fail(http.StatusNotFound, "The warehouse was deleted.")
+			return httpapi.Fail(http.StatusNotFound, "The warehouse was deleted.")
 		}
 		state := found[0].state(s.states(ctx))
 		if state != compatible.ComputeStateUNKNOWN {
@@ -139,20 +216,24 @@ func (s *Service) Ready(ctx context.Context, person int64, warehouse string) (id
 		switch state {
 		case compatible.ComputeStateUNKNOWN:
 			if time.Since(known) > making {
-				return "", failed(errors.New("the state of a warehouse is unknown"))
+				return failed(errors.New("the state of a warehouse is unknown"))
 			}
 		case compatible.ComputeStateRUNNING:
-			return id, nil
+			return nil
 		case compatible.ComputeStateTERMINATED:
+			var now int
+			if err := s.DB.QueryRow(ctx, "SELECT stops FROM clusters WHERE cluster_id = $1", id).Scan(&now); err == nil && now != stops {
+				return ErrStopped
+			}
 			_, why := found[0].reason()
 			if why == "" {
 				why = "It was stopped."
 			}
-			return "", &httpapi.Error{Status: http.StatusBadRequest, Code: "INVALID_STATE", Message: "The warehouse didn't start. " + why}
+			return &httpapi.Error{Status: http.StatusBadRequest, Code: "INVALID_STATE", Message: "The warehouse didn't start. " + why}
 		}
 		select {
 		case <-ctx.Done():
-			return "", context.Cause(ctx)
+			return context.Cause(ctx)
 		case <-time.After(500 * time.Millisecond):
 		}
 	}
@@ -187,7 +268,11 @@ func (s *Service) Close(ctx context.Context, user int64, ids []string) error {
 	for _, id := range ids {
 		if err := s.alone(ctx, id, func(ctx context.Context, db *pgxpool.Conn) error {
 			if err := pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
-				done, err := tx.Exec(ctx, "UPDATE clusters SET wanted = false, stopped_at = now(), ended = '', waiting_since = NULL, waits_first = false WHERE cluster_id = $1 AND wanted", id)
+				// This also ends what waits for one that doesn't run.
+				if _, err := tx.Exec(ctx, "UPDATE clusters SET stops = stops + 1 WHERE cluster_id = $1", id); err != nil {
+					return err
+				}
+				done, err := tx.Exec(ctx, "UPDATE clusters SET "+stop+" WHERE cluster_id = $1 AND wanted", id)
 				if err != nil || done.RowsAffected() == 0 {
 					return err
 				}

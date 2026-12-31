@@ -260,17 +260,50 @@ func TestStatements(t *testing.T) {
 		t.Errorf("an old one gives %v", got.body)
 	}
 	mei.want(404, "GET", sqlPath+"statements/"+id+"/result/chunks/0", "")
-	if _, err := s.db.Exec(t.Context(), "INSERT INTO statements (statement_id, person, warehouse_id, sql, state, environment, seen_at) SELECT 'lost', $1, '', '', 'RUNNING', $2, now() - interval '2 minutes'", s.mei, mine); err != nil {
-		t.Fatal(err)
+	add := func(id, state, environment string, ended bool) {
+		t.Helper()
+		if _, err := s.db.Exec(t.Context(), `INSERT INTO statements (statement_id, person, warehouse_id, sql, state, environment, loose, seen_at, finished_at)
+			VALUES ($1, $2, '', '', $3, $4, true, now() - interval '3 minutes', CASE WHEN $5 THEN now() - interval '31 days' END)`, id, s.mei, state, environment, ended); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := service.Tidy(t.Context()); err != nil {
-		t.Fatal(err)
+	tidy := func() {
+		t.Helper()
+		if err := service.Tidy(t.Context()); err != nil {
+			t.Fatal(err)
+		}
 	}
+	// Its work can go on. But the environment stays while something else runs in it.
+	hang := mei.sql(200, warehouse, "hang", `,"wait_timeout":"0s"`).at("statement_id").(string)
+	mei.until(hang, "RUNNING")
+	add("lost", "RUNNING", mine, false)
+	tidy()
 	if got := mei.want(200, "GET", sqlPath+"statements/lost", ""); got.at("status", "error", "error_code") != "ABORTED" {
 		t.Errorf("a lost one gives %v", got.body)
 	}
+	if !p.runs(mine) {
+		t.Error("a lost statement ended another one")
+	}
+	mei.want(200, "POST", sqlPath+"statements/"+hang+"/cancel", "{}")
+	tidy()
 	if p.runs(mine) || !p.runs(theirs) {
 		t.Error("the work of a lost statement could go on")
+	}
+	// The next environment has nothing to do with it. Cancelling doesn't always end the work.
+	next := mei.sql(200, warehouse, "env", "").at("result", "data_array", 0, 0).(string)
+	add("old", "FAILED", mine, true)
+	tidy()
+	if next == mine || !p.runs(next) {
+		t.Errorf("%s ended because of %s", next, mine)
+	}
+	add("cancelled", "CANCELED", next, true)
+	tidy()
+	if p.runs(next) {
+		t.Error("the work of a cancelled statement could go on")
+	}
+	var loose int
+	if err := s.db.QueryRow(t.Context(), "SELECT count(*) FROM statements WHERE loose AND statement_id <> $1", hang).Scan(&loose); err != nil || loose != 0 {
+		t.Errorf("%d are still loose, %v", loose, err)
 	}
 }
 

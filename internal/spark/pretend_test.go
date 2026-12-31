@@ -29,6 +29,7 @@ type pretend struct {
 	fields  int                                                           // columns that it says a query has
 	command func() error                                                  // the answer to the statement itself
 	send    func(out connect.SparkConnectService_ExecutePlanServer) error // the result of a query
+	release error
 	mu      sync.Mutex
 	stops   map[string]chan struct{}
 	asked   int // to stop something
@@ -39,6 +40,9 @@ func (p *pretend) Config(context.Context, *connect.ConfigRequest) (*connect.Conf
 }
 
 func (p *pretend) ReleaseSession(context.Context, *connect.ReleaseSessionRequest) (*connect.ReleaseSessionResponse, error) {
+	if p.release != nil {
+		return nil, p.release
+	}
 	return &connect.ReleaseSessionResponse{}, nil
 }
 
@@ -99,7 +103,7 @@ func (p *pretend) open(t *testing.T) *Session {
 	connect.RegisterSparkConnectServiceServer(server, p)
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(server.Stop)
-	s, err := Open(t.Context(), func(ctx context.Context) (net.Conn, error) { return listener.DialContext(ctx) }, nil)
+	s, err := Open(t.Context(), func(ctx context.Context) (net.Conn, error) { return listener.DialContext(ctx) }, map[string]string{"spark.sql.catalog.main.token": "secret-of-now"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,4 +284,24 @@ func TestCancelWhileReading(t *testing.T) {
 		t.Errorf("gives %v", err)
 	}
 	rows = 0 // the race detector tells if it is still used
+}
+
+// Spark knows tokens. None gets into an error, nor a part of one.
+func TestTokensInErrors(t *testing.T) {
+	const earlier = "eyJhbGciOi.eyJzdWIiOi.c2lnbmF0dXJl"
+	said := strings.Repeat("x", longestError-20) + "secret-of-now " + earlier
+	p := &pretend{command: func() error { return status.Error(codes.Internal, said) }, release: status.Error(codes.Internal, "secret-of-now")}
+	s := p.open(t)
+	_, err := s.Run(t.Context(), Statement{SQL: "SELECT 1"})
+	if e := (*Error)(nil); !errors.As(err, &e) || strings.Contains(e.Message, "secret") || strings.Contains(e.Message, "eyJ") || !strings.Contains(e.Message, "[token]") {
+		t.Errorf("gives %.50v", err)
+	}
+	if err := s.Close(); err == nil || strings.Contains(err.Error(), "secret") {
+		t.Errorf("closing gives %v", err)
+	}
+	over, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := s.release(over, false); err == nil || strings.Contains(err.Error(), "secret") {
+		t.Errorf("releasing gives %v", err)
+	}
 }
