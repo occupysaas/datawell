@@ -88,16 +88,15 @@ const reserved = new Set(('all and anti any array as asc authorization between b
   + 'natural not now null offset on only or order outer overlaps primary qualify references right rlike select semi session_user set some struct table then time timestamp timestamp_ltz timestamp_ntz to trailing true union unique unknown update user using values when where window with within').split(' '))
 const escaped = (name: string) => name.replaceAll('`', '``')
 const written = (name: string) => (/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !reserved.has(name.toLowerCase()) ? name : `\`${escaped(name)}\``)
-/** Puts a name in place of the whole one at the cursor, also if the cursor is in the middle of it. */
+/** Puts a name in place of the word at the cursor, also if the cursor is in the middle of it. */
 function put(view: EditorView, picked: Completion, name: string, from: number, to: number) {
   const { doc } = view.state
   const line = doc.lineAt(to)
   const quoted = doc.sliceString(from, from + 1) === '`'
-  const after = line.text.slice(to - line.from)
-  // An odd number of backticks after the cursor: the first that stands alone closes this name.
-  const closes = /^[\p{L}\p{N}_]*`(?!`)/u.test(after) || (after.split('`').length - 1) % 2 === 1
-  const rest = (quoted ? closes && /^(?:[^`]|``)*`(?!`)/ : /^[\p{L}\p{N}_]*/u) || /^/
-  const { length } = rest.exec(after)?.[0] ?? ''
+  // Only the rest of this word, and its backtick. Where a name with spaces ends is a guess,
+  // and a wrong one would delete a part of the query, such as its WHERE.
+  const rest = quoted ? /^[\p{L}\p{N}_]*`(?!`)/u : /^[\p{L}\p{N}_]*/u
+  const { length } = rest.exec(line.text.slice(to - line.from))?.[0] ?? ''
   view.dispatch({ ...insertCompletionText(view.state, quoted ? `\`${escaped(name)}\`` : written(name), from, to + length), annotations: pickedCompletion.of(picked) })
 }
 

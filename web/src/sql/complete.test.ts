@@ -82,8 +82,9 @@ test('it puts a whole name in place, with backticks where SQL needs them', async
   expect(await take('SELECT nu| FROM main.shop.bikes', 'null')).toBe('SELECT `null`| FROM main.shop.bikes')
   expect(await take('FROM main.shop.`bi|`', 'bikes')).toBe('FROM main.shop.`bikes`|')
   expect(await take('FROM main.shop.`bi| WHERE `x`', 'bikes')).toBe('FROM main.shop.`bikes`| WHERE `x`')
-  expect(await take('FROM main.shop.`bi| old`', 'bikes')).toBe('FROM main.shop.`bikes`|')
-  expect(await take('FROM main.shop.`bi|``x` b, `c`', 'bikes')).toBe('FROM main.shop.`bikes`| b, `c`')
+  // It never deletes more than the word, because the rest can be a part of the query.
+  expect(await take('FROM main.shop.`bi| WHERE id = 1 -- `', 'bikes')).toBe('FROM main.shop.`bikes`| WHERE id = 1 -- `')
+  expect(await take('FROM main.shop.`bi| old`', 'bikes')).toBe('FROM main.shop.`bikes`| old`')
   expect(await take('FROM main.shop.bi|kes b', 'Stock 2')).toBe('FROM main.shop.`Stock 2`| b')
   expect(await take('FROM `my data`.|', 'a`b')).toBe('FROM `my data`.`a``b`|')
 })
