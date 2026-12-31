@@ -599,6 +599,18 @@ type FindSavedQueriesParams struct {
 // FindSavedQueriesParamsScope defines parameters for FindSavedQueries.
 type FindSavedQueriesParamsScope string
 
+// StopSharingParams defines parameters for StopSharing.
+type StopSharingParams struct {
+	// UserName Name one person, group or service account.
+	UserName *string `form:"userName,omitempty" json:"userName,omitempty"`
+
+	// GroupName Name one person, group or service account.
+	GroupName *string `form:"groupName,omitempty" json:"groupName,omitempty"`
+
+	// ServicePrincipalName Name one person, group or service account.
+	ServicePrincipalName *string `form:"servicePrincipalName,omitempty" json:"servicePrincipalName,omitempty"`
+}
+
 // GetWorkspaceVersionParams defines parameters for GetWorkspaceVersion.
 type GetWorkspaceVersionParams struct {
 	Format *string `form:"format,omitempty" json:"format,omitempty"`

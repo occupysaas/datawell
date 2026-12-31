@@ -24,8 +24,12 @@ const dirty = computed(() => name.value !== before.name || description.value !==
 
 /** A new query, with the parameters of the one it was copied from. */
 async function add(display_name: string) {
-  const parameters = from?.hasParameters
-    ? (await compatible.GET('/api/2.0/sql/queries/{id}', { params: { path: { id: from.id } } })).data?.parameters : undefined
+  let parameters
+  if (from?.hasParameters) {
+    const original = await compatible.GET('/api/2.0/sql/queries/{id}', { params: { path: { id: from.id } } })
+    if (!original.data) return original // A copy without them would be another query.
+    parameters = original.data.parameters
+  }
   const made = await compatible.POST('/api/2.0/sql/queries', {
     body: { query: { display_name, description: description.value, query_text: text, warehouse_id: warehouse, parameters } },
   })

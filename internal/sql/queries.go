@@ -297,7 +297,7 @@ func (s *Service) listQueries(w http.ResponseWriter, r *http.Request, u auth.Use
 	if token := q.Get("page_token"); token != "" {
 		at, rest, ok := strings.Cut(token, "_")
 		micros, err := strconv.ParseInt(at, 10, 64)
-		if !ok || err != nil || !line(rest, 100) {
+		if !ok || err != nil || micros < 0 || micros > 253_402_300_799_999_999 || !line(rest, 100) { // until the year 9999
 			return bad("page_token isn't from an answer of this operation.")
 		}
 		after, id = time.UnixMicro(micros), rest
@@ -364,7 +364,8 @@ func changed(mask string, given fields) ([]string, error) {
 	if slices.Contains(names, "parent_path") || slices.Contains(names, "id") {
 		return nil, bad("id and parent_path can't change.")
 	}
-	return names, nil
+	slices.Sort(names)
+	return slices.Compact(names), nil // naming one often would only take time
 }
 
 func (s *Service) updateQuery(w http.ResponseWriter, r *http.Request, u auth.User) error {
@@ -400,7 +401,7 @@ func (s *Service) updateQuery(w http.ResponseWriter, r *http.Request, u auth.Use
 			if q.Level != string(manage) {
 				return httpapi.Fail(http.StatusForbidden, "Only those who can manage a query may give it another owner.")
 			}
-			err := tx.QueryRow(ctx, "SELECT user_id FROM users WHERE (email_matches(email, $1) OR application_id::text = lower($1)) AND active AND NOT removed", owner).Scan(&q.Owner)
+			err := tx.QueryRow(ctx, "SELECT user_id FROM users WHERE (email_matches(email, $1) OR application_id::text = lower($1)) AND active AND NOT removed FOR SHARE", owner).Scan(&q.Owner)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return bad("The person in owner_user_name doesn't exist, or their account is turned off.")
 			}

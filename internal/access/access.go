@@ -62,6 +62,7 @@ func (s *Service) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("PATCH "+object, s.Auth.Require(s.update))
 	mux.HandleFunc("GET "+object+"/permissionLevels", s.Auth.Require(s.levels))
 	mux.HandleFunc("GET /datawell/1/sharing/group", s.Auth.Require(s.groups))
+	mux.HandleFunc("DELETE /datawell/1/sharing/{kind}/{objectId}", s.Auth.Require(s.remove))
 }
 
 // Querier is a pool or a transaction.
@@ -191,7 +192,7 @@ func (s *Service) set(w http.ResponseWriter, r *http.Request, u auth.User) error
 	if err != nil {
 		return err
 	}
-	return s.change(w, r, u, in.AccessControlList, true)
+	return s.setTo(w, r, u, in.AccessControlList, true)
 }
 
 func (s *Service) update(w http.ResponseWriter, r *http.Request, u auth.User) error {
@@ -199,16 +200,61 @@ func (s *Service) update(w http.ResponseWriter, r *http.Request, u auth.User) er
 	if err != nil {
 		return err
 	}
-	return s.change(w, r, u, in.AccessControlList, false)
+	return s.setTo(w, r, u, in.AccessControlList, false)
 }
 
-// change gives levels to people and groups. replace first takes away what others have,
+// setTo gives levels to people and groups. replace first takes away what others have,
 // except from the owner, so that an object always has one.
-func (s *Service) change(w http.ResponseWriter, r *http.Request, u auth.User, list *[]compatible.IamAccessControlRequest, replace bool) error {
+func (s *Service) setTo(w http.ResponseWriter, r *http.Request, u auth.User, list *[]compatible.IamAccessControlRequest, replace bool) error {
 	ctx := r.Context()
 	kind, id := object(r)
-	var out compatible.IamObjectPermissions
-	err := pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+	out, err := s.change(ctx, u, kind, id, func(tx pgx.Tx) error {
+		if replace {
+			if _, err := tx.Exec(ctx, "DELETE FROM object_grants WHERE kind = $1 AND id = $2 AND level <> $3", kind, id, string(owner)); err != nil {
+				return err
+			}
+		}
+		if list != nil {
+			for _, entry := range *list {
+				if err := grant(ctx, tx, kind, id, entry); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	httpapi.JSON(w, http.StatusOK, out)
+	return nil
+}
+
+// remove takes away what one person or group has, and leaves everyone else as they are.
+// The compatible operations can only replace the whole list, which could undo what
+// someone else changes at the same time.
+func (s *Service) remove(w http.ResponseWriter, r *http.Request, u auth.User) error {
+	ctx, q := r.Context(), r.URL.Query()
+	kind, id := r.PathValue("kind"), r.PathValue("objectId")
+	if _, err := s.change(ctx, u, kind, id, func(tx pgx.Tx) error {
+		user, group, err := named(ctx, tx, compatible.IamAccessControlRequest{
+			UserName: text(q.Get("userName")), GroupName: text(q.Get("groupName")), ServicePrincipalName: text(q.Get("servicePrincipalName")),
+		})
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, "DELETE FROM object_grants WHERE kind = $1 AND id = $2 AND (user_id = $3 OR group_id = $4) AND level <> $5", kind, id, user, group, string(owner))
+		return err
+	}); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+// change lets edit change who may do what with an object, while nobody else does.
+func (s *Service) change(ctx context.Context, u auth.User, kind, id string, edit func(tx pgx.Tx) error) (out compatible.IamObjectPermissions, err error) {
+	err = pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
 		if err := audit.Record(ctx, tx, u.ID, "api"); err != nil {
 			return err
 		}
@@ -249,17 +295,8 @@ func (s *Service) change(w http.ResponseWriter, r *http.Request, u auth.User, li
 				}
 			}
 		}
-		if replace {
-			if _, err := tx.Exec(ctx, "DELETE FROM object_grants WHERE kind = $1 AND id = $2 AND level <> $3", kind, id, string(owner)); err != nil {
-				return err
-			}
-		}
-		if list != nil {
-			for _, entry := range *list {
-				if err := grant(ctx, tx, kind, id, entry); err != nil {
-					return err
-				}
-			}
+		if err := edit(tx); err != nil {
+			return err
 		}
 		if isShared {
 			if _, err := tx.Exec(ctx, `
@@ -269,18 +306,13 @@ func (s *Service) change(w http.ResponseWriter, r *http.Request, u auth.User, li
 				return err
 			}
 		}
-		var err error
 		out, err = readPermissions(ctx, tx, u.ID, kind, id)
 		return err
 	})
-	if err != nil {
-		return err
-	}
-	httpapi.JSON(w, http.StatusOK, out)
-	return nil
+	return out, err
 }
 
-func grant(ctx context.Context, tx pgx.Tx, kind, id string, entry compatible.IamAccessControlRequest) error {
+func oneName(entry compatible.IamAccessControlRequest) error {
 	names := 0
 	for _, name := range []*string{entry.UserName, entry.GroupName, entry.ServicePrincipalName} {
 		if name != nil && *name != "" {
@@ -289,6 +321,36 @@ func grant(ctx context.Context, tx pgx.Tx, kind, id string, entry compatible.Iam
 	}
 	if names != 1 {
 		return httpapi.Fail(http.StatusBadRequest, "Name one of user_name, group_name and service_principal_name in each entry.")
+	}
+	return nil
+}
+
+// named finds the one person or group that an entry names. Until tx ends, nobody can
+// remove that person's account, which would leave behind what tx gives them.
+func named(ctx context.Context, tx pgx.Tx, entry compatible.IamAccessControlRequest) (user, group *int64, err error) {
+	if err := oneName(entry); err != nil {
+		return nil, nil, err
+	}
+	switch {
+	case entry.GroupName != nil && *entry.GroupName != "":
+		err = tx.QueryRow(ctx, "SELECT group_id FROM groups g WHERE lower(group_name(g)) = lower($1)", *entry.GroupName).Scan(&group)
+	case entry.UserName != nil && *entry.UserName != "":
+		err = tx.QueryRow(ctx, "SELECT user_id FROM users WHERE email_matches(email, $1) AND NOT removed FOR SHARE", *entry.UserName).Scan(&user)
+	default:
+		err = tx.QueryRow(ctx, "SELECT user_id FROM users WHERE application_id::text = lower($1) AND NOT removed FOR SHARE", *entry.ServicePrincipalName).Scan(&user)
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil, httpapi.Fail(http.StatusBadRequest, "Someone in access_control_list doesn't exist.")
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	return user, group, nil
+}
+
+func grant(ctx context.Context, tx pgx.Tx, kind, id string, entry compatible.IamAccessControlRequest) error {
+	if err := oneName(entry); err != nil {
+		return err
 	}
 	level := manage
 	if entry.PermissionLevel != nil {
@@ -301,10 +363,7 @@ func grant(ctx context.Context, tx pgx.Tx, kind, id string, entry compatible.Iam
 	if !known || entry.PermissionLevel == nil {
 		return httpapi.Fail(http.StatusBadRequest, "Use a permission_level that this kind of object has.")
 	}
-	var user, group *int64
-	var err error
-	switch {
-	case entry.GroupName != nil && *entry.GroupName != "":
+	if entry.GroupName != nil && *entry.GroupName != "" {
 		if strings.EqualFold(*entry.GroupName, "admins") {
 			if level != manage {
 				return httpapi.Fail(http.StatusBadRequest, "Administrators can manage everything. That can't be changed.")
@@ -314,15 +373,8 @@ func grant(ctx context.Context, tx pgx.Tx, kind, id string, entry compatible.Iam
 		if level == owner {
 			return httpapi.Fail(http.StatusBadRequest, "A group can't be the owner.")
 		}
-		err = tx.QueryRow(ctx, "SELECT group_id FROM groups g WHERE lower(group_name(g)) = lower($1)", *entry.GroupName).Scan(&group)
-	case entry.UserName != nil && *entry.UserName != "":
-		err = tx.QueryRow(ctx, "SELECT user_id FROM users WHERE email_matches(email, $1) AND NOT removed", *entry.UserName).Scan(&user)
-	default:
-		err = tx.QueryRow(ctx, "SELECT user_id FROM users WHERE application_id::text = lower($1) AND NOT removed", *entry.ServicePrincipalName).Scan(&user)
 	}
-	if errors.Is(err, pgx.ErrNoRows) {
-		return httpapi.Fail(http.StatusBadRequest, "Someone in access_control_list doesn't exist.")
-	}
+	user, group, err := named(ctx, tx, entry)
 	if err != nil {
 		return err
 	}

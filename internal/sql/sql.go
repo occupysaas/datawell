@@ -73,7 +73,10 @@ func (s *Service) Tidy(ctx context.Context) error {
 			WHERE finished_at IS NULL AND seen_at < now() - ` + lost,
 		"DELETE FROM statement_chunks c USING statements s WHERE s.statement_id = c.statement_id AND s.finished_at < now() - " + resultsStay,
 		"DELETE FROM statements WHERE NOT loose AND finished_at < now() - " + statementsStay,
-		"WITH gone AS (DELETE FROM queries WHERE trashed_at < now() - " + trashFor + " RETURNING query_id) DELETE FROM objects USING gone WHERE kind = 'queries' AND id = query_id",
+		// First the object, as every other change does. A query that is just being taken back can wait.
+		`WITH old AS (SELECT id FROM objects JOIN queries ON query_id = id WHERE kind = 'queries' AND trashed_at < now() - ` + trashFor + ` FOR UPDATE OF objects SKIP LOCKED),
+			gone AS (DELETE FROM queries USING old WHERE query_id = old.id AND trashed_at < now() - ` + trashFor + ` RETURNING query_id)
+			DELETE FROM objects USING gone WHERE kind = 'queries' AND id = query_id`,
 	} {
 		if _, err := s.DB.Exec(ctx, change); err != nil {
 			return err

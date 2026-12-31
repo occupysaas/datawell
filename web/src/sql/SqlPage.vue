@@ -119,6 +119,8 @@ async function load() {
 }
 onMounted(load)
 watch(asked, (id) => {
+  // A small dialog is about the query that was left.
+  naming.value = sharing.value = deleting.value = false
   if (id && opened.value?.id === id) return // It was just saved, and its result stays.
   stop()
   got.value = problem.value = undefined
@@ -147,7 +149,7 @@ async function save() {
       status.value = data ? 'saved' : response.status === 409 ? 'conflict' : response.status === 403 || response.status === 404 ? 'refused' : 'failed'
     }
   } catch {
-    status.value = 'failed'
+    if (opened.value?.id === query.id) status.value = 'failed'
   }
   saving.value = false
 }
@@ -189,6 +191,10 @@ async function named(query: Saved) {
   await router.push(`/sql/${query.id}`)
   status.value = 'saved'
 }
+/** What is being written stays. If someone changed the query meanwhile, saving says so. */
+function restored(id: string) {
+  if (opened.value?.id === id) opened.value = { ...opened.value, trashedAt: undefined }
+}
 async function remove() {
   const query = opened.value
   if (removing.value || !query) return
@@ -197,7 +203,8 @@ async function remove() {
   try {
     const { response } = await compatible.DELETE('/api/2.0/sql/queries/{id}', { params: { path: { id: query.id } } })
     // 404: someone else deleted it, which is just as good.
-    if (response.ok || response.status === 404) {
+    if (opened.value?.id !== query.id) { /* Another one is open by now. */ }
+    else if (response.ok || response.status === 404) {
       deleting.value = false
       opened.value = undefined // so that nothing is unsaved any more
       await router.push('/sql')
@@ -259,7 +266,7 @@ const summary = computed(() => {
       <AppPager v-model:start="start" :total="got.rows.length" :size="size" />
     </template>
   </template>
-  <QueriesDialog v-model:open="listing" @restored="$event === asked && load()" />
+  <QueriesDialog v-model:open="listing" @restored="restored" />
   <QueryDialog v-if="naming" :key="form" v-model:open="naming" :from="opened" :copy="copying" :text="text" :warehouse="place" @saved="named" />
   <ShareDialog v-if="sharing && opened" :key="`share-${form}`" v-model:open="sharing" :query="opened" />
   <AppDialog v-model:open="deleting" :title="t('sql.deleteTitle')">

@@ -277,11 +277,12 @@ func TestListsOfQueries(t *testing.T) {
 	if len(seen) != 5 {
 		t.Errorf("the pages have %d", len(seen))
 	}
-	for _, wrong := range []string{"page_size=a", "page_size=-1", "page_token=a", "page_token=1_%00"} {
+	for _, wrong := range []string{"page_size=a", "page_size=-1", "page_token=a", "page_token=1_%00", "page_token=-1000000000000000000_x", "page_token=9000000000000000000_x"} {
 		mei.want(400, "GET", queryPath+"?"+wrong, "")
 	}
-	found := mei.want(200, "GET", ownQueryPath+"?scope=mine&query=QUERY+3&maxResults=1", "")
-	if found.at("total") != 1.0 || found.at("values", 0, "name") != "Query 3" || found.at("values", 0, "text") != "" {
+	mei.saved("Stock left", "SELECT 1")
+	found := mei.want(200, "GET", ownQueryPath+"?scope=mine&query=STOCK+l&maxResults=1", "")
+	if found.at("total") != 1.0 || found.at("values", 0, "name") != "Stock left" || found.at("values", 0, "text") != "" {
 		t.Errorf("a search gives %v", found.body)
 	}
 	mei.want(400, "GET", ownQueryPath, "")
@@ -301,4 +302,57 @@ func TestGroupsToShareWith(t *testing.T) {
 			t.Errorf("gives %q, want %q", got, want)
 		}
 	}
+}
+
+func TestStopSharingAQuery(t *testing.T) {
+	t.Parallel()
+	s, _, ada, mei, noam, _ := newSQLSite(t)
+	robot, _, application := s.robot(ada)
+	id := mei.saved("Sales", "SELECT 1")
+	mei.grants(id, "user_name", "noam@example.com", "CAN_EDIT")
+	mei.grants(id, "service_principal_name", application, "CAN_RUN")
+	mei.grants(id, "group_name", "users", "CAN_READ")
+	path := "/datawell/1/sharing/queries/" + id
+	noam.want(403, "DELETE", path+"?groupName=users", "")
+	mei.want(400, "DELETE", path, "")
+	mei.want(400, "DELETE", path+"?groupName=users&userName=noam@example.com", "")
+	mei.want(400, "DELETE", path+"?userName=nobody@example.com", "")
+	mei.want(400, "PATCH", "/api/2.0/permissions/queries/"+id, `{"access_control_list":[{"group_name":"admins","user_name":"noam@example.com","permission_level":"CAN_MANAGE"}]}`)
+	// Only the one that is named loses it.
+	mei.want(204, "DELETE", path+"?groupName=users", "")
+	noam.want(200, "PATCH", queryPath+"/"+id, `{"update_mask":"description,description","query":{"description":"x"}}`)
+	robot.want(200, "GET", queryPath+"/"+id, "")
+	mei.want(204, "DELETE", path+"?userName=noam@example.com", "")
+	noam.want(404, "GET", queryPath+"/"+id, "")
+	noam.want(404, "DELETE", path+"?userName=mei@example.com", "")
+	mei.want(204, "DELETE", path+"?servicePrincipalName="+application, "")
+	robot.want(404, "GET", queryPath+"/"+id, "")
+	mei.want(200, "GET", queryPath+"/"+id, "")
+}
+
+// The cleanup leaves a query alone that someone is just taking back.
+func TestTakingAQueryBackDuringTheCleanup(t *testing.T) {
+	t.Parallel()
+	s, _, _, mei, _, _ := newSQLSite(t)
+	id := mei.saved("Old", "SELECT 1")
+	mei.want(200, "DELETE", queryPath+"/"+id, "")
+	s.exec("UPDATE queries SET trashed_at = now() - interval '31 days'")
+	tx, err := s.db.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(t.Context()) }()
+	if _, err := tx.Exec(t.Context(), "SELECT FROM objects WHERE kind = 'queries' FOR UPDATE"); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&sql.Service{DB: s.db}).Tidy(t.Context()); err != nil { // which doesn't wait
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(t.Context(), "UPDATE queries SET trashed_at = NULL"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	mei.want(200, "GET", queryPath+"/"+id, "")
 }

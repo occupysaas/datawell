@@ -91,20 +91,16 @@ async function add() {
   }
   busy.value = ''
 }
-/** The compatible API can only replace the whole list. So this starts from how it is now. */
 async function remove(entry: Entry) {
   if (busy.value) return
   busy.value = entry.key
   emailError.value = failed.value = message.value = ''
   try {
-    const now = await compatible.GET(PATH, { params: { path: at } })
-    if (now.data) show(now.data)
-    const { data, response } = now.data ? await compatible.PUT(PATH, {
-      params: { path: at },
-      body: { access_control_list: list.value!.filter((e) => e.key !== entry.key).map((e) => ({ ...e.who, permission_level: e.level })) },
-    }) : now
-    if (data) {
-      show(data)
+    const { user_name: userName, group_name: groupName, service_principal_name: servicePrincipalName } = entry.who
+    const { response } = await api.DELETE('/datawell/1/sharing/{kind}/{objectId}', { params: { path: { kind: 'queries', objectId: props.query.id }, query: { userName, groupName, servicePrincipalName } } })
+    if (response.ok) {
+      const now = await compatible.GET(PATH, { params: { path: at } })
+      if (now.data) show(now.data)
       message.value = t('share.removed', { name: entry.name })
     } else failed.value = reasonFor(response.status)
   } catch {

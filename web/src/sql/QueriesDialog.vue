@@ -99,7 +99,7 @@ async function restore(id: string) {
               <div class="min-w-0 grow basis-64">
                 <p v-if="one === 'trash'" :id="`query-${q.id}`" class="font-bold"><bdi>{{ q.name }}</bdi></p>
                 <RouterLink v-else :to="`/sql/${q.id}`" class="inline-block py-1 font-bold underline-offset-4 hover:underline" @click="open = false"><bdi>{{ q.name }}</bdi></RouterLink>
-                <p v-if="q.description" dir="auto" class="line-clamp-2 text-sm">{{ q.description }}</p>
+                <p v-if="q.description" class="line-clamp-2 text-sm"><bdi>{{ q.description }}</bdi></p>
                 <p class="text-sm text-muted"><template v-if="one !== 'mine'"><bdi>{{ q.owner }}</bdi> · </template>{{ t('notebooks.changed', { date: formatTime(q.updatedAt) }) }}</p>
                 <p role="alert" class="text-sm font-bold text-accent">{{ failed === q.id ? t('error.save') : '' }}</p>
               </div>

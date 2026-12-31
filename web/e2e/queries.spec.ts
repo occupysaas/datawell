@@ -160,3 +160,48 @@ test('saved queries work on a phone, in Hebrew and in the dark', async ({ page }
   await page.getByRole('button', { name: 'שאילתות שמורות' }).click()
   await checkPage(page)
 })
+
+test('what belongs to one query never happens to another', async ({ page }) => {
+  const ids: string[] = []
+  for (const name of ['First', 'Second']) {
+    const made = await page.request.post('/api/2.0/sql/queries', { data: { query: { display_name: `${name} ${Date.now()}`, query_text: name } } })
+    ids.push((await made.json() as { id: string }).id)
+  }
+  await open(page, `/sql/${ids[1]}`)
+  await expect(editor(page)).toHaveText('Second')
+  // Not with a new page load, so that the same page shows both.
+  await page.getByRole('button', { name: 'Saved queries' }).click()
+  await page.locator(`a[href="/sql/${ids[0]}"]`).click()
+  await expect(editor(page)).toHaveText('First')
+  // A form about the first one goes away with it.
+  await action(page, 'Name and description')
+  await page.goBack()
+  await expect(editor(page)).toHaveText('Second')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+
+  // Deleting takes long, and meanwhile someone writes in the other one.
+  let go = () => {}
+  const wait = new Promise<void>((resolve) => (go = resolve))
+  await page.route(`**/api/2.0/sql/queries/${ids[1]}`, async (route) => { await wait; await route.continue() })
+  await action(page, 'Delete')
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click()
+  await page.goForward()
+  await expect(editor(page)).toHaveText('First')
+  await write(page, 'being written')
+  const gone = page.waitForResponse((answer) => answer.request().method() === 'DELETE')
+  go()
+  await gone
+  await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeEnabled()
+  await expect(editor(page)).toHaveText('being written')
+
+  // Taking the open one back keeps what is being written.
+  await page.request.delete(`/api/2.0/sql/queries/${ids[0]}`)
+  await page.getByRole('button', { name: 'Saved queries' }).click()
+  await page.getByRole('tab', { name: 'Trash' }).click()
+  await page.getByRole('listitem').filter({ hasText: 'First' }).getByRole('button', { name: 'Take back' }).first().click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click()
+  await expect(editor(page)).toHaveText('being written')
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+})
