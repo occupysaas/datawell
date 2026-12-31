@@ -46,7 +46,7 @@ FROM main.bike_shop.orders JOIN main.bike_shop.products USING (product_id)
 GROUP BY category
 ```
 
-`./preview.sh stop` stops it and keeps the data. `./preview.sh delete` deletes everything.
+`./preview.sh stop` stops it and keeps the data. `./preview.sh delete` deletes the preview with everything in it. Neither touches another DataWell on the same computer.
 
 To run only the app, without tables and SQL, use `docker compose up -d --build`, and then `docker compose run --rm datawell add-user -email you@example.com -name "Your name" -admin`. That works with Podman too.
 

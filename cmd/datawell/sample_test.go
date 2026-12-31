@@ -12,65 +12,100 @@ import (
 	"github.com/occupysaas/datawell/internal/store/storetest"
 )
 
-// site plays the server. It notes what it is asked to do, and fails the statement that
-// starts with fails.
-func site(t *testing.T, there bool, fails string) (sampler, *[]string) {
-	var did []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer secret" {
-			t.Errorf("%s came without the token", r.URL.Path)
+// shop plays the server, with a catalog in memory.
+type shop struct {
+	schema string // its comment
+	tables map[string]string
+	shared map[string]string
+	did    int
+	fails  string // the statement that starts with this doesn't work
+	gone   bool   // statements are forgotten
+}
+
+func (s *shop) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	last := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+	answer := func(v any) { _ = json.NewEncoder(w).Encode(v) }
+	switch {
+	case r.Header.Get("Authorization") != "Bearer secret":
+		w.WriteHeader(http.StatusUnauthorized)
+	case strings.Contains(r.URL.Path, "/schemas/") && s.schema != "":
+		answer(map[string]string{"comment": s.schema})
+	case strings.Contains(r.URL.Path, "/tables/") && s.tables[last] != "":
+		answer(struct{}{})
+	case strings.Contains(r.URL.Path, "/permissions/") && r.Method == http.MethodPatch:
+		var sent struct{ Changes []struct{ Add []string } }
+		_ = json.NewDecoder(r.Body).Decode(&sent)
+		s.shared[last] = sent.Changes[0].Add[0]
+	case strings.Contains(r.URL.Path, "/permissions/"):
+		var all []any
+		if right := s.shared[last]; right != "" {
+			all = append(all, map[string]any{"principal": "users", "privileges": []string{right}})
 		}
+		answer(map[string]any{"privilege_assignments": all})
+	case strings.HasSuffix(r.URL.Path, "/warehouses"):
+		_, _ = io.WriteString(w, `{"warehouses": [{"id": "w"}]}`)
+	case r.Method == http.MethodPost:
+		s.did++
+		var sent struct{ Statement string }
+		_ = json.NewDecoder(r.Body).Decode(&sent)
+		words := strings.Fields(sent.Statement)
+		state, rows := "SUCCEEDED", [][]string{}
 		switch {
-		case strings.Contains(r.URL.Path, "/schemas/"):
-			if !there {
-				w.WriteHeader(http.StatusNotFound)
-			}
-		case strings.HasSuffix(r.URL.Path, "/warehouses"):
-			_, _ = io.WriteString(w, `{"warehouses": [{"id": "w"}]}`)
-		case strings.Contains(r.URL.Path, "/permissions/"):
-			did = append(did, "share "+r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:])
-		case r.Method == http.MethodPost:
-			var sent struct{ Statement string }
-			if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
-				t.Error(err)
-			}
-			did = append(did, strings.Join(strings.Fields(sent.Statement)[:3], " "))
-			state := "PENDING"
-			if fails != "" && strings.HasPrefix(sent.Statement, fails) {
-				state = "FAILED"
-			}
-			_, _ = io.WriteString(w, `{"statement_id": "s", "status": {"state": "`+state+`", "error": {"message": "no space"}}}`)
-		default:
-			_, _ = io.WriteString(w, `{"statement_id": "s", "status": {"state": "SUCCEEDED"}}`)
+		case s.gone:
+			state = "PENDING"
+		case s.fails != "" && strings.HasPrefix(sent.Statement, s.fails):
+			state = "FAILED"
+		case words[1] == "SCHEMA":
+			s.schema = strings.Split(sent.Statement, "'")[1]
+		case words[0] == "CREATE":
+			s.tables[words[2]] = "0"
+		case words[0] == "INSERT":
+			s.tables[words[2]] = "9"
+		case words[0] == "SELECT":
+			rows = append(rows, []string{s.tables[words[3]]})
 		}
-	}))
-	t.Cleanup(srv.Close)
-	return sampler{srv.URL, "secret", io.Discard}, &did
+		answer(map[string]any{"statement_id": "s", "status": map[string]any{"state": state, "error": map[string]string{"message": "no space"}}, "result": map[string]any{"data_array": rows}})
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
 }
 
 func TestSampleData(t *testing.T) {
-	const made = "CREATE SCHEMA main.bike_shop"
-	for _, tt := range []struct {
-		name, fails, last, err string
-		there                  bool
-		count                  int
-	}{
-		{name: "new", last: "share main", count: 9},
-		{name: "there already", there: true},
-		{name: "no schema", fails: "CREATE SCHEMA", last: made, err: "no space", count: 1},
-		{name: "undone after a failure", fails: "INSERT", last: "DROP SCHEMA main.bike_shop", err: "no space", count: 4},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			s, did := site(t, tt.there, tt.fails)
-			err := s.fill(t.Context())
-			if (err == nil) != (tt.err == "") || err != nil && !strings.Contains(err.Error(), tt.err) {
-				t.Errorf("fill = %v, want %q", err, tt.err)
-			}
-			if len(*did) != tt.count || tt.count > 0 && ((*did)[0] != made || (*did)[tt.count-1] != tt.last) {
-				t.Errorf("it did %q", *did)
-			}
-		})
+	s := &shop{tables: map[string]string{}, shared: map[string]string{}}
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+	fill := func(want string) {
+		t.Helper()
+		var said strings.Builder
+		err := sampler{srv.URL, "secret", &said}.fill(t.Context())
+		if err != nil {
+			said.WriteString(err.Error())
+		}
+		if !strings.Contains(said.String(), want) {
+			t.Fatalf("it said %q, want %q", said.String(), want)
+		}
 	}
+	// Each try stops somewhere else, and the next one goes on from there.
+	for _, s.fails = range []string{"CREATE SCHEMA", "CREATE TABLE main.bike_shop.customers", "INSERT INTO main.bike_shop.orders"} {
+		fill("no space")
+	}
+	s.fails, s.tables["main.bike_shop.products"] = "", "10" // someone added a row
+	fill("Done.")
+	if len(s.tables) != 3 || s.tables["main.bike_shop.products"] != "10" || s.tables["main.bike_shop.customers"] != "9" || s.tables["main.bike_shop.orders"] != "9" {
+		t.Errorf("the tables have %v", s.tables)
+	}
+	if len(s.shared) != 4 || s.shared["main.bike_shop"] != "USE_SCHEMA" || s.shared["main.bike_shop.orders"] != "SELECT" {
+		t.Errorf("everyone has %v", s.shared)
+	}
+	did := s.did
+	fill("there already")
+	s.schema = "Our real shop"
+	fill("There is another")
+	if s.did != did {
+		t.Error("it ran statements though nothing was missing")
+	}
+	s.schema, s.gone = "", true
+	fill("a statement is gone")
 }
 
 func TestSampleDataNeedsAnAdministrator(t *testing.T) {

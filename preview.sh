@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: ./preview.sh [start | stop | delete]
+# Usage: ./preview.sh [start | stop | delete [--yes]]
 # Starts everything that DataWell's preview needs on this computer: DataWell, the catalog,
 # the storage and the runner that starts Spark. `stop` keeps the data, `delete` doesn't.
 # It needs Docker 28 or later and about 8 GB of free memory.
@@ -8,9 +8,14 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 unset COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PROFILES
+# Names of its own, so that it never touches another DataWell on this computer.
+name=datawell-preview
+export DATAWELL_CATALOG_NETWORK=$name-engines_catalog DATAWELL_RUNNER_VOLUME=$name-engines_runner
+export DATAWELL_RUNNER_RANGE=${DATAWELL_RUNNER_RANGE:-10.212.0.0/16}
+ours=(--filter "label=com.occupysaas.datawell.install=$name-engines" --filter label=com.occupysaas.datawell.environment)
 
-engines() { docker compose --project-directory deploy/engines -f deploy/engines/compose.yaml -f deploy/engines/compose.datawell.yaml --profile runner "$@"; }
-server() { docker compose -f compose.yaml -f compose.catalog.yaml -f compose.runner.yaml "$@"; }
+engines() { docker compose -p "$name-engines" --project-directory deploy/engines -f deploy/engines/compose.yaml -f deploy/engines/compose.datawell.yaml --profile runner "$@"; }
+server() { docker compose -p "$name" -f compose.yaml -f compose.catalog.yaml -f compose.runner.yaml "$@"; }
 fail() { echo "$*" >&2; exit 1; }
 warning() {
 	cat <<'TEXT'
@@ -24,12 +29,11 @@ TEXT
 }
 # The environments that the runner started. Compose doesn't know them.
 environments() {
-	local ours=(--filter label=com.occupysaas.datawell.install=datawell-engines --filter label=com.occupysaas.datawell.environment)
 	engines stop runner
 	docker ps -aq "${ours[@]}" | xargs -r docker rm -f >/dev/null
 }
 networks() {
-	docker network ls -q --filter label=com.occupysaas.datawell.install=datawell-engines --filter label=com.occupysaas.datawell.environment | xargs -r docker network rm >/dev/null
+	docker network ls -q "${ours[@]}" | xargs -r docker network rm >/dev/null
 }
 
 command -v curl >/dev/null || fail "Install curl first."
@@ -48,9 +52,9 @@ stop)
 	exit
 	;;
 delete)
-	if [ -t 0 ]; then
-		read -rp "This deletes DataWell with all its accounts, notebooks and tables. Type delete to go on: " answer
-		[ "$answer" = delete ] || fail "Nothing was deleted."
+	if [ "${2:-}" != --yes ]; then
+		read -rp "This deletes the DataWell preview on this computer, with all its accounts, notebooks and tables. Type delete to go on: " answer || true
+		[ "${answer:-}" = delete ] || fail "Nothing was deleted."
 	fi
 	environments
 	server down --volumes
@@ -59,7 +63,7 @@ delete)
 	echo "Deleted."
 	exit
 	;;
-*) fail "Usage: ./preview.sh [start | stop | delete]" ;;
+*) fail "Usage: ./preview.sh [start | stop | delete [--yes]]" ;;
 esac
 
 warning
@@ -73,10 +77,9 @@ engines up -d --quiet-pull --wait catalog
 engines up -d --no-deps runner
 echo "Starting DataWell"
 server up -d --quiet-pull
-site=http://127.0.0.1:${DATAWELL_PORT:-$(sed -n 's/^DATAWELL_PORT=//p' .env 2>/dev/null || true)}
-[ "$site" != http://127.0.0.1: ] || site=${site}8080
+site=http://$(server port datawell 8080)
 for _ in $(seq 60); do curl -fsS "$site/healthz" >/dev/null 2>&1 && break; sleep 1; done
-curl -fsS "$site/healthz" >/dev/null || fail "DataWell doesn't answer at $site. See: docker compose logs datawell"
+curl -fsS "$site/healthz" >/dev/null || fail "DataWell doesn't answer at $site. See: docker compose -p $name logs datawell"
 engines up --no-deps --exit-code-from catalog-setup catalog-setup
 
 admin=$(server exec -T db psql -U datawell -Atc "SELECT email FROM users WHERE administrator AND active AND NOT removed AND email IS NOT NULL ORDER BY user_id LIMIT 1" </dev/null)
@@ -84,11 +87,11 @@ if [ -z "$admin" ]; then
 	echo
 	echo "Make your account. You can do anything with it."
 	read -rp "Email address: " admin
-	read -rp "Your name: " name
+	read -rp "Your name: " person
 	if [ -t 0 ]; then
-		server exec datawell /datawell add-user -email "$admin" -name "$name" -admin
+		server exec datawell /datawell add-user -email "$admin" -name "$person" -admin
 	else
-		server exec -T datawell /datawell add-user -email "$admin" -name "$name" -admin
+		server exec -T datawell /datawell add-user -email "$admin" -name "$person" -admin
 	fi
 fi
 server exec -T datawell /datawell add-sample-data -email "$admin" </dev/null

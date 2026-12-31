@@ -244,6 +244,9 @@ func (s *Service) deleteAny(w http.ResponseWriter, r *http.Request, u User) erro
 // ShortToken lets a command on the server act as an administrator for a while, through the
 // API. forget deletes the token.
 func ShortToken(ctx context.Context, db *pgxpool.Pool, email, name string, lasts time.Duration) (secret string, forget func(), err error) {
+	if lasts < time.Second {
+		return "", nil, errors.New("the token has to last for a second or more") // 0 would be for ever
+	}
 	s := &Service{DB: db}
 	var id int64
 	err = db.QueryRow(ctx, "SELECT user_id FROM users WHERE email_matches(email, $1) AND active AND NOT removed AND administrator", email).Scan(&id)

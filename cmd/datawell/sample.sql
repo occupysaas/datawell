@@ -54,6 +54,6 @@ SELECT
   CAST(pmod(hash(id, 'product'), 12) + 1 AS INT),
   CAST(pmod(hash(id, 'quantity'), 3) + 1 AS INT),
   timestamp_seconds(1767254400 + id * 6300 + pmod(hash(id, 'time'), 3600)),
-  CASE WHEN id % 9 = 0 THEN element_at(array('Please call before delivery', 'It is a gift', 'Thank you!'), CAST(id % 3 + 1 AS INT)) END
+  CASE WHEN id % 9 = 0 THEN element_at(array('Please call before delivery', 'It is a gift', 'Thank you!'), CAST(id DIV 9 % 3 + 1 AS INT)) END
 FROM range(1, 5001)
 ;

@@ -1,21 +1,28 @@
 #!/usr/bin/env bash
 # Usage: scripts/check-preview.sh
 # Tries preview.sh from start to finish, as someone new would, then deletes all of it.
-# It uses the same names as a real preview, so never run it where you have one.
+# It uses the names of a real preview, so it refuses to run where there is one.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export DATAWELL_PORT=${DATAWELL_PORT:-18621}
 site=http://127.0.0.1:$DATAWELL_PORT
 password='correct horse battery'
-left() { for project in datawell datawell-engines; do docker "$@" -q --filter "label=com.docker.compose.project=$project"; done; docker "$@" -q --filter label=com.occupysaas.datawell.install=datawell-engines; }
-[ -z "$(left ps -a; left volume ls)" ] || { echo "There is a preview here already. This would delete it." >&2; exit 1; }
+# left <docker command> prints what there is of a preview. If Docker fails, that isn't nothing.
+left() {
+	{
+		docker "$@" -q --filter label=com.docker.compose.project=datawell-preview &&
+			docker "$@" -q --filter label=com.docker.compose.project=datawell-preview-engines &&
+			docker "$@" -q --filter label=com.occupysaas.datawell.install=datawell-preview-engines
+	} || echo "docker $* failed"
+}
+[ -z "$(left ps -a; left volume ls)" ] || { echo "There is a preview here already, or Docker doesn't answer. This would delete it." >&2; exit 1; }
 work=$(mktemp -d)
 finish() {
 	status=$?
 	if [ "$status" != 0 ]; then
 		docker ps -a || true
 		for c in $(left ps -a | sort -u); do docker inspect -f '== {{.Name}}' "$c"; docker logs --tail 30 "$c"; done 2>&1 || true
-		./preview.sh delete </dev/null || true
+		./preview.sh delete --yes </dev/null || true
 	fi
 	rm -rf "$work"
 	exit "$status"
@@ -49,16 +56,18 @@ sign_in ada
 same "the sample tables are filled" "$(query ada 'SELECT (SELECT count(*) FROM main.bike_shop.products), (SELECT count(*) FROM main.bike_shop.customers), (SELECT count(*) FROM main.bike_shop.orders)')" '[["12","200","5000"]]'
 
 echo "The query in README.md, as someone who isn't an administrator"
-printf '%s\n' "$password" | docker compose exec -T datawell /datawell add-user -email ben@example.com -name Ben
+printf '%s\n' "$password" | docker compose -p datawell-preview exec -T datawell /datawell add-user -email ben@example.com -name Ben
 sign_in ben
 readme=$(awk '/^```sql$/ {on = 1; next} /^```$/ {on = 0} on' README.md)
 same "it gives a row for each category" "$(query ben "$readme" | jq length)" 3
 if query ben 'DELETE FROM main.bike_shop.orders' 2>"$work/refused"; then echo "FAILED Ben can delete the orders" >&2; exit 1; fi
-same "it fails in Spark, not on the way" "$(grep -c '"state":"FAILED"' "$work/refused")" 1
+same "it fails in Spark, not on the way" "$(grep -c '"state": *"FAILED"' "$work/refused")" 1
 same "nothing is gone" "$(query ada 'SELECT count(*) FROM main.bike_shop.orders')" '[["5000"]]'
 query ada 'CREATE TABLE main.bike_shop.mine (id INT)' >/dev/null
 query ada 'INSERT INTO main.bike_shop.mine VALUES (7)' >/dev/null
 echo "ok    a table can be made without saying its format"
+if query ben 'SELECT * FROM main.bike_shop.mine' 2>"$work/refused"; then echo "FAILED Ben can read a table that nobody shared" >&2; exit 1; fi
+same "a new table beside the samples isn't shared" "$(grep -c '"state": *"FAILED"' "$work/refused")" 1
 
 echo "Stopping keeps the data"
 ./preview.sh stop </dev/null
@@ -69,7 +78,8 @@ sign_in ada
 same "the tables are still there" "$(query ada 'SELECT id FROM main.bike_shop.mine')" '[["7"]]'
 
 echo "Deleting leaves nothing"
-./preview.sh delete </dev/null
+if ./preview.sh delete </dev/null; then echo "FAILED it deletes without being sure" >&2; exit 1; fi
+./preview.sh delete --yes </dev/null
 same "no containers" "$(left ps -a)" ""
 same "no volumes" "$(left volume ls)" ""
 same "no networks" "$(left network ls)" ""
