@@ -1,6 +1,6 @@
 # K3: Python packages
 
-Status: waiting for the maintainer's approval. The direction, a separate downloader, was approved in conversation on 2026-12-31. This page is both spec and plan. Item: [K3](../../paths/k3-libraries.md). Issue: [#11](https://github.com/occupysaas/datawell/issues/11).
+Status: approved by the maintainer in conversation (2026-12-31), with leave to use `uv`'s public documentation for this item. This page is both spec and plan. Item: [K3](../../paths/k3-libraries.md). Issue: [#11](https://github.com/occupysaas/datawell/issues/11).
 
 ## Intent
 
