@@ -25,6 +25,8 @@ Each idea below has an issue. None of them is planned yet. **Add a 👍 to the f
 | 15 | Phone notifications | Messages about failed or late runs arrive on your phone. | [#55](https://github.com/occupysaas/datawell/issues/55) |
 | 16 | Import cluster settings from Databricks | Cluster settings are read during a move and turned into the nearest DataWell environment. | [#56](https://github.com/occupysaas/datawell/issues/56) |
 | 17 | Move tables out of Databricks' own storage | Tables that Databricks stores itself come over without you exporting them first. | [#57](https://github.com/occupysaas/datawell/issues/57) |
+| 18 | Connect to existing databases | Query tables in a database that your company already has, such as PostgreSQL or SQL Server, next to your own tables. Name the database in a comment. | [#95](https://github.com/occupysaas/datawell/issues/95) |
+| 19 | Charts without SQL | Build a chart by choosing fields from a list instead of writing SQL, and define a number such as "revenue" once for everyone. | [#96](https://github.com/occupysaas/datawell/issues/96) |
 
 The numbers are only names, not an order.
 
