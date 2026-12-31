@@ -1,0 +1,53 @@
+# Lets people install Python packages in their environments. Add it to compose.yaml:
+#   docker compose -f compose.yaml -f compose.packages.yaml --profile runner up -d
+x-locked: &locked
+  profiles: [runner]
+  image: datawell-packages:${DATAWELL_VERSION:-dev}
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  read_only: true
+  restart: unless-stopped
+
+services:
+  # Only the gateway shares a network with it, and that one is internal: no internet.
+  packages:
+    <<: *locked
+    build:
+      context: ../..
+      dockerfile: deploy/engines/packages/Dockerfile
+    command: [fetch]
+    mem_limit: 1g
+    memswap_limit: 1g
+    cpus: 2
+    pids_limit: 256
+    depends_on: [packages-gateway]
+    environment:
+      # In MB: for everything, for one set, and what the disk keeps free.
+      DATAWELL_PACKAGES_SPACE: ${DATAWELL_PACKAGES_SPACE:-}
+      DATAWELL_PACKAGES_SET: ${DATAWELL_PACKAGES_SET:-}
+      DATAWELL_PACKAGES_SPARE: ${DATAWELL_PACKAGES_SPARE:-}
+    volumes:
+      - packages:/packages
+      - packages-socket:/run/datawell-packages
+    networks: [packages]
+
+  # The way to the package source, and to nothing else. It has no files or secrets.
+  packages-gateway:
+    <<: *locked
+    command: [gateway]
+    mem_limit: 256m
+    memswap_limit: 256m
+    pids_limit: 256
+    environment:
+      # Local networks that it may reach, for a mirror: 10.1.2.0/24, for example.
+      DATAWELL_PACKAGES_NETWORKS: ${DATAWELL_PACKAGES_NETWORKS:-}
+    networks: [packages, packages-out]
+
+networks:
+  packages:
+    internal: true
+  packages-out:
+
+volumes:
+  packages:
+  packages-socket:
