@@ -1,8 +1,8 @@
 # Changelog
 
-## 0.1.0-rc.1
+## 0.1.0-rc.2
 
-The first preview: browse tables and run SQL on made-up data. **It is not ready for production.** Notebooks can't be run yet, and there are no jobs.
+The first preview: browse tables and run SQL on made-up data. **It is not ready for production.** Notebooks can't be run yet, and there are no jobs. (`0.1.0-rc.1` was never released: its image was pushed, but the release stopped before the rest.)
 
 - Start all of it with one script, with the tables of a made-up bike shop.
 - Sign in with a password or an OpenID Connect provider, and manage people and groups.
