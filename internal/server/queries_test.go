@@ -296,8 +296,8 @@ func TestGroupsToShareWith(t *testing.T) {
 		got := c.want(200, "GET", "/datawell/1/sharing/group", "")
 		return got.texts(got.at("values"), "name")
 	}
-	for who, want := range map[*client]string{ada: "users Night", mei: "users Night", noam: "users"} {
-		if got := strings.Join(strings.Fields(names(who)), " "); got != want {
+	for who, want := range map[*client]string{ada: "users, Night", mei: "users, Night", noam: "users"} {
+		if got := names(who); got != want {
 			t.Errorf("gives %q, want %q", got, want)
 		}
 	}
