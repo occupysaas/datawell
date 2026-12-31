@@ -52,6 +52,48 @@ func (e ProviderSettingsGroupsProblem) Valid() bool {
 	}
 }
 
+// Defines values for WorkspaceLanguage.
+const (
+	WorkspaceLanguagePYTHON WorkspaceLanguage = "PYTHON"
+	WorkspaceLanguageR      WorkspaceLanguage = "R"
+	WorkspaceLanguageSCALA  WorkspaceLanguage = "SCALA"
+	WorkspaceLanguageSQL    WorkspaceLanguage = "SQL"
+)
+
+// Valid indicates whether the value is a known member of the WorkspaceLanguage enum.
+func (e WorkspaceLanguage) Valid() bool {
+	switch e {
+	case WorkspaceLanguagePYTHON:
+		return true
+	case WorkspaceLanguageR:
+		return true
+	case WorkspaceLanguageSCALA:
+		return true
+	case WorkspaceLanguageSQL:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for WorkspaceObjectKind.
+const (
+	WorkspaceObjectKindDirectories WorkspaceObjectKind = "directories"
+	WorkspaceObjectKindNotebooks   WorkspaceObjectKind = "notebooks"
+)
+
+// Valid indicates whether the value is a known member of the WorkspaceObjectKind enum.
+func (e WorkspaceObjectKind) Valid() bool {
+	switch e {
+	case WorkspaceObjectKindDirectories:
+		return true
+	case WorkspaceObjectKindNotebooks:
+		return true
+	default:
+		return false
+	}
+}
+
 // AccountChange defines model for AccountChange.
 type AccountChange struct {
 	Active        *bool `json:"active,omitempty"`
@@ -263,6 +305,87 @@ type User struct {
 	UserId   int64   `json:"userId"`
 }
 
+// WorkspaceLanguage defines model for WorkspaceLanguage.
+type WorkspaceLanguage string
+
+// WorkspaceMoveRequest defines model for WorkspaceMoveRequest.
+type WorkspaceMoveRequest struct {
+	DestinationPath string `json:"destinationPath"`
+}
+
+// WorkspaceObject defines model for WorkspaceObject.
+type WorkspaceObject struct {
+	CreatedAt      string              `json:"createdAt"`
+	CurrentVersion int                 `json:"currentVersion"`
+	Kind           WorkspaceObjectKind `json:"kind"`
+	Language       *WorkspaceLanguage  `json:"language,omitempty"`
+	ModifiedAt     string              `json:"modifiedAt"`
+	Name           string              `json:"name"`
+	ObjectId       int64               `json:"objectId"`
+	Path           string              `json:"path"`
+	SizeBytes      int64               `json:"sizeBytes"`
+}
+
+// WorkspaceObjectKind defines model for WorkspaceObjectKind.
+type WorkspaceObjectKind string
+
+// WorkspaceRestoreRequest defines model for WorkspaceRestoreRequest.
+type WorkspaceRestoreRequest struct {
+	BaseVersion int `json:"baseVersion"`
+}
+
+// WorkspaceSaveRequest defines model for WorkspaceSaveRequest.
+type WorkspaceSaveRequest struct {
+	BaseVersion int                `json:"baseVersion"`
+	Content     string             `json:"content"`
+	Format      *string            `json:"format,omitempty"`
+	Language    *WorkspaceLanguage `json:"language,omitempty"`
+}
+
+// WorkspaceSaveResponse defines model for WorkspaceSaveResponse.
+type WorkspaceSaveResponse struct {
+	Changed    bool   `json:"changed"`
+	ModifiedAt string `json:"modifiedAt"`
+	ObjectId   int64  `json:"objectId"`
+	SizeBytes  int64  `json:"sizeBytes"`
+	Version    int    `json:"version"`
+}
+
+// WorkspaceSharedList defines model for WorkspaceSharedList.
+type WorkspaceSharedList struct {
+	Objects []WorkspaceObject `json:"objects"`
+}
+
+// WorkspaceVersionContent defines model for WorkspaceVersionContent.
+type WorkspaceVersionContent struct {
+	Content     string             `json:"content"`
+	Format      string             `json:"format"`
+	Language    *WorkspaceLanguage `json:"language,omitempty"`
+	ObjectId    int64              `json:"objectId"`
+	SavedAt     string             `json:"savedAt"`
+	SavedBy     int64              `json:"savedBy"`
+	SavedByName string             `json:"savedByName"`
+	SizeBytes   int64              `json:"sizeBytes"`
+	Version     int                `json:"version"`
+}
+
+// WorkspaceVersionList defines model for WorkspaceVersionList.
+type WorkspaceVersionList struct {
+	CurrentVersion int                       `json:"currentVersion"`
+	ObjectId       int64                     `json:"objectId"`
+	Versions       []WorkspaceVersionSummary `json:"versions"`
+}
+
+// WorkspaceVersionSummary defines model for WorkspaceVersionSummary.
+type WorkspaceVersionSummary struct {
+	Language    WorkspaceLanguage `json:"language"`
+	SavedAt     string            `json:"savedAt"`
+	SavedBy     int64             `json:"savedBy"`
+	SavedByName string            `json:"savedByName"`
+	SizeBytes   int64             `json:"sizeBytes"`
+	Version     int               `json:"version"`
+}
+
 // ListGroupMembersParams defines parameters for ListGroupMembers.
 type ListGroupMembersParams struct {
 	Query      *string `form:"query,omitempty" json:"query,omitempty"`
@@ -290,6 +413,11 @@ type ListPeopleParams struct {
 	Query      *string `form:"query,omitempty" json:"query,omitempty"`
 	StartAt    *int    `form:"startAt,omitempty" json:"startAt,omitempty"`
 	MaxResults *int    `form:"maxResults,omitempty" json:"maxResults,omitempty"`
+}
+
+// GetWorkspaceVersionParams defines parameters for GetWorkspaceVersion.
+type GetWorkspaceVersionParams struct {
+	Format *string `form:"format,omitempty" json:"format,omitempty"`
 }
 
 // EmailPasswordLinkJSONRequestBody defines body for EmailPasswordLink for application/json ContentType.
@@ -333,3 +461,12 @@ type ChangeSignInSettingsJSONRequestBody = SignInChange
 
 // CreateApiTokenJSONRequestBody defines body for CreateApiToken for application/json ContentType.
 type CreateApiTokenJSONRequestBody = NewApiToken
+
+// SaveWorkspaceContentJSONRequestBody defines body for SaveWorkspaceContent for application/json ContentType.
+type SaveWorkspaceContentJSONRequestBody = WorkspaceSaveRequest
+
+// MoveWorkspaceObjectJSONRequestBody defines body for MoveWorkspaceObject for application/json ContentType.
+type MoveWorkspaceObjectJSONRequestBody = WorkspaceMoveRequest
+
+// RestoreWorkspaceVersionJSONRequestBody defines body for RestoreWorkspaceVersion for application/json ContentType.
+type RestoreWorkspaceVersionJSONRequestBody = WorkspaceRestoreRequest

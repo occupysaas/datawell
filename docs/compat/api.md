@@ -1,6 +1,6 @@
 # The compatible API
 
-`api/compatible.json` describes the operations that programs written for Databricks call and that DataWell will have. Each roadmap item builds its own. **So far, those for people, groups, service accounts, tokens, permissions (A1) and clusters (K1) work.** The others answer 404 with `ENDPOINT_NOT_FOUND`. [Decisions](decisions.md) says what DataWell does where the sources leave something open.
+`api/compatible.json` describes the operations that programs written for Databricks call and that DataWell will have. Each roadmap item builds its own. **So far, those for people, groups, service accounts, tokens, permissions (A1), clusters (K1), and workspace folders and notebooks (B1) work.** The others answer 404 with `ENDPOINT_NOT_FOUND`. [Decisions](decisions.md) says what DataWell does where the sources leave something open.
 
 ## Which operations
 
@@ -26,6 +26,18 @@ curl -H 'Authorization: Bearer x' 'http://127.0.0.1:8099/api/2.0/workspace/list?
 ```
 
 It remembers nothing, and lists hold one thing.
+
+## Notebook formats (B1)
+
+DataWell stores notebooks as raw UTF-8 Jupyter nbformat v4 JSON bytes (never PostgreSQL `jsonb`, so `U+0000`, key order, and unknown fields survive round-tripping).
+
+- **Jupyter (`JUPYTER`):** follows [jupyter/nbformat](https://github.com/jupyter/nbformat) v4 at commit `cfb73afdd2a7f358953f2a34f747fd0d0e9d6288` (BSD-3-Clause). `JUPYTER` in and out preserves the exact cells, IDs, metadata, attachments, outputs, and unknown fields.
+- **Databricks source (`SOURCE`):** rules come from Databricks' public documentation pages *Export and import Databricks notebooks* (`https://docs.databricks.com/aws/en/notebooks/notebook-export-import`) and *Develop code in Databricks notebooks* (`https://docs.databricks.com/aws/en/notebooks/notebooks-code`):
+  - A source file begins with `<prefix> Databricks notebook source`, where `<prefix>` is `#` (Python, R), `--` (SQL), or `//` (Scala).
+  - Cells are separated by `<prefix> COMMAND ----------` lines outside multiline string literals.
+  - Cells in another language (such as `%md`, `%sql`, `%python`, `%scala`, `%r`, `%sh`, `%fs`, `%run`) prefix each line with `<prefix> MAGIC ` (or `<prefix> MAGIC` for blank lines).
+  - `SOURCE` in and out preserves the same text, apart from line endings; `SOURCE` to `JUPYTER` keeps the same cells.
+  - `JUPYTER` to `SOURCE` omits outputs because the text format has none, emits code cells starting with a language marker (`%sql`, `%md`, etc.) as `MAGIC` lines, and refuses raw cells, attachments, an unescaped separator line, or an unclosed multiline string before another cell with the 1-based cell number rather than silently losing data.
 
 ## Differences to know
 

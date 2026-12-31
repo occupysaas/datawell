@@ -41,3 +41,23 @@ Where the [permitted sources](../../CLEAN_ROOM.md#permitted-sources) leave somet
 | Someone's account is turned off | Their clusters stop, usually within 15 seconds. |
 | Who may do what with one | `CAN_ATTACH_TO` to see it, `CAN_RESTART` to start and terminate it, `CAN_MANAGE` to change or delete it and take it over. Only administrators can give it to someone else. |
 | A cluster that ended by itself | `TERMINATED`, with `DRIVER_UNREACHABLE` as the reason. |
+
+## Folders and notebooks (B1)
+
+| What | DataWell |
+|---|---|
+| `/` and `/Users` | Always exist and are not objects (no row in `objects`, so no permissions pass down). Everyone may list them and sees only what they may; nobody can share, move, or delete them. |
+| `/Users/<email>` or `/Users/<application_id>` | Created lazily on first workspace use; the owner has `CAN_MANAGE` and others do not see it (except administrators, who see everything). |
+| `/Shared` | Everyone (`users`) has `CAN_READ`; only administrators may change its permissions, and `everyone` always keeps at least `CAN_READ`; nobody can move or delete it. |
+| New items in `/` | Administrators only. |
+| `/Workspace/...` prefix | Normalized identically to `/...`. Nothing directly in `/` can be named `Workspace`. |
+| Segment names & paths | Up to 255 characters; non-empty; case-sensitive; no `/`, control characters, bidirectional overrides, `.`, or `..`. A single trailing `/` is ignored; two slashes in a row (`//`) are refused. |
+| Hidden folders | A notebook shared without its folder still opens by its path (`GET /datawell/1/workspace/shared` lists such items). Everything else below a hidden folder returns 404 before revealing what exists there (including `list`, `mkdirs`, and new imports). When someone manages a shared notebook, `GET /api/2.0/permissions/...` still shows who has inherited access from above while omitting `inherited_from_object` for hidden ancestors. |
+| Formats | `SOURCE`, `JUPYTER` (nbformat v4), and `AUTO` (imports Jupyter when JSON has `nbformat` 4, imports `SOURCE` when the first line is the Databricks header, refuses other input; exports as `SOURCE`). Ordinary files are not in B1; `RAW`, `DBC`, `HTML`, and `R_MARKDOWN` are refused by name. |
+| Jupyter through `SOURCE` | A Jupyter code cell starting with `%md` or `%md-sandbox` becomes a markdown cell when converted through `SOURCE`, and a code cell that already has `MAGIC` lines loses that prefix. |
+| `notebooks_modified_after` | Milliseconds; shows notebooks modified at that timestamp or later (`>=`). Folders are always shown. |
+| Largest content | 10 MiB after base64 decoding (`413 MAX_REQUEST_SIZE_EXCEEDED` above that); `import` and `save` allow a 15 MiB JSON request body while other operations keep the 1 MiB limit. |
+| Overwriting | Preserves `object_id`, creation time, and permissions; creates a new version when content or language changes. Never replaces a folder. |
+| Deleting non-empty folders | Requires `recursive: true` and `CAN_MANAGE` on the folder; deletes the whole subtree atomically or nothing. |
+| Versions | Full copy per save stored as raw nbformat v4 bytes in PostgreSQL (preserving U+0000, key order, and unknown fields; deduplicated by SHA-256), with `language` recorded on each version. Retains the last 100 versions and all versions from the last 30 days. Viewing old versions requires `CAN_EDIT`. Restoring creates a new version with the target version's language, requires `CAN_EDIT`, and checks `baseVersion` (409 on conflict), like a save. |
+| Moving, renaming, versions, shared list, locking | Under `/datawell/1/workspace/...` in `api/openapi.json`. One PostgreSQL advisory lock covers the workspace: moves, deletes, and A1 permission changes on `directories`/`notebooks` take it exclusively; creates and saves share it and check rights after acquiring it. Notebook content and outputs are returned only as JSON, never served as an HTML page. |
