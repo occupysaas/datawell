@@ -721,6 +721,131 @@
         "x-source": "DataWell's own operation, from Gidora"
       }
     },
+    "/datawell/1/notification-destination": {
+      "get": {
+        "operationId": "getManagedDestinations",
+        "parameters": [
+          {
+            "name": "startAt",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "maxResults",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DestinationsPage"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-source": "DataWell's own operation"
+      }
+    },
+    "/datawell/1/notification-destination/{destinationId}/test": {
+      "post": {
+        "operationId": "testDestination",
+        "parameters": [
+          {
+            "name": "destinationId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-source": "DataWell's own operation"
+      }
+    },
     "/datawell/1/oidc": {
       "get": {
         "operationId": "getOidc",
@@ -3186,6 +3311,103 @@
         "properties": {
           "baseVersion": {
             "type": "integer"
+          }
+        }
+      },
+      "Destination": {
+        "type": "object",
+        "description": "A place that messages about jobs go to. The address, name and password of a webhook are never shown.",
+        "required": [
+          "id",
+          "name",
+          "type",
+          "addresses",
+          "signIn"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "EMAIL",
+              "SLACK",
+              "WEBHOOK"
+            ]
+          },
+          "addresses": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "For EMAIL."
+          },
+          "signIn": {
+            "type": "boolean",
+            "description": "Whether a webhook gets a name and password."
+          },
+          "last": {
+            "$ref": "#/components/schemas/DestinationResult"
+          }
+        }
+      },
+      "DestinationResult": {
+        "type": "object",
+        "description": "What became of the last message, which can have gone to several addresses.",
+        "required": [
+          "at",
+          "waiting",
+          "problem"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "waiting": {
+            "type": "boolean",
+            "description": "Whether it still has to be sent, or sent again."
+          },
+          "problem": {
+            "type": "string",
+            "description": "Why it could not be sent, in English. Empty if there was no problem."
+          }
+        }
+      },
+      "DestinationsPage": {
+        "type": "object",
+        "required": [
+          "values",
+          "startAt",
+          "maxResults",
+          "total",
+          "webhooks"
+        ],
+        "properties": {
+          "values": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Destination"
+            }
+          },
+          "startAt": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "maxResults": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "webhooks": {
+            "type": "boolean",
+            "description": "Whether this server can keep the addresses of webhooks."
           }
         }
       }

@@ -136,5 +136,6 @@ Where the [permitted sources](../../CLEAN_ROOM.md#permitted-sources) leave somet
 | IDs in messages | Text, because large numbers lose digits in JavaScript. |
 | Errors, parameters and output of a run | Never in a message, because they can hold data from tables. |
 | When a message can't be sent | Tried again after 1 minute, 5 minutes, 30 minutes, 2 hours and 6 hours. Most answers with 4xx, and redirects, end it at once. |
+| Test messages | DataWell's own operation, for administrators. They wait in line like the others, but are tried only once. |
 | Someone named twice | One email. |
 | An address of an account that is turned off | No email. |

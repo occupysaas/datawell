@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Add the places for messages about jobs in the administration, send a test message to each, and see whether the last message arrived.
+- Run a query right after a restart. Within two minutes of the first one it failed, and said that the warehouse ended by itself.
+
 ## 0.1.0-rc.1
 
 The first preview: browse tables and run SQL on made-up data. **It is not ready for production.** Notebooks can't be run yet, and there are no jobs.

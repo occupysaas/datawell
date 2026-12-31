@@ -21,7 +21,7 @@ In a copy of the repository, run `git pull` and `docker compose up -d --build` i
 
 ## Webhooks for notifications
 
-Administrators can add webhooks that hear about jobs. Whoever has the address of a webhook can post to it, so DataWell encrypts these addresses in the database, with a key that you make once:
+Administrators can add webhooks that hear about jobs, under **Administration > Notifications**. **Send test** there shows whether one works. Whoever has the address of a webhook can post to it, so DataWell encrypts these addresses in the database, with a key that you make once:
 
 ```bash
 echo "DATAWELL_ENCRYPTION_KEY=$(openssl rand -base64 32)" >> .env

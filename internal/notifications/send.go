@@ -32,6 +32,10 @@ const (
 	Late      Event = "jobs.on_duration_warning_threshold_exceeded"
 )
 
+// trial is a message that an administrator sends to see whether a destination
+// works. It is about no job, and is tried once.
+const trial Event = "datawell.test"
+
 // Run is what a message says. It has no room for errors, parameters or output,
 // because those can hold data from tables.
 type Run struct {
@@ -233,11 +237,15 @@ func (s *Service) take(ctx context.Context, busy []string, mailBusy bool) (m mes
 // begin counts a try just before it. It says no if another server took the message
 // meanwhile, or if every try was used without anyone noting how the last one went.
 func (s *Service) begin(ctx context.Context, m *message) bool {
+	again := len(waits)
+	if m.Event == trial {
+		again = 0
+	}
 	err := s.DB.QueryRow(ctx, `UPDATE notifications SET tries = tries + 1, next_at = now() + $3::interval
-		WHERE notification_id = $1 AND taken = $2 AND done_at IS NULL AND tries <= $4 RETURNING tries`, m.id, m.taken, taking, len(waits)).Scan(&m.tries)
+		WHERE notification_id = $1 AND taken = $2 AND done_at IS NULL AND tries <= $4 RETURNING tries`, m.id, m.taken, taking, again).Scan(&m.tries)
 	if errors.Is(err, pgx.ErrNoRows) {
 		_, err = s.DB.Exec(ctx, `UPDATE notifications SET done_at = now(), problem = 'nobody knows whether the last try arrived'
-			WHERE notification_id = $1 AND taken = $2 AND done_at IS NULL AND tries > $3`, m.id, m.taken, len(waits))
+			WHERE notification_id = $1 AND taken = $2 AND done_at IS NULL AND tries > $3`, m.id, m.taken, again)
 		if err == nil {
 			return false
 		}
@@ -260,7 +268,7 @@ func (s *Service) try(ctx context.Context, client *http.Client, m message) {
 	defer cancel()
 	var err error
 	var final stop
-	last := errors.As(problem, &final) || m.tries > len(waits)
+	last := errors.As(problem, &final) || m.tries > len(waits) || m.Event == trial
 	// taken says whether another server took over meanwhile.
 	switch {
 	case problem == nil:
@@ -387,6 +395,9 @@ func (s *Service) link(path string) string {
 // payload is what Databricks' documentation describes. IDs are text, because
 // JavaScript would round large numbers.
 func (s *Service) payload(m message) map[string]any {
+	if m.Event == trial {
+		return map[string]any{"event_type": m.Event, "workspace_id": "1", "links": []map[string]string{}}
+	}
 	links := []map[string]string{}
 	for _, l := range [][2]string{{"Run", s.link(m.Path)}, {"Job", s.link(m.JobPath)}} {
 		if l[1] != "" {
@@ -407,6 +418,9 @@ var said = map[Event]string{Started: "started", Succeeded: "succeeded", Failed: 
 // chat is the text for Slack. Escaping these three keeps a job's name from
 // mentioning a whole channel or hiding where a link goes.
 func (s *Service) chat(m message) string {
+	if m.Event == trial {
+		return "This is a test message from DataWell."
+	}
 	name := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(strings.Join(strings.Fields(m.JobName), " "))
 	out := name + " " + said[m.Event] + " (" + when(m.At) + ")"
 	if link := s.link(m.Path); link != "" {
@@ -441,13 +455,17 @@ func (s *Service) sendMail(ctx context.Context, m message) error {
 	if !active {
 		return stop{errors.New("the account is turned off")}
 	}
-	err = s.Mail.Send(ctx, mail.Message{
+	out := mail.Message{
 		To: m.address, Language: language, ID: m.id,
 		Text:   mail.Phrase{Key: texts[m.Event], Values: map[string]string{"job": m.JobName}},
 		Link:   s.link(m.Path),
 		Button: mail.Phrase{Key: "email.jobButton"},
 		Note:   mail.Phrase{Key: "email.jobNote", Values: map[string]string{"time": when(m.At)}},
-	})
+	}
+	if m.Event == trial {
+		out = mail.Message{To: m.address, Language: language, ID: m.id, Text: mail.Phrase{Key: "email.testText"}}
+	}
+	err = s.Mail.Send(ctx, out)
 	if err == nil {
 		return nil
 	}

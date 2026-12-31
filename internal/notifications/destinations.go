@@ -57,6 +57,8 @@ func (s *Service) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+path+"/{id}", s.Auth.Require(s.get))
 	mux.HandleFunc("PATCH "+path+"/{id}", s.Auth.Require(s.update))
 	mux.HandleFunc("DELETE "+path+"/{id}", s.Auth.Require(s.remove))
+	mux.HandleFunc("GET /datawell/1/notification-destination", s.Auth.Require(s.managed))
+	mux.HandleFunc("POST /datawell/1/notification-destination/{id}/test", s.Auth.Require(s.test))
 }
 
 // target is what secret holds.
