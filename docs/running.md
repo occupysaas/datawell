@@ -16,6 +16,18 @@ docker compose up -d
 
 In a copy of the repository, run `git pull` and `docker compose up -d --build` instead. Accounts, sessions and API tokens keep working.
 
+## Webhooks for notifications
+
+Administrators can add webhooks that hear about jobs. Whoever has the address of a webhook can post to it, so DataWell encrypts these addresses in the database, with a key that you make once:
+
+```bash
+echo "DATAWELL_ENCRYPTION_KEY=$(openssl rand -base64 32)" >> .env
+```
+
+**Keep a copy of the key somewhere else than your backups.** Without it nobody can read the addresses, not even you, and each webhook has to be saved again.
+
+Webhooks reach only the internet, over HTTPS. To reach a program on your own network, list the network in `DATAWELL_NOTIFICATION_NETWORKS`, such as `10.1.0.0/16`. Plain HTTP works only there.
+
 ## Make a backup
 
 In the folder that has `compose.yaml`:

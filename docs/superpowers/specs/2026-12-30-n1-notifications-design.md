@@ -1,6 +1,6 @@
 # N1: Notifications
 
-Status: proposed for [N1](../../paths/n1-notifications.md). This page is both spec and plan. It waits for the maintainer's approval.
+Status: approved by the maintainer on 2026-12-30, for [N1](../../paths/n1-notifications.md). This page is both spec and plan.
 
 ## Intent
 

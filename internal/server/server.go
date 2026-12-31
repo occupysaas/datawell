@@ -17,6 +17,7 @@ import (
 	"github.com/occupysaas/datawell/internal/compute"
 	"github.com/occupysaas/datawell/internal/httpapi"
 	"github.com/occupysaas/datawell/internal/mail"
+	"github.com/occupysaas/datawell/internal/notifications"
 	"github.com/occupysaas/datawell/internal/people"
 	"github.com/occupysaas/datawell/internal/s3"
 	"github.com/occupysaas/datawell/internal/scim"
@@ -39,6 +40,9 @@ type Config struct {
 	Proxies []netip.Prefix
 	// S3 is the bucket that files move to. Nil keeps every file in the database.
 	S3 *s3.Client
+	// Notifications tells people about jobs. Without it no webhooks can be
+	// added.
+	Notifications *notifications.Service
 	// Runner starts environments. Nil means that running code isn't set up.
 	Runner compute.Runner
 }
@@ -90,6 +94,12 @@ func New(c Config) (http.Handler, error) {
 	(&access.Service{DB: c.DB, Auth: accounts}).Routes(mux)
 	(&compute.Service{DB: c.DB, Auth: accounts, Runner: c.Runner}).Routes(mux)
 	(&workspace.Service{DB: c.DB, Auth: accounts}).Routes(mux)
+	told := notifications.Service{DB: c.DB}
+	if c.Notifications != nil {
+		told = *c.Notifications
+	}
+	told.Auth = accounts
+	told.Routes(mux)
 	// API paths never fall back to the web app: a client that asks for a
 	// missing endpoint must not get a page with status 200.
 	// Programs also look for their settings under /.well-known/.
