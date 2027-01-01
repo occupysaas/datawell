@@ -356,6 +356,34 @@ def settings(new):
 catalogs, changing = set(), threading.Lock()
 
 
+class NotebookExit(BaseException):
+    pass
+
+
+class Helpers:
+    def __getattr__(self, name):
+        raise AttributeError("DataWell has only dbutils.widgets.get and dbutils.notebook.exit")
+
+
+class Widgets(Helpers):
+    def __init__(self, values):
+        self.values = values
+
+    def get(self, name):
+        if name not in self.values:
+            raise KeyError(f"There is no such parameter: {name}")
+        return self.values[name]
+
+
+class Notebook(Helpers):
+    def exit(self, value):
+        raise NotebookExit(str(value))
+
+
+helpers = Helpers()
+helpers.widgets, helpers.notebook = Widgets({}), Notebook()
+
+
 def run(order):
     global cell, interruptible
     with turn:
@@ -367,6 +395,7 @@ def run(order):
             interruptible = True
             if order["id"] in interrupted:  # before it began
                 raise KeyboardInterrupt
+            helpers.widgets.values = order.get("parameters", {})
             if order.get("language") == "sql":
                 run_sql(order["text"])
             else:
@@ -378,6 +407,10 @@ def run(order):
             # Stopping it may still go on in Spark, and must not reach the next cell.
             with turn:
                 stopped = cell in interrupted
+    except NotebookExit as result:
+        raw = str(result).encode("utf-8", "replace")
+        send(kind="exit", text=raw[:1048576].decode("utf-8", "ignore"), more=len(raw) > 1048576)
+        state = "ok"
     except KeyboardInterrupt:
         state = "interrupted"
     except BaseException as error:  # exit() too: it would end the notebook
@@ -474,7 +507,7 @@ if __name__ == "__main__":
         sys.path.append(spark_folder)
         sys.path += [os.path.join(spark_folder, "lib", n) for n in os.listdir(spark_folder + "/lib") if n.startswith("py4j")]
     people = types.ModuleType("__main__")
-    people.display, people.displayHTML = display, display_html
+    people.display, people.displayHTML, people.dbutils = display, display_html, helpers
     itself, sys.modules["__main__"] = sys.modules["__main__"], people
     threading.Thread(target=listen, args=(os.fdopen(from_first, "rb"),), daemon=True).start()
     try:

@@ -932,6 +932,9 @@ func (s *Service) events(w http.ResponseWriter, r *http.Request, u auth.User) er
 // notes which clusters ended by themselves, or never started because this server
 // stopped in between.
 func (s *Service) Tidy(ctx context.Context) error {
+	if _, err := s.DB.Exec(ctx, "DELETE FROM clusters c WHERE job_run IS NOT NULL AND NOT EXISTS(SELECT FROM job_runs WHERE id=c.job_run AND ended IS NULL)"); err != nil {
+		return err
+	}
 	if s.Runner == nil {
 		return nil
 	}

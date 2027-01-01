@@ -26,6 +26,7 @@ import (
 	"github.com/occupysaas/datawell/internal/catalog"
 	"github.com/occupysaas/datawell/internal/compute"
 	"github.com/occupysaas/datawell/internal/files"
+	"github.com/occupysaas/datawell/internal/jobs"
 	"github.com/occupysaas/datawell/internal/libraries"
 	"github.com/occupysaas/datawell/internal/mail"
 	"github.com/occupysaas/datawell/internal/notebooks"
@@ -315,6 +316,16 @@ func run(ctx context.Context, ready func(address string)) error {
 	})
 	work.Go(func() {
 		(&sql.Service{DB: db, Compute: &compute.Service{DB: db, Runner: environments, Limits: limits}}).Run(working)
+	})
+	work.Go(func() {
+		cells := &notebooks.Service{DB: db, Compute: &compute.Service{DB: db, Runner: environments, Limits: limits, Libraries: pythonPackages}, Libraries: pythonPackages}
+		if environments != nil {
+			cells.Dial = environments.Notebook
+		}
+		if catClient != nil {
+			cells.Settings = catClient.SparkSettings
+		}
+		jobs.Run(working, cells)
 	})
 	work.Go(func() { (&notebooks.Service{DB: db}).Run(working) })
 	srv := &http.Server{

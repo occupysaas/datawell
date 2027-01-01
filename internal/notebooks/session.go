@@ -27,7 +27,7 @@ type pace struct {
 	merge    time.Duration // for which text is collected
 }
 
-var usual = pace{look: time.Second, beat: 10 * time.Second, patience: 45 * time.Second, renew: 25 * time.Minute, grace: 10 * time.Second, starting: 2 * time.Minute, merge: 300 * time.Millisecond}
+var usual = pace{look: time.Second, beat: 10 * time.Second, patience: Patience, renew: 25 * time.Minute, grace: 10 * time.Second, starting: 2 * time.Minute, merge: 300 * time.Millisecond}
 
 // over is why a session ends. It is a reason in the table, or empty if somebody else ended it.
 type over string
@@ -42,6 +42,9 @@ var (
 // held is a session that this server holds. One goroutine runs its cells, and another
 // looks whether it may go on.
 type held struct {
+	job        bool
+	parameters map[string]string
+	own        []string
 	*Service
 	pace
 	id               string
@@ -370,8 +373,17 @@ func (h *held) do(ctx context.Context, t task, out *show) (state string, err err
 	if h.Settings != nil {
 		helpers.Go(func() { h.renewKeys(in, python, finished) })
 	}
+	each := out.add
+	if !h.job { // there, it ends only the cell
+		each = func(o Output) error {
+			if o.Kind == "exit" {
+				o = Output{Kind: "text", Text: o.Text + "\n"}
+			}
+			return out.add(o)
+		}
+	}
 	// Not with in: Python must have ended, or finished the cell, before the next one.
-	said, err := python.Run(context.WithoutCancel(ctx), Cell{ID: t.id, Number: t.number, Language: w.language, Text: w.text, Settings: settings}, out.add)
+	said, err := python.Run(context.WithoutCancel(ctx), Cell{ID: t.id, Number: t.number, Language: w.language, Text: w.text, Settings: settings, Parameters: h.parameters}, each)
 	close(finished)
 	helpers.Wait()
 	cause := context.Cause(in)
@@ -411,8 +423,8 @@ func (h *held) limit(in context.Context, python *Python, run int64, finished <-c
 		return
 	case <-in.Done():
 	}
-	if errors.Is(context.Cause(in), compute.ErrTooLong) {
-		_ = python.Interrupt(run)
+	if h.job || errors.Is(context.Cause(in), compute.ErrTooLong) {
+		go func() { _ = python.Interrupt(run) }() // Close ends it if Python doesn't listen
 		select {
 		case <-finished:
 			return
@@ -449,9 +461,11 @@ func (h *held) renewKeys(in context.Context, python *Python, finished <-chan str
 func (h *held) start(ctx context.Context, settings map[string]string) error {
 	ctx, stop := context.WithTimeoutCause(ctx, h.starting, problem("The notebook's Python didn't start in time. Try again, or restart the cluster."))
 	defer stop()
-	var own []string
-	if err := h.DB.QueryRow(ctx, "SELECT packages FROM notebook_sessions WHERE session_id = $1", h.id).Scan(&own); err != nil {
-		return because(ctx, err)
+	own := h.own
+	if !h.job {
+		if err := h.DB.QueryRow(ctx, "SELECT packages FROM notebook_sessions WHERE session_id = $1", h.id).Scan(&own); err != nil {
+			return because(ctx, err)
+		}
 	}
 	folder, list := "", ""
 	if len(own) == 0 {
@@ -474,6 +488,9 @@ func (h *held) start(ctx context.Context, settings map[string]string) error {
 		return because(ctx, err)
 	}
 	h.python, h.list = python, list
+	if h.job {
+		return nil
+	}
 	if _, err := h.DB.Exec(ctx, "UPDATE notebook_sessions SET stale = false WHERE session_id = $1", h.id); err != nil {
 		return because(ctx, err)
 	}

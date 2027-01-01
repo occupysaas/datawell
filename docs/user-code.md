@@ -14,7 +14,7 @@ DataWell runs code that people write. These rules hold for every item. Changing 
 | 1 | Review: only `runner` in `deploy/engines/compose.yaml` has Docker's socket. `internal/runner/runner_test.go` checks what it refuses. |
 | 2 | `internal/server/server_test.go` checks the header on every kind of answer. |
 | 2 | `web/src/notebooks/html.test.ts` checks that HTML from a cell becomes plain data, and that pictures are measured before they are opened. `web/e2e/notebooks.spec.ts` checks that the browser reports nothing that the header refused. |
-| 3 | A notebook's code gets the key for its person's tables, which ends after about an hour. `internal/notebooks/python_test.go` checks that results show it blacked out. |
+| 3 | Notebook sessions and job tasks get the key for their account's tables, which ends after about an hour. `internal/notebooks/python_test.go` checks that results show it blacked out. |
 | 3 | Review. API tokens act with everything their owner may do, also changing accounts if that is an administrator, so never hand one to a run. |
 | 1 | The program that fetches Python packages has the internet through a gateway, but no Docker, data or people's code. `deploy/engines/packages/check.sh` checks where it can connect. |
 | 1 | An environment sees only its own folder of the packages, and can't write to it. The runner makes the folder and removes it. `deploy/engines/isolation/check.sh` tries to get around that. |

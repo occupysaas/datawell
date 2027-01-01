@@ -187,3 +187,9 @@ The [design](../superpowers/specs/2027-01-01-j1-jobs-runs-design.md) says why.
 | `new_cluster`, `job_clusters` | All tasks of a run share one environment, so the sizes must be the same. |
 | `{{...}}` in parameters | `job.id`, `job.run_id`, `job.parameters.NAME` and `task.name`. Others are refused. |
 | Any other field | Refused by name, so that nobody believes that it works. A field that comes twice is refused too. |
+| Starting a notebook job | A caller can reuse an `idempotency_token` for the same job, even after deleting the run. A full job skips the run or queues it for up to 48 hours. |
+| Parameters | `notebook_params` replace matching base values. Job parameters take precedence. Substitute references once. |
+| `run_if` | Roots always run. Ignore skipped predecessors unless all were skipped, in which case skip the task. A cancellation or timeout counts as failure. Up to four tasks run at once. |
+| Unknown outcome | After loss of a holder, end its private environment before continuing. Fail tasks that had started and avoid their existing clusters for the rest of this run. |
+| `jobs/delete` while a run is active | Deletes the run too. What it does stops within about 15 seconds, and its environment ends. |
+| Results | `run_page_url` is empty. Notebook exit text is limited to 1 MiB. A failed task with only successful final tasks gives `SUCCESS_WITH_FAILURES`. |

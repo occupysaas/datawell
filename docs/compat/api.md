@@ -1,6 +1,6 @@
 # The compatible API
 
-`api/compatible.json` describes the operations that programs written for Databricks call and that DataWell will have. Each roadmap item builds its own. **So far, those for people, groups, service accounts, tokens, permissions (A1), clusters (K1), libraries of clusters (K3), workspace folders, notebooks and files (B1, J1), the catalog (C1), table permissions (C2), running SQL (Q1), saved queries (Q2), places for notifications (N1), and making and changing jobs (J1) work.** Jobs can't run yet. The others answer 404 with `ENDPOINT_NOT_FOUND`. [Decisions](decisions.md) says what DataWell does where the sources leave something open.
+`api/compatible.json` describes the operations that programs written for Databricks call and that DataWell will have. Each roadmap item builds its own. **So far, those for people, groups, service accounts, tokens, permissions (A1), clusters (K1), libraries of clusters (K3), workspace folders, notebooks and files (B1, J1), the catalog (C1), table permissions (C2), running SQL (Q1), saved queries (Q2), places for notifications (N1), and jobs with notebook tasks (J1) work.** Both 2.1 and 2.2 support `jobs/run-now` and `jobs/runs/` with `get`, `list`, `get-output`, `cancel`, `cancel-all` and `delete`. Use a task's `run_id` for its output. The others answer 404 with `ENDPOINT_NOT_FOUND`. [Decisions](decisions.md) says what DataWell does where the sources leave something open.
 
 ## Which operations
 

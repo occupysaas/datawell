@@ -38,6 +38,12 @@ type Service struct {
 // Routes adds the operations. Client libraries use either of the two versions.
 func (s *Service) Routes(mux *http.ServeMux) {
 	for _, base := range []string{"/api/2.1/jobs/", "/api/2.2/jobs/"} {
+		for _, op := range []string{"run-now", "runs/cancel", "runs/cancel-all", "runs/delete"} {
+			mux.HandleFunc("POST "+base+op, s.Auth.Require(s.changeRun))
+		}
+		for _, op := range []string{"get", "get-output", "list"} {
+			mux.HandleFunc("GET "+base+"runs/"+op, s.Auth.Require(s.readRun))
+		}
 		mux.HandleFunc("POST "+base+"create", s.Auth.Require(s.create))
 		mux.HandleFunc("GET "+base+"get", s.Auth.Require(s.get))
 		mux.HandleFunc("GET "+base+"list", s.Auth.Require(s.list))
@@ -329,6 +335,11 @@ func (s *Service) save(ctx context.Context, tx pgx.Tx, u auth.User, j job, next 
 	}
 	if text(next.told()) != text(j.Settings.told()) {
 		if err := tell(ctx, tx, next); err != nil {
+			return err
+		}
+	}
+	if account != j.RunAs {
+		if _, err := tx.Exec(ctx, "UPDATE job_runs SET cancelled=true WHERE job_id=$1 AND ended IS NULL", j.ID); err != nil {
 			return err
 		}
 	}
