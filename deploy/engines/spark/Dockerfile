@@ -4,11 +4,20 @@ WORKDIR /src
 COPY pom.xml ./
 # Spark brings its own Spark, Hadoop, Scala and logging files. javax.annotation-api
 # is CDDL or GPL, and nothing needs it to run.
-# The site with these files can't always be reached, so this tries a few times.
+# The site with these files can't always be reached, and sometimes stops answering. So
+# this tries a few times, also when nothing has come for a minute. Each try goes on with
+# what the one before it got.
 RUN for try in 1 2 3 4; do \
       mvn -B -ntp -q dependency:copy-dependencies -DincludeScope=runtime -DoutputDirectory=/jars \
         -DexcludeGroupIds=org.apache.spark,org.scala-lang,org.slf4j,org.apache.logging.log4j \
-        -DexcludeArtifactIds=hadoop-client-api,hadoop-client-runtime,hadoop-common,javax.annotation-api && exit 0; \
+        -DexcludeArtifactIds=hadoop-client-api,hadoop-client-runtime,hadoop-common,javax.annotation-api & \
+      pid=$!; quiet=0; before=; \
+      while sleep 2; kill -0 $pid 2>/dev/null; do \
+        now=$(du -s /root/.m2 2>/dev/null); quiet=$((quiet + 1)); \
+        if [ "$now" != "$before" ]; then quiet=0; before=$now; fi; \
+        if [ $quiet -ge 30 ]; then kill -9 $pid; fi; \
+      done; \
+      wait $pid && exit 0; \
       echo "Try $try failed"; sleep $((try * 15)); \
     done; exit 1
 COPY KeyFile.java ./
