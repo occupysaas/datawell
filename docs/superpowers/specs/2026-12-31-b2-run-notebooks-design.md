@@ -24,7 +24,7 @@ If 1 turns out to miss too much, 2 can replace it later: only the program in the
 - **The server checks the cluster itself:** it isn't the hidden one behind a SQL warehouse, the person may attach to it, and its code runs as them now. Otherwise someone who may only use SQL could run Python.
 - **The code runs as whoever runs it,** never as the notebook's author. So each person has a session of their own, also in a shared notebook. Variables aren't shared.
 - **The page sends the text of the cell** as it stands there, also if it isn't saved. Someone with `CAN_RUN` may change it for themselves but not save it. They could copy it anyway.
-- **Turning off an account, losing a right or stopping the cluster** ends the session. This is checked every 10 seconds, also while no cell runs. Code can leave a program behind that hides from this. So what has to be certain doesn't depend on Python: an account that is turned off, or a cluster that gets another person, ends the whole environment, as today.
+- **Turning off an account, losing a right or stopping the cluster** ends the session. This is checked every 10 seconds, also while no cell runs. Code can leave a program behind that hides from this. So what has to be certain doesn't depend on Python: an account that is turned off, or a cluster that gets another person, ends the whole environment, as today. In the other cases, a hidden program still has only its own person's rights, for as long as its key lasts, and it goes when the cluster stops. Restarting the cluster is the certain way, and the page offers it.
 
 ### The session
 
@@ -74,7 +74,7 @@ The app's `Content-Security-Policy` and [rule 2](../../user-code.md) stay as the
 
 - **A result is seen only by whoever ran the cell.** It can hold rows that were shared with that person only. Administrators don't see it either. This is the rule that SQL has.
 - **Saving a notebook leaves new results out, unless the person chooses "with results".** Then everyone who can read the notebook sees them, and the page says so at that place. It needs `CAN_EDIT`, as every save.
-- **New results stand apart from the file,** in the page and in the database, with the person, the run and the exact text of the cell that they belong to. Only "with results" puts them into the file, and only those whose cell still has that text.
+- **New results stand apart from the file,** in the page and in the database, with the person, the run, the cell and its exact text. Only "with results" puts them into the file, and only those whose cell still has that text. While the page is open, it knows each cell. After opening it again, the cell's ID in the file counts. If a file has no such IDs, or one twice, results from before aren't put into it, and the page says so.
 - **Results that were in the file already stay** until someone saves a changed text of their cell. Then they go, because they no longer belong to it. Today they stay, so the page changes there.
 - **Until then they are kept in the database** for 7 days after the session ended, at most 50 MiB for one person, the newest first.
 
@@ -98,7 +98,7 @@ The page from [B3's first part](2026-12-30-b3-notebooks-page-design.md) gets wha
 If one fails, this page changes before anything is built on it.
 
 1. Interrupting stops a Python loop, a waiting Spark action and a SQL cell, and keeps variables, with and without gVisor.
-2. Output arrives while the cell runs, also from programs that Python starts, and ending the connection leaves no process behind.
+2. Output arrives while the cell runs, also from programs that Python starts, and ending the connection ends the program with everything that it started in the ordinary way.
 3. A session can change its key for tables without losing temporary views, and a long query goes on with it. If not, a cell can use tables for about an hour, and the page and the guide say so.
 
 ## Steps
@@ -122,7 +122,8 @@ Each is a pull request of its own.
 - An ordinary save after running a cell, moving it or changing it: no new result is in the file.
 - Two people save the same notebook after running it.
 - `%pip` with an option, an address, two lines and other code in the cell.
-- The key for tables is in no log and nowhere in the database, and an error that quotes it shows it blacked out.
+- DataWell itself writes the key for tables into no log and no table of its database, and an error that quotes it shows it blacked out.
+- Two cells with the same text and different results, after opening the notebook again: none gets the other's.
 - A picture with a wrong header, or one that is tiny as a file and huge when opened.
 
 ## Out of scope
