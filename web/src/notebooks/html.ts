@@ -47,6 +47,7 @@ export function clean(html: string): Cleaned {
       }
       const inside = read(node, depth + 1)
       if (!shown.has(name)) {
+        if (name === 'a' && (node as Element).hasAttribute('href')) left.add(name) // its text stays
         // Anything else is only its content. A block still begins on its own line.
         if (blocks.has(name)) parts.push({ as: 'div', parts: inside })
         else parts.push(...inside)
@@ -62,5 +63,8 @@ export function clean(html: string): Cleaned {
     }
     return parts
   }
-  return { parts: read(new DOMParser().parseFromString(html, 'text/html').body, 0), left: [...left].sort() }
+  const all = new DOMParser().parseFromString(html, 'text/html')
+  // What stands first can end up in the head.
+  for (const { localName } of all.head.children) if (named.has(localName)) left.add(localName)
+  return { parts: read(all.body, 0), left: [...left].sort() }
 }

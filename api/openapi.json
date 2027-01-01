@@ -4944,6 +4944,10 @@
           "saved_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "version": {
+            "type": "integer",
+            "description": "The notebook's latest version. Only for those who may run it."
           }
         }
       },

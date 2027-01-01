@@ -21,7 +21,7 @@ test('only known elements come through, without their attributes', () => {
     { as: 'table', parts: [{ as: 'tbody', parts: [{ as: 'tr', parts: [{ as: 'th', parts: [{ text: 'A' }], across: 2 }] }] }] },
     { as: 'h3', parts: [{ text: 'B' }] }, { text: 'C' },
   ] }])
-  expect(left).toEqual([])
+  expect(left).toEqual(['a'])
 })
 
 test('what could run or load something leaves with all that is in it', () => {
@@ -76,4 +76,18 @@ test('results go into the file and come back as they were', () => {
   expect(fits('x', { ...result, outputs: [] })).toBe(false)
   expect(fits('x', { ...result, run: { ...run, state: 'RUNNING' } })).toBe(false)
   expect(fits('x', { ...result, run: { ...run, cleared: true } })).toBe(false)
+})
+
+test('what stands first in the output is named too', () => {
+  expect(clean('<script>bad()</script>')).toEqual({ parts: [], left: ['script'] })
+})
+
+test('broken and endless output of a file is no problem', () => {
+  const read = (outputs: unknown) => fromFile({ cell_type: 'code', outputs } as never)
+  expect(read([null, 1, 'x', {}, { output_type: 'stream', text: [1, 'a', null] }, { output_type: 'error', traceback: [{}] }, { data: { 'text/html': [{ toString: 1 }] } }]).map((one) => one.kind)).toEqual(['dropped', 'dropped', 'dropped', 'dropped', 'text', 'error', 'html'])
+  expect(read({})).toEqual([])
+  const stream = (size: number) => ({ output_type: 'stream', text: 'x'.repeat(size) })
+  expect(read([stream(1 << 20), stream(1)]).map((one) => one.kind)).toEqual(['text', 'dropped'])
+  expect(read([{ data: { 'text/html': 'x'.repeat(9 << 20) } }])).toEqual([{ kind: 'dropped' }])
+  expect(read(Array.from({ length: 600 }, () => stream(1)))).toHaveLength(501)
 })

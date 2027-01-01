@@ -1066,6 +1066,8 @@ export interface components {
             saved_by?: string;
             /** Format: date-time */
             saved_at?: string;
+            /** @description The notebook's latest version. Only for those who may run it. */
+            version?: number;
         };
         /** @description One thing that a cell shows. People's code made it, so show it only as data. */
         NotebookOutput: {

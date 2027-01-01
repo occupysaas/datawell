@@ -127,7 +127,9 @@ test('someone who may only read sees no way to change a notebook', async ({ page
   const made = await page.request.post('/datawell/1/people', { data: { name: 'Mei Tanaka', email } })
   const { token } = await made.json()
   const path = `/Shared/Read ${id}`
-  const cells = [{ cell_type: 'code', id: 'a', metadata: {}, execution_count: 1, source: '%sql\nSELECT 1', outputs: [{ output_type: 'display_data', metadata: {}, data: { 'text/html': '<b>bold</b>' } }, { output_type: 'stream', name: 'stdout', text: 'plain' }] }]
+  // Nothing of this may be asked for, whatever the browser does while it reads it.
+  const nasty = '<script src="/x?a"></script><link rel=stylesheet href="/x?b"><link rel=preload as=image href="/x?c"><b>bold</b><img src="/x?d" srcset="/x?e 2x" onerror="document.title=1"><picture><source srcset="/x?f"><img src="/x?g"></picture><iframe src="/x?h"></iframe><video src="/x?i" poster="/x?j"></video><svg><image href="/x?k"/></svg><object data="/x?l"></object><embed src="/x?m"><input type=image src="/x?n"><table background="/x?o"><tr><td style="background:url(/x?p)">cell</td></tr></table>'
+  const cells = [{ cell_type: 'code', id: 'a', metadata: {}, execution_count: 1, source: '%sql\nSELECT 1', outputs: [{ output_type: 'display_data', metadata: {}, data: { 'text/html': nasty } }, { output_type: 'stream', name: 'stdout', text: 'plain' }] }]
   const content = Buffer.from(JSON.stringify({ nbformat: 4, nbformat_minor: 5, metadata: {}, cells })).toString('base64')
   expect((await page.request.post('/api/2.0/workspace/import', { data: { path, format: 'JUPYTER', language: 'PYTHON', content } })).ok()).toBe(true)
 
@@ -143,16 +145,23 @@ test('someone who may only read sees no way to change a notebook', async ({ page
     await reader.getByRole('button', { name: 'Sign in' }).click()
     await expect(reader).not.toHaveURL(/sign-in/)
   }
+  const loaded: string[] = []
+  reader.on('request', (request) => { if (new URL(request.url()).pathname === '/x') loaded.push(request.url()) })
   await open(reader, `/notebooks/open?path=${encodeURIComponent(path)}`)
   const notebook = reader.getByRole('dialog', { name: `Read ${id}` })
   await expect(notebook.getByText('You can read this notebook, but not change it.')).toBeVisible()
   await expect(notebook.locator('b', { hasText: 'bold' })).toBeVisible()
+  await expect(notebook.getByText('Left out, because it isn’t safe to show')).toContainText('script')
   await expect(notebook.getByText('plain', { exact: true })).toBeVisible()
   await expect(notebook.getByRole('button')).toHaveCount(1) // the X
   await notebook.getByRole('textbox').click()
   await reader.keyboard.type('x')
   await expect(notebook.getByRole('textbox')).not.toContainText('x')
   await checkPage(reader)
+  await reader.waitForLoadState('networkidle')
+  expect(loaded).toEqual([])
+  await reader.evaluate(() => fetch('/x?watched')) // or the line above would prove nothing
+  await expect.poll(() => loaded.length).toBe(1)
   await context.close()
 })
 

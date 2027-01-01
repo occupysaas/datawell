@@ -2,7 +2,7 @@ import type { FileCell } from './notebook'
 import type { Output, Result } from './running'
 
 // Results on their way into the file and out of it, in the words of Jupyter's format.
-const join = (text: unknown) => (Array.isArray(text) ? text.join('') : typeof text === 'string' ? text : '')
+const join = (text: unknown) => (Array.isArray(text) ? text.filter((line) => typeof line === 'string').join('') : typeof text === 'string' ? text : '')
 const escape = (text: string) => text.replace(/[&<>]/g, (sign) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[sign]!)
 const lines = (rows: (string | null)[][]) => rows.map((row) => row.map((value) => value ?? 'NULL').join('\t')).join('\n')
 const row = (values: (string | null)[], as: 'th' | 'td') => `<tr>${values.map((value) => `<${as}>${value === null ? '<i>NULL</i>' : escape(value)}</${as}>`).join('')}</tr>`
@@ -34,15 +34,33 @@ export const fits = (text: string, result?: Result) => !!result && result.run.te
 
 export const withResult = (file: FileCell, { run, outputs }: Result): FileCell => ({ ...file, execution_count: run.number ?? null, outputs: outputs.map(toFile) })
 
+// The same limits as for what a cell shows when it runs.
+const mostText = 1 << 20
+const mostInAll = 8 << 20
+const mostOutputs = 500
+
+function read(one: unknown): Output {
+  const from = (one && typeof one === 'object' ? one : {}) as Record<string, unknown>
+  if (from.output_type === 'stream') return { kind: 'text', text: join(from.text) }
+  if (from.output_type === 'error') return { kind: 'error', name: join(from.ename), message: join(from.evalue), trace: Array.isArray(from.traceback) ? from.traceback.filter((line) => typeof line === 'string').join('\n') : '' }
+  const data = (from.data && typeof from.data === 'object' ? from.data : {}) as Record<string, unknown>
+  for (const type of ['image/png', 'image/jpeg'] as const) if (type in data) return { kind: 'picture', type, data: join(data[type]).replace(/\s/g, '') }
+  if ('text/html' in data) return { kind: 'html', html: join(data['text/html']) }
+  if ('text/plain' in data) return { kind: 'text', text: join(data['text/plain']) }
+  return { kind: 'dropped', name: Object.keys(data).join(', ').slice(0, 200) }
+}
+
 /** Output that is saved in the file. Anyone could have written it, so it gets no more trust than the rest. */
 export function fromFile(file: FileCell): Output[] {
-  return (Array.isArray(file.outputs) ? file.outputs : []).map((one): Output => {
-    if (one.output_type === 'stream') return { kind: 'text', text: join(one.text) }
-    if (one.output_type === 'error') return { kind: 'error', name: join(one.ename), message: join(one.evalue), trace: Array.isArray(one.traceback) ? one.traceback.join('\n') : '' }
-    const data = (one.data && typeof one.data === 'object' ? one.data : {}) as Record<string, unknown>
-    for (const type of ['image/png', 'image/jpeg'] as const) if (type in data) return { kind: 'picture', type, data: join(data[type]).replace(/\s/g, '') }
-    if ('text/html' in data) return { kind: 'html', html: join(data['text/html']) }
-    if ('text/plain' in data) return { kind: 'text', text: join(data['text/plain']) }
-    return { kind: 'dropped', name: Object.keys(data).join(', ').slice(0, 200) }
-  })
+  const all: Output[] = []
+  let [text, size] = [0, 0]
+  for (const one of Array.isArray(file.outputs) ? file.outputs : []) {
+    const out = read(one)
+    const words = (out.text ?? '').length + (out.name ?? '').length + (out.message ?? '').length + (out.trace ?? '').length
+    text += words
+    size += words + (out.html ?? '').length + (out.data ?? '').length
+    if (all.length >= mostOutputs || text > mostText || size > mostInAll) return [...all, { kind: 'dropped' }]
+    all.push(out)
+  }
+  return all
 }

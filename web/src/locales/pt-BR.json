@@ -259,6 +259,7 @@
   "notebooks.nameWrong": "Digite um nome de 1 a 255 caracteres, sem barra (/).",
   "notebooks.nameless": "O arquivo deste notebook não diferencia todas as células. Os resultados delas são perdidos quando você o fecha.",
   "notebooks.needsRestart": "Reinicie o Python para usar estes pacotes. As variáveis serão perdidas.",
+  "notebooks.newer": "Alguém alterou este notebook depois que você o abriu. Você executa o texto que vê aqui.",
   "notebooks.noCluster": "Você precisa de um cluster para executar isto. Um administrador pode permitir que você crie um.",
   "notebooks.noStart": "O cluster não foi iniciado. Tente novamente mais tarde ou fale com um administrador.",
   "notebooks.notRun": "Isso não funcionou. Tente novamente.",

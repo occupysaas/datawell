@@ -577,6 +577,9 @@ type NotebookRuns struct {
 	// SavedBy The name of whoever saved the notebook last. Only for those who may run it.
 	SavedBy  *string           `json:"saved_by,omitempty"`
 	Sessions []NotebookSession `json:"sessions"`
+
+	// Version The notebook's latest version. Only for those who may run it.
+	Version *int `json:"version,omitempty"`
 }
 
 // NotebookSession defines model for NotebookSession.
