@@ -47,6 +47,8 @@ type Runner interface {
 	Stop(ctx context.Context, id string) error
 	// Dial connects to Spark in one. Trust nothing that comes from it.
 	Dial(ctx context.Context, id string) (net.Conn, error)
+	// Notebook starts a Python in one. packages names a folder in there.
+	Notebook(ctx context.Context, id, packages string) (net.Conn, error)
 }
 
 // Service answers the operations for clusters.

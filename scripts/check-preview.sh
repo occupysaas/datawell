@@ -90,6 +90,31 @@ for other in $(docker ps -q --filter label=com.occupysaas.datawell.install=dataw
 	if docker exec "$other" "${load[@]}" >/dev/null 2>&1; then echo "FAILED another environment has it too" >&2; exit 1; fi
 done
 echo "ok    no other environment has it"
+
+echo "A notebook runs in that environment"
+api ada 2.0/workspace/import "{\"path\":\"/Users/ada@example.com/first\",\"format\":\"SOURCE\",\"language\":\"PYTHON\",\"content\":\"$(printf 'print(1)' | base64)\"}" >/dev/null
+notebook=$site/datawell/1/notebooks/$(api ada '2.0/workspace/get-status?path=/Users/ada@example.com/first' | jq -r .object_id)
+cell() { # cell <text> runs it as Ada, and prints how it ended and what it shows
+	local run said
+	run=$(jq -n --arg t "$1" --arg c "$id" '{cluster_id: $c, cells: [{cell: "a", language: "PYTHON", text: $t}]}' |
+		curl -sS --fail -b "$work/ada" -H 'Content-Type: application/json' --data @- "$notebook/runs" | jq -r '.runs[0]')
+	echo "$run" >"$work/run"
+	for _ in $(seq 180); do
+		said=$(curl -sS --fail -b "$work/ada" "$notebook/runs/$run/outputs")
+		case $(jq -r .state <<<"$said") in QUEUED | RUNNING) sleep 1 ;; *) break ;; esac
+	done
+	jq -c '[.state, (.outputs[] | .text // .rows // .message // ([.packages[]?.name] | sort))]' <<<"$said"
+}
+same "Python runs, with the cluster's package" "$(cell 'import humanize
+x = 5000
+print(humanize.intcomma(x))')" '["SUCCEEDED","5,000\n"]'
+same "its variables stay, and it reads tables" "$(cell 'print(spark.table("main.bike_shop.orders").count() == x)')" '["SUCCEEDED","True\n"]'
+same "SQL runs too" "$(cell '%sql SELECT count(*) AS n FROM main.bike_shop.orders')" '["SUCCEEDED",[["5000"]]]'
+same "Ben can't read what it showed" "$(curl -sS -o /dev/null -w '%{http_code}' -b "$work/ben" "$notebook/runs/$(cat "$work/run")/outputs")" 404
+same "a package comes for this notebook" "$(cell '%pip install six==1.17.0')" '["SUCCEEDED",["humanize","six"]]'
+curl -sS --fail -b "$work/ada" -H 'Content-Type: application/json' --data "{\"cluster_id\":\"$id\"}" "$notebook/restart"
+same "after a restart it has both" "$(cell 'import humanize, six
+print(six.__version__, "x" in globals())')" '["SUCCEEDED","1.17.0 False\n"]'
 api ada 2.1/clusters/permanent-delete "{\"cluster_id\":\"$id\"}" >/dev/null
 
 echo "Stopping keeps the data"

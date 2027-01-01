@@ -57,6 +57,10 @@ func (p *pretendRunner) Dial(ctx context.Context, id string) (net.Conn, error) {
 	return listener.DialContext(ctx)
 }
 
+func (p *pretendRunner) Notebook(context.Context, string, string) (net.Conn, error) {
+	return nil, errors.New("this runner has no notebooks")
+}
+
 func (p *pretendSpark) Config(context.Context, *connect.ConfigRequest) (*connect.ConfigResponse, error) {
 	return &connect.ConfigResponse{}, nil
 }

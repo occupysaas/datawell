@@ -19,6 +19,7 @@ import (
 	"github.com/occupysaas/datawell/internal/httpapi"
 	"github.com/occupysaas/datawell/internal/libraries"
 	"github.com/occupysaas/datawell/internal/mail"
+	"github.com/occupysaas/datawell/internal/notebooks"
 	"github.com/occupysaas/datawell/internal/notifications"
 	"github.com/occupysaas/datawell/internal/people"
 	"github.com/occupysaas/datawell/internal/s3"
@@ -119,6 +120,11 @@ func New(c Config) (http.Handler, error) {
 		statements.Settings = c.Catalog.SparkSettings
 	}
 	statements.Routes(mux)
+	cells := &notebooks.Service{DB: c.DB, Auth: accounts, Compute: environments, Libraries: c.Libraries, Settings: statements.Settings}
+	if c.Runner != nil {
+		cells.Dial = c.Runner.Notebook
+	}
+	cells.Routes(mux)
 	(&workspace.Service{DB: c.DB, Auth: accounts}).Routes(mux)
 	(&catalog.Service{DB: c.DB, Auth: accounts, Client: c.Catalog}).Routes(mux)
 	if c.Catalog != nil && c.Catalog.Keys != nil {
