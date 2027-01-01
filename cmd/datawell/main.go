@@ -28,6 +28,7 @@ import (
 	"github.com/occupysaas/datawell/internal/files"
 	"github.com/occupysaas/datawell/internal/libraries"
 	"github.com/occupysaas/datawell/internal/mail"
+	"github.com/occupysaas/datawell/internal/notebooks"
 	"github.com/occupysaas/datawell/internal/notifications"
 	"github.com/occupysaas/datawell/internal/outbound"
 	"github.com/occupysaas/datawell/internal/packages"
@@ -315,6 +316,7 @@ func run(ctx context.Context, ready func(address string)) error {
 	work.Go(func() {
 		(&sql.Service{DB: db, Compute: &compute.Service{DB: db, Runner: environments, Limits: limits}}).Run(working)
 	})
+	work.Go(func() { (&notebooks.Service{DB: db}).Run(working) })
 	srv := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,

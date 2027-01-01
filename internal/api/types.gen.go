@@ -49,6 +49,138 @@ func (e EmailSettingsSignIn) Valid() bool {
 	}
 }
 
+// Defines values for NotebookCellsCellsLanguage.
+const (
+	NotebookCellsCellsLanguagePYTHON NotebookCellsCellsLanguage = "PYTHON"
+	NotebookCellsCellsLanguageR      NotebookCellsCellsLanguage = "R"
+	NotebookCellsCellsLanguageSCALA  NotebookCellsCellsLanguage = "SCALA"
+	NotebookCellsCellsLanguageSQL    NotebookCellsCellsLanguage = "SQL"
+)
+
+// Valid indicates whether the value is a known member of the NotebookCellsCellsLanguage enum.
+func (e NotebookCellsCellsLanguage) Valid() bool {
+	switch e {
+	case NotebookCellsCellsLanguagePYTHON:
+		return true
+	case NotebookCellsCellsLanguageR:
+		return true
+	case NotebookCellsCellsLanguageSCALA:
+		return true
+	case NotebookCellsCellsLanguageSQL:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for NotebookOutputKind.
+const (
+	NotebookOutputKindDropped  NotebookOutputKind = "dropped"
+	NotebookOutputKindError    NotebookOutputKind = "error"
+	NotebookOutputKindHtml     NotebookOutputKind = "html"
+	NotebookOutputKindPackages NotebookOutputKind = "packages"
+	NotebookOutputKindPicture  NotebookOutputKind = "picture"
+	NotebookOutputKindTable    NotebookOutputKind = "table"
+	NotebookOutputKindText     NotebookOutputKind = "text"
+)
+
+// Valid indicates whether the value is a known member of the NotebookOutputKind enum.
+func (e NotebookOutputKind) Valid() bool {
+	switch e {
+	case NotebookOutputKindDropped:
+		return true
+	case NotebookOutputKindError:
+		return true
+	case NotebookOutputKindHtml:
+		return true
+	case NotebookOutputKindPackages:
+		return true
+	case NotebookOutputKindPicture:
+		return true
+	case NotebookOutputKindTable:
+		return true
+	case NotebookOutputKindText:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for NotebookOutputType.
+const (
+	NotebookOutputTypeImagejpeg NotebookOutputType = "image/jpeg"
+	NotebookOutputTypeImagepng  NotebookOutputType = "image/png"
+)
+
+// Valid indicates whether the value is a known member of the NotebookOutputType enum.
+func (e NotebookOutputType) Valid() bool {
+	switch e {
+	case NotebookOutputTypeImagejpeg:
+		return true
+	case NotebookOutputTypeImagepng:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for NotebookRunState.
+const (
+	NotebookRunStateDROPPED     NotebookRunState = "DROPPED"
+	NotebookRunStateFAILED      NotebookRunState = "FAILED"
+	NotebookRunStateINTERRUPTED NotebookRunState = "INTERRUPTED"
+	NotebookRunStateQUEUED      NotebookRunState = "QUEUED"
+	NotebookRunStateRUNNING     NotebookRunState = "RUNNING"
+	NotebookRunStateSUCCEEDED   NotebookRunState = "SUCCEEDED"
+)
+
+// Valid indicates whether the value is a known member of the NotebookRunState enum.
+func (e NotebookRunState) Valid() bool {
+	switch e {
+	case NotebookRunStateDROPPED:
+		return true
+	case NotebookRunStateFAILED:
+		return true
+	case NotebookRunStateINTERRUPTED:
+		return true
+	case NotebookRunStateQUEUED:
+		return true
+	case NotebookRunStateRUNNING:
+		return true
+	case NotebookRunStateSUCCEEDED:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for NotebookSessionReason.
+const (
+	NotebookSessionReasonCrashed   NotebookSessionReason = "crashed"
+	NotebookSessionReasonLost      NotebookSessionReason = "lost"
+	NotebookSessionReasonRestarted NotebookSessionReason = "restarted"
+	NotebookSessionReasonRights    NotebookSessionReason = "rights"
+	NotebookSessionReasonStopped   NotebookSessionReason = "stopped"
+)
+
+// Valid indicates whether the value is a known member of the NotebookSessionReason enum.
+func (e NotebookSessionReason) Valid() bool {
+	switch e {
+	case NotebookSessionReasonCrashed:
+		return true
+	case NotebookSessionReasonLost:
+		return true
+	case NotebookSessionReasonRestarted:
+		return true
+	case NotebookSessionReasonRights:
+		return true
+	case NotebookSessionReasonStopped:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ProviderSettingsGroupsProblem.
 const (
 	ProviderSettingsGroupsProblemMissing  ProviderSettingsGroupsProblem = "missing"
@@ -348,6 +480,120 @@ type NewSavedQuery struct {
 	WarehouseId string `json:"warehouseId"`
 }
 
+// NotebookCells defines model for NotebookCells.
+type NotebookCells struct {
+	Cells []struct {
+		// Cell The cell's ID in the page.
+		Cell     string                     `json:"cell"`
+		Language NotebookCellsCellsLanguage `json:"language"`
+		Text     string                     `json:"text"`
+	} `json:"cells"`
+	ClusterId string `json:"cluster_id"`
+}
+
+// NotebookCellsCellsLanguage defines model for NotebookCells.Cells.Language.
+type NotebookCellsCellsLanguage string
+
+// NotebookCluster defines model for NotebookCluster.
+type NotebookCluster struct {
+	ClusterId string `json:"cluster_id"`
+}
+
+// NotebookOutput One thing that a cell shows. People's code made it, so show it only as data.
+type NotebookOutput struct {
+	Columns *[]struct {
+		Name string `json:"name"`
+		Type string `json:"type"`
+	} `json:"columns,omitempty"`
+
+	// Data A picture, in base64.
+	Data    *string            `json:"data,omitempty"`
+	Html    *string            `json:"html,omitempty"`
+	Kind    NotebookOutputKind `json:"kind"`
+	Message *string            `json:"message,omitempty"`
+
+	// More There are more rows than these.
+	More     *bool   `json:"more,omitempty"`
+	Name     *string `json:"name,omitempty"`
+	Packages *[]struct {
+		Kind    string `json:"kind"`
+		Licence string `json:"licence"`
+		Name    string `json:"name"`
+		Version string `json:"version"`
+	} `json:"packages,omitempty"`
+	Restart *bool               `json:"restart,omitempty"`
+	Rows    *[][]*string        `json:"rows,omitempty"`
+	Text    *string             `json:"text,omitempty"`
+	Trace   *string             `json:"trace,omitempty"`
+	Type    *NotebookOutputType `json:"type,omitempty"`
+}
+
+// NotebookOutputKind defines model for NotebookOutput.Kind.
+type NotebookOutputKind string
+
+// NotebookOutputType defines model for NotebookOutput.Type.
+type NotebookOutputType string
+
+// NotebookOutputs defines model for NotebookOutputs.
+type NotebookOutputs struct {
+	// Next Where to go on.
+	Next    int              `json:"next"`
+	Outputs []NotebookOutput `json:"outputs"`
+	State   string           `json:"state"`
+}
+
+// NotebookRun defines model for NotebookRun.
+type NotebookRun struct {
+	Cell string `json:"cell"`
+
+	// Cleared Its outputs were deleted to make room.
+	Cleared       bool       `json:"cleared"`
+	FinishedAt    *time.Time `json:"finished_at,omitempty"`
+	InterruptedAt *time.Time `json:"interrupted_at,omitempty"`
+	Language      string     `json:"language"`
+	Number        *int       `json:"number,omitempty"`
+
+	// Outputs How many there are.
+	Outputs   int              `json:"outputs"`
+	RunId     int64            `json:"run_id"`
+	SessionId string           `json:"session_id"`
+	StartedAt *time.Time       `json:"started_at,omitempty"`
+	State     NotebookRunState `json:"state"`
+
+	// Text Exactly what ran.
+	Text string `json:"text"`
+}
+
+// NotebookRunState defines model for NotebookRun.State.
+type NotebookRunState string
+
+// NotebookRuns defines model for NotebookRuns.
+type NotebookRuns struct {
+	Runs     []NotebookRun     `json:"runs"`
+	Sessions []NotebookSession `json:"sessions"`
+}
+
+// NotebookSession defines model for NotebookSession.
+type NotebookSession struct {
+	ClusterId string     `json:"cluster_id"`
+	CreatedAt time.Time  `json:"created_at"`
+	EndedAt   *time.Time `json:"ended_at,omitempty"`
+
+	// NeedsRestart Python has to restart to get the packages.
+	NeedsRestart bool                   `json:"needs_restart"`
+	Packages     []string               `json:"packages"`
+	Reason       *NotebookSessionReason `json:"reason,omitempty"`
+	SessionId    string                 `json:"session_id"`
+}
+
+// NotebookSessionReason defines model for NotebookSession.Reason.
+type NotebookSessionReason string
+
+// NotebookStarted defines model for NotebookStarted.
+type NotebookStarted struct {
+	Runs []int64 `json:"runs"`
+}
+
 // PasswordChange defines model for PasswordChange.
 type PasswordChange struct {
 	Current  string `json:"current"`
@@ -642,6 +888,12 @@ type ListGroupMembersParams struct {
 // SetLanguageJSONBody defines body for SetLanguage for application/json ContentType.
 type SetLanguageJSONBody = string
 
+// GetNotebookOutputsParams defines parameters for GetNotebookOutputs.
+type GetNotebookOutputsParams struct {
+	// From The first output to return, counted from 0.
+	From *int `form:"from,omitempty" json:"from,omitempty"`
+}
+
 // GetManagedDestinationsParams defines parameters for GetManagedDestinations.
 type GetManagedDestinationsParams struct {
 	StartAt    *int `form:"startAt,omitempty" json:"startAt,omitempty"`
@@ -711,6 +963,15 @@ type SetLanguageJSONRequestBody = SetLanguageJSONBody
 
 // ChangeLibrarySettingsJSONRequestBody defines body for ChangeLibrarySettings for application/json ContentType.
 type ChangeLibrarySettingsJSONRequestBody = LibrarySettingsChange
+
+// InterruptNotebookJSONRequestBody defines body for InterruptNotebook for application/json ContentType.
+type InterruptNotebookJSONRequestBody = NotebookCluster
+
+// RestartNotebookJSONRequestBody defines body for RestartNotebook for application/json ContentType.
+type RestartNotebookJSONRequestBody = NotebookCluster
+
+// RunNotebookCellsJSONRequestBody defines body for RunNotebookCells for application/json ContentType.
+type RunNotebookCellsJSONRequestBody = NotebookCells
 
 // UnlinkOidcJSONRequestBody defines body for UnlinkOidc for application/json ContentType.
 type UnlinkOidcJSONRequestBody UnlinkOidcJSONBody

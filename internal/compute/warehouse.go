@@ -302,3 +302,24 @@ func (s *Service) Close(ctx context.Context, user int64, ids []string) error {
 	}
 	return nil
 }
+
+// MayRunCode says whether someone's code may run in a cluster now. The hidden ones behind
+// warehouses are only for SQL.
+func MayRunCode(ctx context.Context, db access.Querier, person int64, id string) error {
+	if err := access.Check(ctx, db, person, clusters, id, attach); err != nil {
+		return err
+	}
+	var own, hidden bool
+	if err := db.QueryRow(ctx, "SELECT person = $2 AND (SELECT active FROM users WHERE user_id = $2), warehouse_id IS NOT NULL FROM clusters WHERE cluster_id = $1", id, person).Scan(&own, &hidden); err != nil {
+		return err
+	}
+	if !own || hidden {
+		return httpapi.Fail(http.StatusForbidden, "Your code can't run in this cluster, because it belongs to someone else.")
+	}
+	return nil
+}
+
+// Environment names the one that a cluster has now, or nothing if it doesn't run.
+func Environment(ctx context.Context, db access.Querier, id string) (name string, err error) {
+	return name, db.QueryRow(ctx, "SELECT CASE WHEN wanted AND waiting_since IS NULL THEN cluster_id || '-' || run ELSE '' END FROM clusters WHERE cluster_id = $1", id).Scan(&name)
+}

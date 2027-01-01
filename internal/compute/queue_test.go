@@ -201,10 +201,11 @@ type pretend struct {
 	asked []string
 }
 
-func (p *pretend) Sizes(context.Context) ([]string, error)            { return []string{"small"}, nil }
-func (p *pretend) List(context.Context) ([]runner.Environment, error) { return nil, nil }
-func (p *pretend) Dial(context.Context, string) (net.Conn, error)     { return nil, nil }
-func (p *pretend) Stop(context.Context, string) error                 { return nil }
+func (p *pretend) Sizes(context.Context) ([]string, error)                    { return []string{"small"}, nil }
+func (p *pretend) List(context.Context) ([]runner.Environment, error)         { return nil, nil }
+func (p *pretend) Dial(context.Context, string) (net.Conn, error)             { return nil, nil }
+func (p *pretend) Notebook(context.Context, string, string) (net.Conn, error) { return nil, nil }
+func (p *pretend) Stop(context.Context, string) error                         { return nil }
 func (p *pretend) Start(_ context.Context, id, _ string) (runner.Environment, error) {
 	p.asked = append(p.asked, id)
 	return runner.Environment{}, p.start(id)
