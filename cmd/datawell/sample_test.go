@@ -21,6 +21,7 @@ type shop struct {
 	fails  string // the statement that starts with this doesn't work
 	gone   bool   // statements are forgotten
 	note   string // the notebook
+	full   bool   // no more of them fit
 }
 
 func (s *shop) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -46,6 +47,9 @@ func (s *shop) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.shared[last] = sent.Changes[0].Add[0]
 	case last == "get-status" && s.note != "":
 		answer(map[string]int{"object_id": 7})
+	case last == "import" && s.full:
+		w.WriteHeader(http.StatusInternalServerError)
+		answer(map[string]string{"message": "no space"})
 	case last == "import":
 		var sent struct {
 			Path    string
@@ -124,10 +128,15 @@ func TestSampleData(t *testing.T) {
 
 	empty() // someone has one of that name
 	s.note = "theirs"
-	fill("Done.")
+	fill("wasn't added")
 	if s.note != "theirs" || s.shared["notebook"] != "" {
 		t.Error("it changed or shared someone else's notebook")
 	}
+
+	empty() // it can't be added
+	s.full = true
+	fill("no space")
+	again("stopped halfway")
 
 	empty()
 	s.fails = "INSERT INTO main.bike_shop.customers"

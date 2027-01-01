@@ -48,11 +48,11 @@ Open a notebook and choose **Run all**, or **Run** at a cell (Ctrl+Enter, on a M
 - **Who can run:** you need "can run" on the notebook, and a cluster of your own. Everyone else only reads.
 - **Cells run one after the other and share their variables.** If one fails, those waiting behind it don't run.
 - **Python is the usual language. `%sql` on the first line makes it a SQL cell,** also in a Python notebook. Python finds the result of the last SQL cell in `_sqldf`, and temporary views work in both.
-- **The last line of a cell is shown,** and `display()` shows a table or a picture at any place. Tables show at most 1,000 rows. Pictures from matplotlib appear below the cell, if it is installed.
+- **If a cell ends with a value, it is shown,** unless it is `None` or a semicolon follows. And `display()` shows a table or a picture at any place. Tables show at most 1,000 rows. Pictures from matplotlib appear below the cell, if it is installed.
 - **Stop** keeps the variables. **Restart Python** clears them. So does stopping the cluster, or restarting DataWell.
 - **Only whoever ran a cell sees its result,** because it can hold rows that were shared with that person only. Administrators don't see it either. Results stay for 7 days after Python ended, up to 50 MiB for one person.
 - **Save with results** puts them into the notebook. Then everyone who can read it sees them.
-- **Running a notebook runs its code with your rights.** Someone who may change it could use that to read or change what only you may. The page shows who changed it last. Let only people you trust edit notebooks that you run.
+- **Running a notebook runs its code with your rights.** Someone who may change it could use that to read or change what only you may. The page says who changed it last, if that is known, and if someone changed it after you opened it. Let only people you trust edit notebooks that you run.
 
 ### Packages for one notebook
 

@@ -39,26 +39,36 @@ const mostText = 1 << 20
 const mostInAll = 8 << 20
 const mostOutputs = 500
 
+const isText = (value: unknown): value is string | string[] => typeof value === 'string' || (Array.isArray(value) && value.every((line) => typeof line === 'string'))
+
 function read(one: unknown): Output {
   const from = (one && typeof one === 'object' ? one : {}) as Record<string, unknown>
-  if (from.output_type === 'stream') return { kind: 'text', text: join(from.text) }
-  if (from.output_type === 'error') return { kind: 'error', name: join(from.ename), message: join(from.evalue), trace: Array.isArray(from.traceback) ? from.traceback.filter((line) => typeof line === 'string').join('\n') : '' }
+  const broken = (name: unknown): Output => ({ kind: 'dropped', name: typeof name === 'string' ? name.slice(0, 200) : '' })
+  if (from.output_type === 'stream') return isText(from.text) ? { kind: 'text', text: join(from.text) } : broken('stream')
+  if (from.output_type === 'error') {
+    const { ename = '', evalue = '', traceback = [] } = from
+    return isText(ename) && isText(evalue) && Array.isArray(traceback) && isText(traceback) ? { kind: 'error', name: join(ename), message: join(evalue), trace: traceback.join('\n') } : broken('error')
+  }
   const data = (from.data && typeof from.data === 'object' ? from.data : {}) as Record<string, unknown>
-  for (const type of ['image/png', 'image/jpeg'] as const) if (type in data) return { kind: 'picture', type, data: join(data[type]).replace(/\s/g, '') }
-  if ('text/html' in data) return { kind: 'html', html: join(data['text/html']) }
-  if ('text/plain' in data) return { kind: 'text', text: join(data['text/plain']) }
-  return { kind: 'dropped', name: Object.keys(data).join(', ').slice(0, 200) }
+  for (const type of ['image/png', 'image/jpeg', 'text/html', 'text/plain'] as const) {
+    const value = data[type]
+    if (value === undefined) continue
+    if (!isText(value)) return broken(type)
+    if (type === 'text/html') return { kind: 'html', html: join(value) }
+    return type === 'text/plain' ? { kind: 'text', text: join(value) } : { kind: 'picture', type, data: join(value).replace(/\s/g, '') }
+  }
+  return broken(Object.keys(data).join(', ') || from.output_type)
 }
 
 /** Output that is saved in the file. Anyone could have written it, so it gets no more trust than the rest. */
 export function fromFile(file: FileCell): Output[] {
   const all: Output[] = []
+  const bytes = (words: string) => new TextEncoder().encode(words).length // as the server counts
   let [text, size] = [0, 0]
   for (const one of Array.isArray(file.outputs) ? file.outputs : []) {
     const out = read(one)
-    const words = (out.text ?? '').length + (out.name ?? '').length + (out.message ?? '').length + (out.trace ?? '').length
-    text += words
-    size += words + (out.html ?? '').length + (out.data ?? '').length
+    text += bytes((out.text ?? '') + (out.name ?? '') + (out.message ?? '') + (out.trace ?? ''))
+    size += bytes(JSON.stringify(out))
     if (all.length >= mostOutputs || text > mostText || size > mostInAll) return [...all, { kind: 'dropped' }]
     all.push(out)
   }

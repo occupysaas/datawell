@@ -84,7 +84,9 @@ test('what stands first in the output is named too', () => {
 
 test('broken and endless output of a file is no problem', () => {
   const read = (outputs: unknown) => fromFile({ cell_type: 'code', outputs } as never)
-  expect(read([null, 1, 'x', {}, { output_type: 'stream', text: [1, 'a', null] }, { output_type: 'error', traceback: [{}] }, { data: { 'text/html': [{ toString: 1 }] } }]).map((one) => one.kind)).toEqual(['dropped', 'dropped', 'dropped', 'dropped', 'text', 'error', 'html'])
+  expect(read([null, 1, 'x', {}, { output_type: 'stream', text: [1, 'a', null] }, { output_type: 'stream', text: {} }, { output_type: 'error', traceback: [{}] }, { data: { 'text/html': [{ toString: 1 }] } }]).every((one) => one.kind === 'dropped')).toBe(true)
+  expect(read([{ output_type: 'error' }])).toEqual([{ kind: 'error', name: '', message: '', trace: '' }])
+  expect(read([{ output_type: 'stream', text: '€'.repeat(500_000) }])).toEqual([{ kind: 'dropped' }]) // three bytes each
   expect(read({})).toEqual([])
   const stream = (size: number) => ({ output_type: 'stream', text: 'x'.repeat(size) })
   expect(read([stream(1 << 20), stream(1)]).map((one) => one.kind)).toEqual(['text', 'dropped'])
