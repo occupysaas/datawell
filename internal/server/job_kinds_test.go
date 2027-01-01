@@ -226,6 +226,7 @@ func jobSource(t *testing.T, kind, scenario string) {
 		equal(t, "logs", out.at("logs"), "hello")
 		equal(t, "complete", out.at("logs_truncated"), false)
 	case "sql":
+		equal(t, "first row", out.at("sql_output", "file_output", "query_result", "rows", 0, "values", 0, "string_value"), "0")
 		equal(t, "last result", out.at("sql_output", "file_output", "query_result", "rows", 1, "values", 0, "string_value"), "1")
 	case "query":
 		equal(t, "snapshot", out.at("sql_output", "query_output", "query_text"), code)

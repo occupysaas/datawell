@@ -13,6 +13,9 @@ func TestStatements(t *testing.T) {
 		"select ';', \";\", `;`, 'a'';b';":                {"select ';', \";\", `;`, 'a'';b'"},
 		"/* ; /* ; */ */ select $$;$$;select $tag$;$tag$": {"/* ; /* ; */ */ select $$;$$", "select $tag$;$tag$"},
 		"select `a\\`; select r'\\'; select 'b\\';'":      {"select `a\\`", "select r'\\'", "select 'b\\';'"},
+		"select 1; -- on \\\nselect 2;\nselect 3;":        {"select 1", "-- on \\\nselect 2;\nselect 3"},
+		"select 1 -- a\rselect 2;select 3":                {"select 1 -- a\rselect 2", "select 3"},
+		"select $a1$;$a1$":                                {"select $a1$", "$a1$"},
 		"-- ;\nselect 1;":                                 {"-- ;\nselect 1"},
 	} {
 		if got := statements(input); !slices.Equal(got, want) {

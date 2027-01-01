@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -12,7 +13,7 @@ import (
 	"github.com/occupysaas/datawell/internal/sql"
 )
 
-var dollar = regexp.MustCompile(`^\$([a-zA-Z_][a-zA-Z_0-9]*)?\$`)
+var dollar = regexp.MustCompile(`^\$[a-zA-Z]*\$`)
 
 func inWord(c byte) bool {
 	return c == '_' || c >= '0' && c <= '9' || c|32 >= 'a' && c|32 <= 'z'
@@ -42,11 +43,9 @@ func statements(source string) []string {
 				i++
 			}
 		case strings.HasPrefix(tail, "--"):
-			n := strings.IndexByte(tail, '\n')
-			if n < 0 {
-				i = len(source)
-			} else {
-				i += n
+			// As in Spark, a backslash at the end of a line goes on with the comment.
+			for i < len(source) && source[i] != '\r' && (source[i] != '\n' || source[i-1] == '\\') {
+				i++
 			}
 		case source[i] == ';':
 			emit(i)
@@ -132,14 +131,14 @@ func (r *run) runSQL(ctx context.Context, t task, source string, base defaults, 
 		if size > 7<<20 { // with its columns it stays below what a cell may show
 			table.More = true
 		} else {
-			table.Rows = append(table.Rows, row)
+			table.Rows = append(table.Rows, slices.Clone(row)) // the next one comes in the same place
 		}
 		return nil
 	}, func(i int, result spark.Result) error {
 		whole := table
 		table, size = notebooks.Output{Kind: "table"}, 0
 		if len(result.Columns) == 0 {
-			return save(i, nil)
+			return nil // the result of the step is the last table
 		}
 		for _, c := range result.Columns {
 			whole.Columns = append(whole.Columns, notebooks.Column{Name: c.Name, Type: c.Text})

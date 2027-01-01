@@ -572,3 +572,14 @@ func TestNotebookStep(t *testing.T) {
 		}
 	}
 }
+
+// A job names exact versions, so that what it runs doesn't change by itself.
+func TestPipKeepsWhatAJobNames(t *testing.T) {
+	t.Parallel()
+	b := newBench(t)
+	content := `{"cells":[{"cell_type":"code","source":["%pip install six"]},{"cell_type":"code","source":["1"]}]}`
+	err := b.RunStep(t.Context(), b.mei.ID, "c", "PYTHON", []byte(content), nil, nil, []string{"six == 1.17.0"}, func(int, []Output) error { return nil })
+	if !strings.Contains(JobError(err), "can't replace six==1.17.0") {
+		t.Error(err)
+	}
+}

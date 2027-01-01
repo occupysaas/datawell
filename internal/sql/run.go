@@ -345,8 +345,8 @@ func (s *Service) JobStatements(ctx context.Context, person int64, warehouse, ca
 				return own
 			}
 			statement := spark.Statement{SQL: text, Rows: rows, Each: each}
-			for _, p := range params {
-				if regexp.MustCompile(`:\s*` + regexp.QuoteMeta(p.Name) + `\b`).MatchString(text) {
+			for _, p := range params { // too many do no harm, except to statements that take none
+				if regexp.MustCompile(":\\s*`?" + regexp.QuoteMeta(p.Name)).MatchString(text) {
 					statement.Parameters = append(statement.Parameters, p)
 				}
 			}

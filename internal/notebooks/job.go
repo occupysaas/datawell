@@ -3,6 +3,7 @@ package notebooks
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 )
@@ -25,7 +26,12 @@ func (s *Service) RunStep(ctx context.Context, person int64, cluster, language s
 		return problem("The notebook could not be read.")
 	}
 	quick := usual
-	quick.grace = 3 * time.Second // a job that is cancelled ends within about 10 seconds
+	quick.grace = 3 * time.Second      // a job that is cancelled ends within about 10 seconds
+	fixed, err := merge(nil, packages) // as merge writes them
+	if err != nil {
+		return err
+	}
+	packages = fixed
 	h := &held{Service: s, pace: quick, person: person, cluster: cluster, job: true, argv: argv, own: packages, parameters: parameters}
 	defer func() {
 		if h.python != nil {
@@ -45,9 +51,13 @@ func (s *Service) RunStep(ctx context.Context, person int64, cluster, language s
 			if h.python != nil {
 				return problem("%pip must come before code in a job.")
 			}
-			h.own, err = merge(h.own, w.install)
-			if err != nil {
+			if h.own, err = merge(h.own, w.install); err != nil {
 				return err
+			}
+			for _, pinned := range packages {
+				if !slices.Contains(h.own, pinned) {
+					return problem("%pip can't replace " + pinned + ", which the job names for this step.")
+				}
 			}
 			continue
 		}
