@@ -8,7 +8,7 @@ keep the second too busy to listen.
 In:   start, run, interrupt, settings      Out: ready, text, table, picture, html,
                                                 error, done, ended"""
 
-import ast, base64, ctypes, json, linecache, os, queue, re, select, signal, sys, threading, time, traceback, types
+import ast, base64, ctypes, json, linecache, os, queue, re, select, shutil, signal, sys, tempfile, threading, time, traceback, types
 
 MOST_ROWS = 1000
 MOST_TEXT = 64 << 10  # in one message, and in one value of a table
@@ -58,6 +58,7 @@ def watch(child, to_child):
         for line in sys.stdin.buffer:
             lines.put(line)
         end_all()
+        shutil.rmtree(own, ignore_errors=True)
         os._exit(0)
 
     def write():
@@ -75,6 +76,7 @@ def watch(child, to_child):
         if pid == child:
             break
     end_all()
+    shutil.rmtree(own, ignore_errors=True)
     code = os.waitstatus_to_exitcode(status)
     os.write(1, json.dumps({"kind": "ended", "code": code}).encode() + b"\n")
     os._exit(0)
@@ -330,8 +332,25 @@ def on_interrupt(*_):
 
 
 def settings(new):
+    """Sets them in Spark. A catalog keeps the key that it began with, so it gets the name
+    of a file instead, and looks there each time. See deploy/engines/spark/KeyFile.java."""
     for name, value in (new or {}).items():
-        spark.conf.set(name, value)
+        catalog, dot, what = name.rpartition(".")
+        if what != "token" or not catalog.startswith("spark.sql.catalog."):
+            spark.conf.set(name, value)
+            continue
+        path = os.path.join(own, "key-" + catalog.encode().hex()[-200:])
+        with changing:
+            with open(path + ".new", "w", opener=lambda p, flags: os.open(p, flags, 0o600)) as f:
+                f.write(value)
+            os.replace(path + ".new", path)
+        if catalog not in catalogs:
+            spark.conf.set(catalog + ".auth.type", "org.datawell.KeyFile")
+            spark.conf.set(catalog + ".auth.file", path)
+            catalogs.add(catalog)
+
+
+catalogs, changing = set(), threading.Lock()
 
 
 def run(order):
@@ -409,9 +428,7 @@ def begin(order):
     spark.conf.set("spark.sql.session.timeZone", "UTC")
     settings(order.get("settings"))
     if packages:
-        import tempfile
-
-        starter = os.path.join(tempfile.mkdtemp(prefix="python-"), "python3")
+        starter = os.path.join(own, "python3")
         with open(starter, "w") as f:
             f.write(f'#!/bin/sh\nPYTHONPATH="{packages}:$PYTHONPATH" exec {sys.executable} "$@"\n')
         os.chmod(starter, 0o755)
@@ -427,6 +444,7 @@ if __name__ == "__main__":
     if control(36, 1, 0, 0, 0):
         raise SystemExit("this system can't end what a notebook starts")
     first = os.getpid()
+    own = tempfile.mkdtemp(prefix="notebook-")
     child = os.fork()
     if child:
         os.close(from_first)
@@ -441,7 +459,8 @@ if __name__ == "__main__":
     nothing = os.open(os.devnull, os.O_RDONLY)
     os.dup2(nothing, 0)
     output = Output()
-    sys.stdout.reconfigure(line_buffering=True)
+    # The same wherever it runs. What can't be written is shown, and never an error.
+    sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace", line_buffering=True)
     os.environ.setdefault("MPLBACKEND", "Agg")
     sys.argv = [""]
     if packages:

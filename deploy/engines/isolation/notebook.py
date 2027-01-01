@@ -132,6 +132,24 @@ n.came.get(timeout=30)
 n.send(do="settings", settings={"spark.datawell.trial": "new"})
 all, state = n.end()
 expect(state == "ok" and "changed" in str(all), "a setting, as a new key is one, changes while a cell runs", all)
+# A catalog that refuses everyone, and notes with which key they came.
+n.run("""import http.server, threading
+keys = []
+class Catalog(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        keys.append(self.headers["Authorization"])
+        self.send_response(403); self.end_headers()
+    do_POST = do_GET
+    def log_message(self, *_): pass
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 8765), Catalog)
+threading.Thread(target=server.serve_forever, daemon=True).start()""")
+trial = "spark.sql.catalog.trial"
+given = {trial: "io.unitycatalog.spark.UCSingleCatalog", trial + ".uri": "http://127.0.0.1:8765", trial + ".token": "first"}
+n.send(do="settings", settings=given)
+for key in ("first", "second"):
+    n.send(do="settings", settings={trial + ".token": key})
+    state, said = n.says("keys.clear()\ntry: spark.sql('SELECT * FROM trial.a.b').collect()\nexcept Exception: pass\nset(keys)")
+    expect(said == str({"Bearer " + key}), f"the catalog gets the {key} key", said)
 n.run("import pandas as pd\nbig = 'x' * 3_000_000")
 for text, rows, more in (
     ("pd.DataFrame({'a': [1.5, None], 'b': ['x', None]})", [["1.5", "x"], [None, None]], False),
@@ -168,4 +186,6 @@ n.begin("import re\nre.match('(a+)+$', 'a' * 60 + 'b')")  # Python can't listen 
 time.sleep(1)
 n.process.stdin.close()
 n.process.wait(timeout=30)
+left = inside("import glob; print(glob.glob('/tmp/notebook-*'))")
+expect(left == "[]", "its key is deleted", left)
 expect(sleepers() == 0, "ending the notebook ends them, also while Python is too busy to listen")

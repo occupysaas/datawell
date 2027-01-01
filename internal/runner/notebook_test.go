@@ -130,7 +130,7 @@ func TestCellsOfANotebook(t *testing.T) {
 		"1 +":                               "invalid syntax (<cell",
 		"exit()":                            "This only ends the cell.",
 		"import sys; sys.stderr.write('e')": "e1\nok",
-		"print('\\udcff')":                  "surrogates not allowed",
+		"print('\\udcff')":                  `\udcff`+"\nok",
 		"import os; n = os.write(1, 'é'.encode()[:1]); n = os.write(1, 'é'.encode()[1:])": "éok",
 		"import pickle\ndef f(): pass\nassert pickle.loads(pickle.dumps(f)) is f":         "ok",
 	} {
