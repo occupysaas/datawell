@@ -121,6 +121,17 @@ expect(state == "ok" and all[0][1]["rows"] == [["0", None], ["1", None]], "SQL g
 n.run("spark.range(5).createOrReplaceTempView('mine')")
 all, state = n.run("SELECT count(*) AS n FROM mine", "sql")
 expect(state == "ok" and all[0][1]["rows"] == [["5"]], "SQL sees what Python made", all)
+n.begin("""import time
+print("go", flush=True)
+for _ in range(300):
+    if spark.conf.get("spark.datawell.trial", None) == "new": break
+    time.sleep(0.1)
+else: raise SystemError("it never came")
+print("changed")""")
+n.came.get(timeout=30)
+n.send(do="settings", settings={"spark.datawell.trial": "new"})
+all, state = n.end()
+expect(state == "ok" and "changed" in str(all), "a setting, as a new key is one, changes while a cell runs", all)
 n.run("import pandas as pd\nbig = 'x' * 3_000_000")
 for text, rows, more in (
     ("pd.DataFrame({'a': [1.5, None], 'b': ['x', None]})", [["1.5", "x"], [None, None]], False),
@@ -133,9 +144,9 @@ for text, rows, more in (
     all, state = n.run(text)
     got = all[0][1]
     expect(state == "ok" and sorted(map(str, got["rows"])) == sorted(map(str, rows)) and got["more"] == more, "a table: " + text[:60], str(all)[:600])
-for text in ("pd.DataFrame({'a': [big] * 1000})", "display(spark.range(1000).selectExpr(\"repeat('x', 300000) AS a\"))"):
+for text in ("pd.DataFrame({'a': [big] * 1000})", "pd.DataFrame([['\U0001f4a1' * 100000] * 300])", "display(spark.range(1000).selectExpr(\"repeat('x', 300000) AS a\"))"):
     all, state = n.run(text)
-    expect(state == "ok" and all[0][1]["more"] and len(str(all)) < 6_000_000, "large values are cut: " + text[:40], state)
+    expect(state == "ok" and (all[0][1]["more"] or "300])" in text) and len(json.dumps(all)) < 6_000_000, "large values are cut: " + text[:40], state)
 expect(n.says("_sqldf.count()") == ("ok", "1"), "Python has SQL's result")
 
 expect(n.stopped("print('go', flush=True)\nwhile True: pass", lambda: n.came.get(timeout=30)) == "interrupted", "a loop can be stopped")

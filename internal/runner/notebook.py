@@ -186,10 +186,11 @@ def as_text(value):
 def table(columns, rows, more=False):
     """Sends rows until there are enough. rows is read only as far as needed."""
     kept, size = [], 0
+    most = max(1, min(MOST_TEXT, MOST_TABLE // (12 * max(1, len(columns)))))  # JSON needs up to 12 bytes for one character
     for row in rows:
         row = [as_text(v) for v in row]
-        row = [v if v is None or len(v) <= MOST_TEXT else v[:MOST_TEXT] + "…" for v in row]
-        size += sum(len(v) for v in row if v is not None)
+        row = [v if v is None or len(v) <= most else v[:most] + "…" for v in row]
+        size += len(json.dumps(row))
         if len(kept) == MOST_ROWS or kept and size > MOST_TABLE:
             more = True
             break
@@ -301,7 +302,7 @@ def close_figures():
     try:
         if plots:
             plots.close("all")
-    except Exception:
+    except BaseException:  # people's code can run in there, and the cell still has to end
         pass
 
 

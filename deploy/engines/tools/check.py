@@ -231,7 +231,7 @@ def main():
     expect(tuple(rows[0]) == (5, 40), "with Ada's token the same session can, and keeps its views", rows)
     came = []
     long = "SELECT sum(amount + r.id % 7) FROM main.sales.orders CROSS JOIN range(0, 3000000000) r"
-    query = threading.Thread(target=lambda: came.append(later.sql(long).collect()[0][0]))
+    query = threading.Thread(target=lambda: came.append(later.sql(long).collect()[0][0]), daemon=True)
     query.start()
     time.sleep(3)
     later.conf.set("spark.sql.catalog.main.token", token_of(ADA))

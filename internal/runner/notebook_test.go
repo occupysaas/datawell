@@ -184,6 +184,9 @@ plots.close = lambda what: there.clear()`)
 	if got := p.says("1"); got != "1\nok" {
 		t.Errorf("the next cell says %q", got)
 	}
+	if got := p.says("close = plots.close\ndef stop(what): raise SystemExit\nplots.close = stop") + p.says("plots.close = close\n2"); got != "ok2\nok" {
+		t.Errorf("a figure that can't be closed gives %q", got)
+	}
 	p.begin("None")
 	if all, _ := p.end(); len(all) != 0 {
 		t.Errorf("a figure came again: %+v", all)
