@@ -188,6 +188,14 @@ func (r *run) copySources(ctx context.Context, tx pgx.Tx) error {
 			return err
 		}
 		if !confirmed {
+			// Another notebook may have been moved there, with an older version by this account.
+			var same bool
+			if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM job_sources WHERE job_id=$1 AND task_key=$2 AND kind='notebooks' AND object_id=$3::bigint::text)", r.Job, t.Key, src.ID).Scan(&same); err != nil {
+				return err
+			}
+			if !same {
+				return bad("%s isn't the notebook that was there when the job was saved. Save the job again to confirm it.", t.Notebook.Path)
+			}
 			allowed, err := decides(ctx, tx, src.SavedBy, r.account)
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err

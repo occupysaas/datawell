@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 
@@ -194,6 +195,10 @@ func notebookJob(t *testing.T, scenario string) {
 		nb := "/datawell/1/notebooks/" + s.one("SELECT object_id FROM job_steps WHERE run_id=$1", run)
 		c.want(404, "POST", nb+"/runs", `{"cluster_id":"`+cluster+`","cells":[{"cell":"a","language":"PYTHON","text":"1"}]}`)
 		c.want(404, "POST", nb+"/restart", body(cluster))
+		if list := c.want(200, "GET", clusterPath+"list", ""); strings.Contains(fmt.Sprint(list.body), cluster) {
+			t.Error("the run's environment is in the list of clusters")
+		}
+		c.want(404, "GET", "/api/2.0/permissions/clusters/"+cluster, "")
 		for _, op := range []string{"events", "start", "restart", "delete", "permanent-delete"} {
 			c.want(404, "POST", clusterPath+op, body(cluster))
 		}
@@ -355,4 +360,39 @@ func TestRunsThatWait(t *testing.T) {
 	for _, v := range []string{"{{job.secret}}", "{{job.parameters.none}}"} {
 		mei.want(400, "POST", jobPath+"run-now", `{"job_id":`+job+`,"notebook_params":{"a":"`+v+`"}}`)
 	}
+}
+
+// What someone wrote for another purpose must not run because of where it is now.
+func TestWhichNotebookRuns(t *testing.T) {
+	t.Parallel()
+	s, p, ada, mei, _ := newComputeSite(t)
+	const path, other = "/Users/mei@example.com/load", "/Users/mei@example.com/other"
+	mei.notebook(path)
+	job := mei.job(`{` + steps(path) + `}`)
+	source := s.one("SELECT object_id FROM job_sources WHERE job_id=$1", job)
+	cells := &notebooks.Service{DB: s.db, Compute: &compute.Service{DB: s.db, Runner: p}}
+	starts := 0
+	cells.Dial = func(context.Context, string, string) (net.Conn, error) { starts++; return nil, errors.New("no Python") }
+	try := func(what string, want int) {
+		t.Helper()
+		starts = 0
+		id, _ := strconv.ParseInt(number(mei.want(200, "POST", jobPath+"run-now", `{"job_id":`+job+`}`).at("run_id")), 10, 64)
+		if err := jobs.Hold(t.Context(), cells, id); err != nil {
+			t.Fatal(err)
+		}
+		equal(t, what, starts, want)
+	}
+	code := func(n string) string { return "# Databricks notebook source\nprint(" + n + ")" }
+	try("as it was saved", 1)
+	mei.want(200, "POST", wsCompat+"import", importJSON(path, "SOURCE", "PYTHON", code("2"), true))
+	try("changed by its account", 1)
+	ada.want(200, "POST", wsCompat+"import", importJSON(path, "SOURCE", "PYTHON", code("3"), true))
+	try("changed by an administrator", 0)
+	mei.want(200, "POST", jobPath+"update", `{"job_id":`+job+`,"new_settings":{`+steps(path)+`}}`)
+	try("confirmed", 1)
+	mei.notebook(other)
+	moved := s.one("SELECT object_id::text FROM workspace_objects WHERE name='other'")
+	ada.want(200, "POST", wsNative+"objects/"+source+"/move", `{"destinationPath":"/Shared/away"}`)
+	ada.want(200, "POST", wsNative+"objects/"+moved+"/move", `{"destinationPath":"`+path+`"}`)
+	try("another one of the same account, moved there", 0)
 }
