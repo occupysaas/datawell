@@ -213,7 +213,7 @@ export function useRunning() {
     }
     // Someone stopped it while it was on its way, and may have left since.
     if (sent && mine !== turn) await interrupt(sent)
-    sending.value = ''
+    if (sent) sending.value = '' // or it could be that of a newer run
     if (left) return
     if (mine === turn) {
       trouble.value = wrong
