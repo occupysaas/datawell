@@ -34,7 +34,8 @@ export const fits = (text: string, result?: Result) => !!result && result.run.te
 
 export const withResult = (file: FileCell, { run, outputs }: Result): FileCell => ({ ...file, execution_count: run.number ?? null, outputs: outputs.map(toFile) })
 
-// The same limits as for what a cell shows when it runs.
+// About the limits for what a cell shows when it runs. They keep the page usable. The server
+// counts some signs as longer, so what it let through always fits here.
 const mostText = 1 << 20
 const mostInAll = 8 << 20
 const mostOutputs = 500
@@ -63,7 +64,7 @@ function read(one: unknown): Output {
 /** Output that is saved in the file. Anyone could have written it, so it gets no more trust than the rest. */
 export function fromFile(file: FileCell): Output[] {
   const all: Output[] = []
-  const bytes = (words: string) => new TextEncoder().encode(words).length // as the server counts
+  const bytes = (words: string) => new TextEncoder().encode(words).length
   let [text, size] = [0, 0]
   for (const one of Array.isArray(file.outputs) ? file.outputs : []) {
     const out = read(one)
