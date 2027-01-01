@@ -570,8 +570,12 @@ type NotebookRunState string
 // NotebookRuns defines model for NotebookRuns.
 type NotebookRuns struct {
 	// MayRun Whether this person may run the notebook, and the server can run code.
-	MayRun   bool              `json:"may_run"`
-	Runs     []NotebookRun     `json:"runs"`
+	MayRun  bool          `json:"may_run"`
+	Runs    []NotebookRun `json:"runs"`
+	SavedAt *time.Time    `json:"saved_at,omitempty"`
+
+	// SavedBy The name of whoever saved the notebook last. Only for those who may run it.
+	SavedBy  *string           `json:"saved_by,omitempty"`
 	Sessions []NotebookSession `json:"sessions"`
 }
 

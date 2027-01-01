@@ -271,7 +271,19 @@ func (s *Service) list(w http.ResponseWriter, r *http.Request, u auth.User) erro
 	if err != nil && !errors.As(err, &refused) {
 		return err
 	}
-	httpapi.JSON(w, http.StatusOK, map[string]any{"sessions": sessions, "runs": runs, "may_run": err == nil && s.Dial != nil})
+	out := map[string]any{"sessions": sessions, "runs": runs, "may_run": err == nil && s.Dial != nil}
+	if err == nil { // running it runs the code of whoever changed it last
+		var by string
+		var at time.Time
+		err := s.DB.QueryRow(r.Context(), "SELECT display_name, saved_at FROM workspace_versions JOIN users ON user_id = saved_by WHERE object_id = $1 ORDER BY version DESC LIMIT 1", id).Scan(&by, &at)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if err == nil {
+			out["saved_by"], out["saved_at"] = by, at
+		}
+	}
+	httpapi.JSON(w, http.StatusOK, out)
 	return nil
 }
 

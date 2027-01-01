@@ -146,7 +146,7 @@ test('someone who may only read sees no way to change a notebook', async ({ page
   await open(reader, `/notebooks/open?path=${encodeURIComponent(path)}`)
   const notebook = reader.getByRole('dialog', { name: `Read ${id}` })
   await expect(notebook.getByText('You can read this notebook, but not change it.')).toBeVisible()
-  await expect(notebook.getByText('Output that can’t be shown yet: text/html')).toBeVisible()
+  await expect(notebook.locator('b', { hasText: 'bold' })).toBeVisible()
   await expect(notebook.getByText('plain', { exact: true })).toBeVisible()
   await expect(notebook.getByRole('button')).toHaveCount(1) // the X
   await notebook.getByRole('textbox').click()
@@ -243,6 +243,19 @@ test('cells run, show what came out, and can be stopped', async ({ page }) => {
   await notebook.getByRole('button', { name: 'Restart Python' }).click()
   await expect.poll(() => restarts).toBe(1)
   await checkPage(page)
+
+  // With results, only after a question, and only what belongs to the present text.
+  const stored = async () => JSON.parse(Buffer.from((await (await page.request.get(`/api/2.0/workspace/export?format=JUPYTER&path=${encodeURIComponent(path)}`)).json()).content, 'base64').toString())
+  await expect(notebook.getByRole('button', { name: 'Save', exact: true })).toBeDisabled()
+  await notebook.getByRole('button', { name: 'Save with results' }).click()
+  const question = page.getByRole('dialog', { name: 'Save with results' })
+  await expect(question.getByText('Everyone who can read this notebook')).toBeVisible()
+  await checkPage(page)
+  await question.getByRole('button', { name: 'Save' }).click()
+  await expect(notebook.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible()
+  const file = await stored()
+  expect(file.cells[2].outputs[0].data['text/html']).toContain('<td><i>NULL</i></td>')
+  expect(file.cells[0].outputs).toHaveLength(3)
 
   // The key runs a cell too. What was shown belongs to the text from before.
   await notebook.getByRole('textbox').first().click()

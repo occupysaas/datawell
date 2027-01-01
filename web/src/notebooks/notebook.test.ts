@@ -58,8 +58,10 @@ test('the first line can name another language', () => {
   expect(['x = 1', '%r\nx', '%sh ls', '%run ./other'].map((text) => languageOf({ ...cells[1]!, text }, 'PYTHON'))).toEqual(['PYTHON', 'R', 'SHELL', 'OTHER'])
 })
 
-test('only text output is shown', () => {
-  expect(outputs(readNotebook(JSON.stringify(file)).cells[1]!)).toEqual([{ text: 'a\nb' }, { text: 'text/html', hidden: true }, { text: 'ValueError: no', failed: true }])
+test('saved output is read as data', () => {
+  expect(outputs(readNotebook(JSON.stringify(file)).cells[1]!)).toEqual([
+    { kind: 'text', text: 'a\nb' }, { kind: 'html', html: '<script>alert(1)</script>' }, { kind: 'error', name: 'ValueError', message: 'no', trace: '' },
+  ])
 })
 
 test('Markdown becomes text in known elements, never HTML', () => {

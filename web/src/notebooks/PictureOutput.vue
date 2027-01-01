@@ -1,14 +1,16 @@
 <script setup lang="ts">
 import { onMounted, ref, useTemplateRef } from 'vue'
+import { pictureBytes } from './picture'
 
 // A picture that someone's code made. It is painted here, so it needs no address and
-// the Content-Security-Policy stays strict. The server checked its size.
+// the Content-Security-Policy stays strict.
 const props = defineProps<{ type: string; data: string; label: string; broken: string }>()
 const canvas = useTemplateRef<HTMLCanvasElement>('canvas')
 const failed = ref(false)
 onMounted(async () => {
   try {
-    const bytes = Uint8Array.from(atob(props.data), (c) => c.charCodeAt(0))
+    const bytes = pictureBytes(props.data, props.type)
+    if (!bytes) return void (failed.value = true)
     const picture = await createImageBitmap(new Blob([bytes], { type: props.type }))
     if (canvas.value) {
       canvas.value.width = picture.width

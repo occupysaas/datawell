@@ -1,11 +1,13 @@
 import type { Schemas } from '../api/client'
+import type { Output } from './running'
+import { fromFile } from './saved'
 
 export type Language = Schemas['WorkspaceLanguage']
 /** What a cell is written in. SHELL and OTHER are for lines such as %sh and %run. */
 export type CellLanguage = Language | 'MARKDOWN' | 'SHELL' | 'OTHER'
 
 /** A cell as it is in the file. Fields that DataWell doesn't know are kept. */
-interface FileCell {
+export interface FileCell {
   cell_type: string
   source?: string | string[]
   outputs?: Record<string, unknown>[]
@@ -92,13 +94,5 @@ export function languageOf(cell: Cell, notebook: Language): CellLanguage {
   return marker ? markers[marker.toLowerCase()] ?? 'OTHER' : notebook
 }
 
-/** Saved output as text. HTML, pictures and scripts are only named, never shown. */
-export function outputs(cell: Cell): { text: string; hidden?: boolean; failed?: boolean }[] {
-  if (touched(cell)) return []
-  return (cell.file.outputs ?? []).map((output) => {
-    if (output.output_type === 'stream') return { text: plain(join(output.text)) }
-    if (output.output_type === 'error') return { text: `${join(output.ename)}: ${join(output.evalue)}`, failed: true }
-    const data = (output.data ?? {}) as Record<string, unknown>
-    return 'text/plain' in data ? { text: plain(join(data['text/plain'])) } : { text: Object.keys(data).join(', '), hidden: true }
-  })
-}
+/** What the file says that a cell showed. Once its text is another one, nothing. */
+export const outputs = (cell: Cell): Output[] => (touched(cell) ? [] : fromFile(cell.file))

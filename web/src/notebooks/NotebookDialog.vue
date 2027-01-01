@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, compatible } from '../api/client'
+import { useDates } from '../app/dates'
 import AppButton from '../ui/AppButton.vue'
 import AppDialog from '../ui/AppDialog.vue'
 import EmptyState from '../ui/EmptyState.vue'
@@ -13,11 +14,13 @@ import SelectInput from '../ui/SelectInput.vue'
 import { fromBase64, languageOf, lasting, newCell, readNotebook, toBase64, writeCell, writeNotebook, type Cell, type Language, type Notebook } from './notebook'
 import NotebookCell from './NotebookCell.vue'
 import { useRunning } from './running'
+import { fits, withResult } from './saved'
 
 // One notebook: its cells, and running them.
 const props = defineProps<{ path: string }>()
 const emit = defineEmits<{ close: [] }>()
 const { t } = useI18n()
+const { formatTime } = useDates()
 // Once closed, nothing is unsaved any more, so that leaving doesn't ask a second time.
 const open = ref(true)
 watch(open, () => emit('close'), { flush: 'post' })
@@ -29,7 +32,7 @@ const version = ref<number>()
 const problem = ref<'missing' | 'failed'>()
 const saved = ref('')
 const busy = ref(false)
-const status = ref<'saved' | 'conflict' | 'refused' | 'failed'>()
+const status = ref<'saved' | 'conflict' | 'refused' | 'failed' | 'tooLarge'>()
 let id = 0
 const now = computed(() => (notebook.value ? writeNotebook(notebook.value as Notebook) : ''))
 const dirty = computed(() => now.value !== saved.value)
@@ -68,7 +71,7 @@ async function load() {
 onMounted(load)
 
 const runs = useRunning()
-const { mayRun, results, session, clusters, cluster, starting, busy: running, trouble, silent, stopAsked } = runs
+const { mayRun, changed, results, session, clusters, cluster, starting, busy: running, trouble, silent, stopAsked } = runs
 /** The server can't tell these cells apart when the notebook is opened again. */
 const nameless = computed(() => mayRun.value && notebook.value?.cells.some((cell) => cell.file.cell_type === 'code' && !lasting(cell as Cell)))
 /** What runs is what stands here now, also if it isn't saved. */
@@ -94,12 +97,22 @@ const says = computed(() => {
   return session.value?.reason && !running.value ? t(ends[session.value.reason]) : ''
 })
 
-async function save() {
-  if (busy.value || !version.value || !dirty.value) return
-  busy.value = true
+/** Results that can be saved: each belongs to the text that its cell has now. */
+const savable = computed(() => !!notebook.value?.cells.some((cell) => fits(cell.text, results.value.get(cell.id))))
+const sharing = ref(false)
+const mostBytes = 10 << 20 // as the server has it
+async function save(withResults = false) {
+  if (busy.value || !version.value || !(dirty.value || withResults)) return
   status.value = undefined
-  const sent = now.value
-  const written = (notebook.value!.cells as Cell[]).map((cell) => ({ cell, file: writeCell(cell) }))
+  const written = (notebook.value!.cells as Cell[]).map((cell) => {
+    const result = results.value.get(cell.id)
+    const file = writeCell(cell)
+    return { cell, file: withResults && file.cell_type === 'code' && fits(cell.text, result) ? withResult(file, result!) : file }
+  })
+  const sent = JSON.stringify({ ...notebook.value!.file, cells: written.map(({ file }) => file) })
+  sharing.value = false
+  if (new TextEncoder().encode(sent).length > mostBytes) return void (status.value = 'tooLarge')
+  busy.value = true
   try {
     const { data, response } = await api.PUT('/datawell/1/workspace/objects/{objectId}/content', {
       params: { path: { objectId: id } }, body: { baseVersion: version.value, content: toBase64(sent), format: 'JUPYTER', language: language.value },
@@ -161,6 +174,7 @@ function remove(at: number) {
             <AppButton :disabled="!session || !!session.ended_at" @click="runs.restart">{{ t('notebooks.restart') }}</AppButton>
           </FormActions>
         </FormRow>
+        <p v-if="changed" class="text-sm text-muted">{{ t('notebooks.changedBy', { name: changed.by, date: formatTime(changed.at) }) }}</p>
         <p v-if="nameless" class="text-sm text-muted">{{ t('notebooks.nameless') }}</p>
         <p role="status" class="text-sm text-muted">{{ says }}</p>
         <p role="alert" class="font-bold text-accent">{{ trouble ? t(troubles[trouble]) : '' }}</p>
@@ -173,11 +187,19 @@ function remove(at: number) {
         <AppButton @click="add('code')">{{ t('notebooks.addCode') }}</AppButton>
         <AppButton @click="add('markdown')">{{ t('notebooks.addText') }}</AppButton>
       </div>
+      <AppDialog v-model:open="sharing" :title="t('notebooks.saveResults')">
+        <p>{{ t('notebooks.saveResultsText') }}</p>
+        <template #footer="{ close }">
+          <AppButton @click="close">{{ t('action.cancel') }}</AppButton>
+          <AppButton variant="primary" @click="save(true)">{{ t('action.save') }}</AppButton>
+        </template>
+      </AppDialog>
     </template>
     <template v-if="notebook && version" #footer>
       <p role="status" class="grow text-muted">{{ status === 'saved' && !dirty ? t('notebooks.saved') : '' }}</p>
-      <p role="alert" class="font-bold text-accent">{{ status === 'conflict' ? t('notebooks.conflict') : status === 'refused' ? t('notebooks.refused') : status === 'failed' ? t('error.save') : '' }}</p>
-      <AppButton variant="primary" :busy="busy" :disabled="!dirty" @click="save">{{ t('action.save') }}</AppButton>
+      <p role="alert" class="font-bold text-accent">{{ status === 'conflict' ? t('notebooks.conflict') : status === 'refused' ? t('notebooks.refused') : status === 'tooLarge' ? t('notebooks.tooLarge') : status === 'failed' ? t('error.save') : '' }}</p>
+      <AppButton v-if="savable" :disabled="busy || running" @click="sharing = true">{{ t('notebooks.saveResults') }}</AppButton>
+      <AppButton variant="primary" :busy="busy" :disabled="!dirty" @click="save()">{{ t('action.save') }}</AppButton>
     </template>
   </AppDialog>
 </template>
