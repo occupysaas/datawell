@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -17,6 +18,7 @@ import (
 type python struct {
 	t      *testing.T
 	c      *exec.Cmd
+	folder string // for temporary files
 	in     io.WriteCloser
 	out    *bufio.Scanner
 	number int
@@ -39,6 +41,8 @@ func newPython(t *testing.T) *python {
 		t.Fatal(err)
 	}
 	c := exec.Command("python3", "-I", "-c", string(code))
+	temporary := t.TempDir()
+	c.Env = append(os.Environ(), "TMPDIR="+temporary)
 	in, err := c.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -51,11 +55,14 @@ func newPython(t *testing.T) *python {
 	if err := c.Start(); err != nil {
 		t.Fatal(err)
 	}
-	p := &python{t: t, c: c, in: in, out: bufio.NewScanner(out)}
+	p := &python{t: t, c: c, folder: temporary, in: in, out: bufio.NewScanner(out)}
 	p.out.Buffer(nil, 64<<20)
 	t.Cleanup(func() {
 		_ = in.Close()
 		_, _ = io.Copy(io.Discard, out)
+		if c.ProcessState != nil { // the test waited
+			return
+		}
 		if err := c.Wait(); err != nil && !t.Failed() && c.ProcessState.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
 			t.Errorf("it ended with %v", err)
 		}
@@ -130,7 +137,7 @@ func TestCellsOfANotebook(t *testing.T) {
 		"1 +":                               "invalid syntax (<cell",
 		"exit()":                            "This only ends the cell.",
 		"import sys; sys.stderr.write('e')": "e1\nok",
-		"print('\\udcff')":                  `\udcff`+"\nok",
+		"print('\\udcff')":                  `\udcff` + "\nok",
 		"import os; n = os.write(1, 'é'.encode()[:1]); n = os.write(1, 'é'.encode()[1:])": "éok",
 		"import pickle\ndef f(): pass\nassert pickle.loads(pickle.dumps(f)) is f":         "ok",
 	} {
@@ -267,8 +274,18 @@ func TestNothingStaysOfANotebook(t *testing.T) {
 	if _, err := os.Stat(file); err != nil {
 		t.Fatal("the program never ran, so this would prove nothing")
 	}
+	folders := func() int {
+		found, _ := filepath.Glob(p.folder + "/notebook-*")
+		return len(found)
+	}
+	if folders() != 1 {
+		t.Fatal("its own folder isn't there, so this would prove nothing")
+	}
 	_ = p.in.Close()
 	for p.out.Scan() {
+	}
+	if err := p.c.Wait(); err != nil || folders() != 0 {
+		t.Errorf("it ended with %v and left %d folders", err, folders())
 	}
 	before, _ := os.ReadFile(file)
 	time.Sleep(300 * time.Millisecond)

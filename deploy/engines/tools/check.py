@@ -247,6 +247,7 @@ def main():
     give_key(later, ada)
     rows = later.sql(f"SELECT (SELECT count(*) FROM mine), ({read})").collect()
     expect(tuple(rows[0]) == (5, 40), "with Ada's token the same session can, and keeps its views", rows)
+    # This can't show that a query which runs for over an hour goes on with the new key.
     came, began = [], threading.Event()
     later.registerProgressHandler(lambda stages, inflight_tasks, operation_id, done: inflight_tasks and began.set())
     long = "SELECT sum(amount + r.id % 7) FROM main.sales.orders CROSS JOIN range(0, 1000000000) r"
@@ -255,9 +256,9 @@ def main():
     expect(began.wait(60), "a long query of the table begins")
     later.clearProgressHandlers()
     give_key(later, token_of(ADA))
-    expect(query.is_alive(), "the token changes while a query runs")
+    expect(query.is_alive(), "the key changes while a query runs")
     query.join(240)
-    expect(came and later.table("mine").count() == 5, "and that query ends well", came)
+    expect(came and later.table("mine").count() == 5, "and that doesn't disturb the query", came)
     give_key(later, ben)
     refused(lambda: later.sql(read).collect(), "with Ben's again it can't")
     change("catalog", "main", BEN, ["USE CATALOG"])

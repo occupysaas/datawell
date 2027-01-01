@@ -52,14 +52,16 @@ def end_all():
 
 def watch(child, to_child):
     """Passes on what the server says, and ends everything when it hangs up."""
-    lines = queue.Queue()
+    lines, hung_up = queue.Queue(), threading.Event()
 
     def read():
         for line in sys.stdin.buffer:
             lines.put(line)
-        end_all()
-        shutil.rmtree(own, ignore_errors=True)
-        os._exit(0)
+        hung_up.set()
+        try:
+            os.kill(child, signal.SIGKILL)  # the rest happens below, in one place
+        except OSError:
+            pass
 
     def write():
         with os.fdopen(to_child, "wb", 0) as out:
@@ -78,7 +80,8 @@ def watch(child, to_child):
     end_all()
     shutil.rmtree(own, ignore_errors=True)
     code = os.waitstatus_to_exitcode(status)
-    os.write(1, json.dumps({"kind": "ended", "code": code}).encode() + b"\n")
+    if not hung_up.is_set():
+        os.write(1, json.dumps({"kind": "ended", "code": code}).encode() + b"\n")
     os._exit(0)
 
 
