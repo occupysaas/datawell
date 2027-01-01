@@ -265,9 +265,19 @@ test('cells run, show what came out, and can be stopped', async ({ page }) => {
   await expect.poll(() => runs.at(-1)!.state).toBe('INTERRUPTED')
   await expect(notebook.getByRole('group', { name: 'Output of cell 4' }).getByText('Stopped')).toBeVisible()
 
-  // After opening it again, the results are still there.
+  // So does closing the notebook after that.
+  slow = new Promise<void>((resolve) => (arrive = resolve))
+  await notebook.getByRole('button', { name: 'Run: Cell 4' }).click()
+  await expect.poll(() => runs.length).toBe(before + 2)
+  await notebook.getByRole('button', { name: 'Stop' }).click()
   await notebook.getByRole('button', { name: 'Close' }).click()
   await notebook.getByRole('button', { name: 'Discard' }).click()
+  await expect(notebook).toHaveCount(0)
+  expect(runs.at(-1)!.state).toBe('RUNNING')
+  arrive()
+  await expect.poll(() => runs.at(-1)!.state).toBe('INTERRUPTED')
+
+  // After opening it again, the results are still there.
   await page.getByRole('link', { name: path.slice(8) }).click()
   await expect(notebook.getByRole('group', { name: 'Output of cell 3' }).getByText('There are more.')).toBeVisible()
   expect(refused).toEqual([])

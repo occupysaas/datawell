@@ -45,7 +45,9 @@ export function useRunning() {
   let asks = 0
 
   const active = computed(() => [...results.value.values()].filter(({ run }) => going(run)))
-  const busy = computed(() => starting.value.length > 0 || active.value.length > 0)
+  /** The cluster that cells are on their way to. */
+  const sending = ref('')
+  const busy = computed(() => starting.value.length > 0 || !!sending.value || active.value.length > 0)
   const session = computed(() => sessions.value.find((one) => one.cluster_id === cluster.value))
   const path = () => ({ id: String(notebook) })
 
@@ -66,7 +68,7 @@ export function useRunning() {
     }
     // The buttons are about the cluster in which something runs.
     const where = active.value.map(({ run }) => data.sessions.find((one) => one.session_id === run.session_id)?.cluster_id).filter((id) => id !== undefined)
-    if (where.length && !where.includes(cluster.value)) cluster.value = where[0]!
+    if (where.length && !where.includes(cluster.value) && !starting.value.length && !sending.value) cluster.value = where[0]!
     for (const run of data.runs) {
       const now = results.value.get(run.cell)
       if (!now || run.cleared || now.run.run_id !== run.run_id) continue
@@ -155,49 +157,49 @@ export function useRunning() {
     if (!data?.cluster_id) return response.status === 403 ? 'noCluster' : 'failed'
     cluster.value = data.cluster_id
   }
-  /** Makes sure that there is a cluster and that it runs. */
-  async function ready(wanted: () => boolean): Promise<Trouble | undefined> {
+  /** Makes sure that there is a cluster and that it runs, and says which one. */
+  async function ready(wanted: () => boolean): Promise<{ id?: string; wrong?: Trouble }> {
     // One tab after the other, or two would make two. Browsers have this only with HTTPS.
     const locks = navigator.locks as LockManager | undefined
     const wrong = locks ? await locks.request('datawell.cluster', () => choose(wanted)) : await choose(wanted)
-    if (wrong || !wanted()) return wrong
+    if (wrong || !wanted()) return { wrong }
     const id = cluster.value
     const end = Date.now() + longestStart
     let asked = false
     while (Date.now() < end) {
       await listClusters()
       const now = clusters.value.find((one) => one.cluster_id === id)
-      if (!wanted()) return
-      if (!now) return 'failed'
-      if (now.state === 'RUNNING') return
+      if (!wanted()) return {}
+      if (!now) return { wrong: 'failed' }
+      if (now.state === 'RUNNING') return { id }
       if (now.state === 'TERMINATED') {
-        if (asked) return 'noStart'
+        if (asked) return { wrong: 'noStart' }
         const { response } = await compatible.POST('/api/2.1/clusters/start', { body: { cluster_id: id }, ...soon() })
-        if (!response.ok) return response.status === 403 ? 'noCluster' : 'failed'
+        if (!response.ok) return { wrong: response.status === 403 ? 'noCluster' : 'failed' }
       }
       asked = true
       await pause(1500)
-      if (!wanted()) return
+      if (!wanted()) return {}
     }
-    return 'noStart'
+    return { wrong: 'noStart' }
   }
 
   let turn = 0
-  /** Cells that are on their way to the server. */
-  let sending = false
   async function run(cells: Asked[]) {
-    if (!cells.length || starting.value.length || sending) return
+    if (!cells.length || starting.value.length || sending.value) return
     const mine = ++turn
     const wanted = () => !left && mine === turn
     trouble.value = undefined
     starting.value = cells.map((one) => one.cell)
     let wrong: Trouble | undefined
+    let sent = ''
     try {
-      wrong = await ready(wanted)
+      const found = await ready(wanted)
       if (!wanted()) return
-      if (!wrong) {
-        sending = true
-        const { data, response } = await api.POST('/datawell/1/notebooks/{id}/runs', { params: { path: path() }, body: { cluster_id: cluster.value, cells }, ...soon() })
+      wrong = found.wrong
+      if (found.id) {
+        sent = sending.value = cluster.value = found.id
+        const { data, response } = await api.POST('/datawell/1/notebooks/{id}/runs', { params: { path: path() }, body: { cluster_id: sent, cells }, ...soon() })
         if (data) {
           asks++ // an answer on its way is from before
           data.runs.forEach((run_id, i) => {
@@ -209,39 +211,40 @@ export function useRunning() {
     } catch {
       wrong = 'failed'
     }
-    const sent = sending
-    sending = false
+    // Someone stopped it while it was on its way, and may have left since.
+    if (sent && mine !== turn) await interrupt(sent)
+    sending.value = ''
     if (left) return
-    if (wanted()) {
+    if (mine === turn) {
       trouble.value = wrong
       starting.value = []
-    } else if (sent) await interrupt() // someone stopped it while it was on its way
+    }
     void follow()
   }
 
   /** Stops what runs in the cluster, and only there. */
-  const interrupt = () => send('/datawell/1/notebooks/{id}/interrupt')
+  const interrupt = (where: string) => send('/datawell/1/notebooks/{id}/interrupt', where)
   async function stop() {
     turn++ // nothing that still waits for the cluster
     starting.value = []
     if (!active.value.length) return
     stopAsked.value ||= Date.now()
-    await interrupt()
+    await interrupt(cluster.value)
   }
   async function restart() {
     turn++
     starting.value = []
-    await send('/datawell/1/notebooks/{id}/restart')
+    await send('/datawell/1/notebooks/{id}/restart', cluster.value)
   }
-  async function send(what: '/datawell/1/notebooks/{id}/interrupt' | '/datawell/1/notebooks/{id}/restart') {
+  async function send(what: '/datawell/1/notebooks/{id}/interrupt' | '/datawell/1/notebooks/{id}/restart', where: string) {
     trouble.value = undefined
     try {
-      const { response } = await api.POST(what, { params: { path: path() }, body: { cluster_id: cluster.value }, ...soon() })
+      const { response } = await api.POST(what, { params: { path: path() }, body: { cluster_id: where }, ...soon() })
       if (!response.ok) trouble.value = response.status === 403 ? 'refused' : 'failed'
     } catch {
       trouble.value = 'failed'
     }
-    void follow()
+    if (!left) void follow()
   }
   return { mayRun, results, session, clusters, cluster, starting, busy, trouble, silent, stopAsked, open, run, stop, restart }
 }
