@@ -128,7 +128,7 @@ api ada 2.1/clusters/permanent-delete "{\"cluster_id\":\"$id\"}" >/dev/null
 echo "One job checks a table in a notebook, a Python file and SQL"
 job_notebook() {
 	api ada 2.0/workspace/import "$(jq -nc --arg name "$1" --arg code "$2" \
-		'{path: ("/Users/ada@example.com/" + $name), format:"SOURCE", language:"PYTHON", content:($code | @base64)}')" >/dev/null
+		'{path: ("/Users/ada@example.com/" + $name), format:"SOURCE", language:"PYTHON", overwrite:true, content:($code | @base64)}')" >/dev/null
 }
 job_notebook write 'n = int(dbutils.widgets.get("count"))
 spark.range(n).write.saveAsTable("main.bike_shop.job_rows")'
@@ -161,6 +161,23 @@ task=$(jq -r '.tasks[] | select(.task_key == "sql") | .run_id' <<<"$said")
 same "SQL counted the rows" "$(api ada "2.2/jobs/runs/get-output?run_id=$task" | jq -r '.sql_output.file_output.query_result.rows[0].values[0].string_value')" 13
 task=$(jq -r '.tasks[] | select(.task_key == "read") | .run_id' <<<"$said")
 same "the last notebook saw the requested rows" "$(api ada "2.2/jobs/runs/get-output?run_id=$task" | jq -r .notebook_output.result)" 13
+echo "Mend a failed notebook and repair the same run"
+job_notebook mend 'raise ValueError("before repair")'
+job=$(api ada 2.2/jobs/create '{"tasks":[{"task_key":"mend","notebook_task":{"notebook_path":"/Users/ada@example.com/mend"}}]}' | jq -er .job_id)
+run=$(api ada 2.2/jobs/run-now "{\"job_id\":$job}" | jq -er .run_id)
+for expected in FAILED SUCCESS; do
+	if [ "$expected" = SUCCESS ]; then
+		job_notebook mend 'dbutils.notebook.exit("mended")'
+		api ada 2.2/jobs/runs/repair "{\"run_id\":$run,\"rerun_all_failed_tasks\":true}" | jq -e .repair_id >/dev/null
+	fi
+	for _ in $(seq 240); do
+		said=$(api ada "2.2/jobs/runs/get?run_id=$run")
+		if jq -e '.state.result_state' <<<"$said" >/dev/null; then break; fi
+		sleep 1
+	done
+	same "notebook should end as $expected" "$(jq -r .state.result_state <<<"$said")" "$expected"
+done
+
 
 
 echo "Stopping keeps the data"

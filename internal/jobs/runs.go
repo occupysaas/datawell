@@ -49,8 +49,6 @@ func (in inputs) check(s settings) error {
 		}
 	}
 	switch {
-	case s.TimeoutSeconds != 0:
-		return unsupported("timeout_seconds")
 	case s.EmailNotifications != nil:
 		return unsupported("email_notifications")
 	case s.WebhookNotifications != nil:
@@ -63,14 +61,6 @@ func (in inputs) check(s settings) error {
 			return bad("%s", err)
 		}
 		switch {
-		case t.MaxRetries != 0:
-			return unsupported("max_retries")
-		case t.RetryWait != 0:
-			return unsupported("min_retry_interval_millis")
-		case t.RetryOnTimeout:
-			return unsupported("retry_on_timeout")
-		case t.TimeoutSeconds != 0:
-			return unsupported("timeout_seconds")
 		case t.EmailNotifications != nil:
 			return unsupported("email_notifications")
 		case t.WebhookNotifications != nil:
@@ -94,6 +84,7 @@ func (s *Service) changeRun(w http.ResponseWriter, r *http.Request, u auth.User)
 	op := path.Base(r.URL.Path)
 	ctx := r.Context()
 	var in inputs
+	var repair repairRequest
 	var single struct {
 		ID int64 `json:"run_id"`
 	}
@@ -102,6 +93,9 @@ func (s *Service) changeRun(w http.ResponseWriter, r *http.Request, u auth.User)
 		Queued bool  `json:"all_queued_runs"`
 	}
 	switch op {
+	case "repair":
+		err = strict(raw, &repair)
+		single.ID = repair.ID
 	case "run-now":
 		err = strict(raw, &in)
 	case "cancel-all":
@@ -122,7 +116,7 @@ func (s *Service) changeRun(w http.ResponseWriter, r *http.Request, u auth.User)
 			if op == "delete" {
 				level = manage
 			}
-			if op == "delete" || op == "cancel" {
+			if op == "repair" || op == "delete" || op == "cancel" {
 				if err := tx.QueryRow(ctx, "SELECT job_id FROM job_runs WHERE id=$1", single.ID).Scan(&in.Job); err != nil {
 					if errors.Is(err, pgx.ErrNoRows) {
 						return missingRun
@@ -150,6 +144,8 @@ func (s *Service) changeRun(w http.ResponseWriter, r *http.Request, u auth.User)
 				return err
 			}
 			switch op {
+			case "repair":
+				return repair.apply(ctx, tx, in.Job, u.ID, out)
 			case "run-now":
 				if in.Token != nil {
 					if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('job tokens of ' || $1::bigint, 0))", u.ID); err != nil {

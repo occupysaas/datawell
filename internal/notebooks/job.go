@@ -76,6 +76,9 @@ func (s *Service) RunStep(ctx context.Context, person int64, cluster, language s
 			return unsaved
 		}
 		if err != nil {
+			if h.unconfirmed {
+				return unconfirmed{problem(explain(err))}
+			}
 			return problem(explain(err))
 		}
 		if state != "SUCCEEDED" {
@@ -100,6 +103,9 @@ func (s *Service) RunStep(ctx context.Context, person int64, cluster, language s
 
 // JobError returns only errors intended for the person who ran a notebook.
 func JobError(err error) string {
+	if u, ok := err.(unconfirmed); ok {
+		err = u.error
+	}
 	if e, ok := err.(problem); ok {
 		return string(e)
 	}
@@ -115,3 +121,8 @@ func JobTable(table Output, settings map[string]string) ([]Output, error) {
 	err := filter.take(message{Output: table})
 	return out, err
 }
+
+type unconfirmed struct{ error }
+
+// Unconfirmed means Python may still be executing the cell.
+func Unconfirmed(err error) bool { _, ok := err.(unconfirmed); return ok }

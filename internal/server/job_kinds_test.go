@@ -16,7 +16,7 @@ import (
 
 func TestJobSources(t *testing.T) {
 	for _, kind := range []string{"python", "sql", "query"} {
-		cases := []string{"success", "fail", "cancel", "changed", "replacement", "before", "during", "own edit"}
+		cases := []string{"success", "fail", "retry", "cancel", "changed", "replacement", "before", "during", "own edit"}
 		if kind != "python" {
 			cases = append(cases, "warehouse before", "warehouse during", "lost holder")
 		} else {
@@ -35,7 +35,7 @@ func jobSource(t *testing.T, kind, scenario string) {
 	cells := &notebooks.Service{DB: s.db, Compute: &compute.Service{DB: s.db, Runner: p}, DialSQL: p.Dial}
 	code := "rows 2"
 	switch scenario {
-	case "fail":
+	case "fail", "retry":
 		code = "fail"
 	case "cancel", "during", "warehouse during", "lost holder":
 		code = "hang"
@@ -115,6 +115,9 @@ func jobSource(t *testing.T, kind, scenario string) {
 			shared = "files/" + number(owner.want(200, "GET", wsCompat+"get-status?path="+path, "").at("object_id"))
 		}
 		owner.want(200, "PATCH", "/api/2.0/permissions/"+shared, `{"access_control_list":[{"user_name":"mei@example.com","permission_level":"CAN_RUN"}]}`)
+	}
+	if scenario == "retry" || scenario == "during" || scenario == "warehouse during" || scenario == "lost holder" || scenario == "cancel" {
+		def = `"max_retries":1,` + def
 	}
 	job := mei.job(`{"tasks":[{"task_key":"first",` + def + `}]}`)
 	id := number(mei.want(200, "POST", jobPath+"run-now", `{"job_id":`+job+`}`).at("run_id"))
@@ -217,6 +220,15 @@ func jobSource(t *testing.T, kind, scenario string) {
 	if kind == "sql" && scenario == "fail" {
 		equal(t, "stopped at failure", s.count("SELECT count(*) FROM job_results"), 1)
 	}
+	if scenario == "retry" {
+		equal(t, "two attempts", s.count("SELECT count(*) FROM job_steps"), 2)
+		equal(t, "last attempt", number(got.at("tasks", 0, "attempt_number")), "1")
+		old := number(got.at("repair_history", 0, "task_run_ids", 0))
+		output := mei.want(200, "GET", jobPath+"runs/get-output?run_id="+old, "")
+		equal(t, "original attempt", number(output.at("metadata", "attempt_number")), "0")
+	} else {
+		equal(t, "one attempt", s.count("SELECT count(*) FROM job_steps"), 1)
+	}
 	if scenario != "success" {
 		return
 	}
@@ -315,6 +327,12 @@ func TestSubmittedRun(t *testing.T) {
 		}
 		c.want(404, "DELETE", "/datawell/1/sharing/jobs/"+job+"?userName=lee@example.com", "")
 	}
+	mei.want(200, "POST", jobPath+"runs/repair", `{"run_id":`+id+`,"rerun_tasks":["first"]}`)
+	if err := jobs.Hold(t.Context(), cells, run); err != nil {
+		t.Fatal(err)
+	}
+	equal(t, "same submitted run", submit(), id)
+	equal(t, "two tries", s.count("SELECT count(*) FROM job_steps"), 2)
 	mei.want(200, "POST", jobPath+"runs/delete", body)
 	if err := jobs.Tidy(t.Context(), cells); err != nil {
 		t.Fatal(err)

@@ -28,8 +28,10 @@ type run struct {
 	id, account int64
 	holder      string
 	inputs
-	config settings
-	size   string
+	repair   int64
+	selected map[string]bool
+	config   settings
+	size     string
 }
 
 func Tidy(ctx context.Context, s *notebooks.Service) error {
@@ -113,6 +115,9 @@ func (r *run) claim(ctx context.Context) (bool, error) {
 			return err
 		}
 		if !saved {
+			if _, err = tx.Exec(ctx, "UPDATE job_runs SET settings=$3 WHERE id=$1 AND holder=$2", r.id, r.holder, text(j.Settings)); err != nil {
+				return err
+			}
 			if cancelled || j.RunAs != r.account {
 				return finish(ctx, tx, r.id, r.holder, 0, "CANCELED", "The run was cancelled.")
 			}
@@ -131,7 +136,7 @@ func (r *run) claim(ctx context.Context) (bool, error) {
 			}
 		}
 		ok = true
-		_, err = tx.Exec(ctx, "UPDATE job_runs SET phase='RUNNING',heartbeat=clock_timestamp(),settings=$3 WHERE id=$1 AND holder=$2", r.id, r.holder, text(r.config))
+		_, err = tx.Exec(ctx, "UPDATE job_runs SET phase='RUNNING',active_since=coalesce(active_since,now()),heartbeat=clock_timestamp() WHERE id=$1 AND holder=$2", r.id, r.holder)
 		return err
 	})
 	if conflict := (*pgconn.PgError)(nil); errors.As(err, &conflict) && conflict.Code == "40001" {
@@ -175,6 +180,9 @@ func (r *run) copySources(ctx context.Context, tx pgx.Tx) error {
 		return err
 	}
 	for _, t := range r.config.Tasks {
+		if r.selected != nil && !r.selected[t.Key] {
+			continue
+		}
 		var src workspace.SourceVersion
 		var object, label string
 		var base, hash []byte
@@ -241,7 +249,7 @@ func (r *run) copySources(ctx context.Context, tx pgx.Tx) error {
 				return bad("%s was changed by %s. Save the job again to confirm it.", label, by)
 			}
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO job_steps(run_id,key,object_id,version,language,content,kind,content_hash,query_defaults) SELECT id,$3,$4,$5,$6,$7,$8,$9,$10 FROM job_runs WHERE id=$1 AND holder=$2`, r.id, r.holder, t.Key, object, src.Version, src.Language, src.Content, src.Kind, hash, base)
+		_, err = tx.Exec(ctx, `INSERT INTO job_steps(repair,run_id,key,object_id,version,language,content,kind,content_hash,query_defaults) SELECT repair,id,$3,$4,$5,$6,$7,$8,$9,$10 FROM job_runs WHERE id=$1 AND holder=$2`, r.id, r.holder, t.Key, object, src.Version, src.Language, src.Content, src.Kind, hash, base)
 		if err != nil {
 			return err
 		}
@@ -250,6 +258,13 @@ func (r *run) copySources(ctx context.Context, tx pgx.Tx) error {
 }
 
 func (r *run) allowed(ctx context.Context, db access.Querier, t task, object string) error {
+	var active bool
+	if err := db.QueryRow(ctx, "SELECT active AND NOT removed FROM users WHERE user_id=$1", r.account).Scan(&active); err != nil {
+		return err
+	}
+	if !active {
+		return bad("The account that runs the job is turned off.")
+	}
 	kind := "files"
 	if t.Notebook != nil {
 		kind = "notebooks"
@@ -352,12 +367,14 @@ func Hold(parent context.Context, s *notebooks.Service, id int64) error {
 	for {
 		var start []step
 		var result string
+		var replace bool
 		var again bool // while some steps of an earlier holder aren't settled
 		err = patiently(ctx, func(ctx context.Context) error {
 			return pgx.BeginFunc(ctx, r.DB, func(tx pgx.Tx) error {
+				replace = false
 				start, result, again = nil, "", recovering
-				var cancelled bool
-				if err := tx.QueryRow(ctx, "SELECT cancelled FROM job_runs WHERE id=$1 AND holder=$2 AND ended IS NULL FOR UPDATE", r.id, r.holder).Scan(&cancelled); err != nil {
+				var cancelled, expired bool
+				if err := tx.QueryRow(ctx, runLimits+" FOR UPDATE OF r", r.id, r.holder).Scan(&cancelled, &expired); err != nil {
 					return err
 				}
 				items, err := steps(ctx, tx, r.id)
@@ -367,6 +384,12 @@ func Hold(parent context.Context, s *notebooks.Service, id int64) error {
 				if again {
 					for i, t := range items {
 						// A task starts executing only after RUNNING.
+						if t.Phase == "STARTING" && expired && !cancelled {
+							if err = finish(ctx, tx, r.id, r.holder, t.ID, "TIMEDOUT", "The run reached its time limit."); err != nil {
+								return err
+							}
+							return nil
+						}
 						if t.Phase == "STARTING" {
 							if _, err = tx.Exec(ctx, "UPDATE job_steps SET phase='PENDING' WHERE id=$3 AND EXISTS(SELECT FROM job_runs WHERE id=$1 AND holder=$2)", r.id, r.holder, t.ID); err != nil {
 								return err
@@ -377,7 +400,11 @@ func Hold(parent context.Context, s *notebooks.Service, id int64) error {
 							if _, err = tx.Exec(ctx, "UPDATE job_steps SET uncertain=true WHERE id=$3 AND EXISTS(SELECT FROM job_runs WHERE id=$1 AND holder=$2)", r.id, r.holder, t.ID); err != nil {
 								return err
 							}
-							if err = finish(ctx, tx, r.id, r.holder, t.ID, "FAILED", "The server lost contact. Nobody knows how far this task got."); err != nil {
+							outcome := "FAILED"
+							if expired && !cancelled {
+								outcome = "TIMEDOUT"
+							}
+							if err = finish(ctx, tx, r.id, r.holder, t.ID, outcome, "The server lost contact. Nobody knows how far this task got."); err != nil {
 								return err
 							}
 							return nil
@@ -395,6 +422,12 @@ func Hold(parent context.Context, s *notebooks.Service, id int64) error {
 						parents[p.Key] = true
 					}
 					states[t.Key] = t.Result
+					if expired && (t.Phase == "STARTING" || t.Phase == "RUNNING") {
+						states[t.Key] = "TIMEDOUT"
+					}
+					if t.Replace && !cancelled && !expired {
+						replace = true
+					}
 					if t.Uncertain && d.ExistingCluster != "" {
 						blocked[d.ExistingCluster] = true
 					}
@@ -408,20 +441,32 @@ func Hold(parent context.Context, s *notebooks.Service, id int64) error {
 						left++
 					}
 				}
+				if replace {
+					if running > 0 {
+						replace = false
+					}
+					return nil
+				}
 				if left == 0 {
 					result = "SUCCESS"
 					failed, leaves := false, true
 					for _, t := range items {
-						failed = failed || t.Result == "FAILED"
+						failed = failed || t.Result == "FAILED" || t.Result == "CANCELED"
+						if t.Result == "TIMEDOUT" {
+							result = "TIMEDOUT"
+						}
 						if !parents[t.Key] && t.Result != "SUCCESS" {
 							leaves = false
 						}
 					}
-					if failed {
+					if failed && result != "TIMEDOUT" {
 						result = "FAILED"
 						if leaves {
 							result = "SUCCESS_WITH_FAILURES"
 						}
+					}
+					if expired {
+						result = "TIMEDOUT"
 					}
 					if cancelled {
 						result = "CANCELED"
@@ -429,7 +474,7 @@ func Hold(parent context.Context, s *notebooks.Service, id int64) error {
 					return nil
 				}
 				for i, t := range items {
-					if t.Phase != "PENDING" {
+					if t.Phase != "PENDING" && t.Phase != "WAITING_FOR_RETRY" {
 						continue
 					}
 					d := r.config.Tasks[i]
@@ -451,6 +496,13 @@ func Hold(parent context.Context, s *notebooks.Service, id int64) error {
 					switch {
 					case cancelled:
 						result = "CANCELED"
+					case expired:
+						result = "CANCELED"
+						if downstreamTimeout(d, r.config.Tasks, states, map[string]bool{}) {
+							result = "UPSTREAM_FAILED"
+						}
+					case !t.Ready:
+						continue
 					case len(before) != len(d.DependsOn):
 						continue
 					case !condition(d.RunIf, before):
@@ -474,7 +526,7 @@ func Hold(parent context.Context, s *notebooks.Service, id int64) error {
 						}
 						continue
 					}
-					if _, err = tx.Exec(ctx, "UPDATE job_steps SET phase='STARTING' WHERE id=$3 AND EXISTS(SELECT FROM job_runs WHERE id=$1 AND holder=$2)", r.id, r.holder, t.ID); err != nil {
+					if _, err = tx.Exec(ctx, "UPDATE job_steps SET phase='STARTING',started=coalesce(started,now()) WHERE id=$3 AND EXISTS(SELECT FROM job_runs WHERE id=$1 AND holder=$2)", r.id, r.holder, t.ID); err != nil {
 						return err
 					}
 					start = append(start, t)
@@ -486,6 +538,15 @@ func Hold(parent context.Context, s *notebooks.Service, id int64) error {
 		if err != nil {
 			return err
 		}
+		if replace {
+			if err := r.Compute.EndJob(ctx, r.id, r.holder); err != nil {
+				return err
+			}
+			if _, err := r.DB.Exec(ctx, `UPDATE job_steps SET replace_environment=false WHERE run_id=$1 AND replace_environment AND EXISTS(SELECT FROM job_runs WHERE id=$1 AND holder=$2 FOR UPDATE)`, r.id, r.holder); err != nil {
+				return err
+			}
+			continue
+		}
 		if result != "" {
 			// The run is over when its environment is, so that nothing of it goes on unseen.
 			if err := r.Compute.EndJob(ctx, r.id, r.holder); err != nil {
@@ -493,9 +554,15 @@ func Hold(parent context.Context, s *notebooks.Service, id int64) error {
 			}
 			return patiently(ctx, func(ctx context.Context) error {
 				return pgx.BeginFunc(ctx, r.DB, func(tx pgx.Tx) error {
-					var cancelled bool
-					if err := tx.QueryRow(ctx, "SELECT cancelled FROM job_runs WHERE id=$1 AND holder=$2 FOR UPDATE", r.id, r.holder).Scan(&cancelled); err != nil {
+					var cancelled, expired bool
+					if err := tx.QueryRow(ctx, runLimits+" FOR UPDATE OF r", r.id, r.holder).Scan(&cancelled, &expired); err != nil {
+						if errors.Is(err, pgx.ErrNoRows) {
+							return nil
+						}
 						return err
+					}
+					if expired {
+						result = "TIMEDOUT"
 					}
 					if cancelled {
 						result = "CANCELED"
@@ -548,6 +615,8 @@ func (r *run) watch(ctx context.Context, stop context.CancelFunc) {
 	}
 }
 
+var errTimeLimit = errors.New("task or run time limit reached")
+
 func (r *run) execute(ctx context.Context, t step) error {
 	var d task
 	for _, v := range r.config.Tasks {
@@ -561,12 +630,16 @@ func (r *run) execute(ctx context.Context, t step) error {
 	check := func() error {
 		return patiently(in, func(ctx context.Context) error {
 			return pgx.BeginTxFunc(ctx, r.DB, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-				var cancelled bool
-				if err := tx.QueryRow(ctx, "SELECT cancelled FROM job_runs WHERE id=$1 AND holder=$2 AND ended IS NULL", r.id, r.holder).Scan(&cancelled); err != nil {
+				var cancelled, expired bool
+				var limit bool
+				if err := tx.QueryRow(ctx, stepLimits, r.id, r.holder, t.ID, d.TimeoutSeconds).Scan(&cancelled, &expired, &limit); err != nil {
 					return err
 				}
 				if cancelled {
 					return context.Canceled
+				}
+				if expired || limit {
+					return errTimeLimit
 				}
 				return r.allowed(ctx, tx, d, t.Object)
 			})
@@ -577,7 +650,7 @@ func (r *run) execute(ctx context.Context, t step) error {
 			select {
 			case <-in.Done():
 				return
-			case <-time.After(5 * time.Second):
+			case <-time.After(time.Second):
 				if err := check(); err != nil {
 					cancel(err)
 					return
@@ -585,6 +658,8 @@ func (r *run) execute(ctx context.Context, t step) error {
 			}
 		}
 	}()
+	var statement string
+	var uncertain bool
 	work := func() error {
 		if err := check(); err != nil {
 			return err
@@ -606,7 +681,7 @@ func (r *run) execute(ctx context.Context, t step) error {
 		if err = check(); err != nil {
 			return err
 		}
-		tag, err := r.DB.Exec(in, `UPDATE job_steps SET phase='RUNNING',started=now() WHERE id=$3 AND phase='STARTING'
+		tag, err := r.DB.Exec(in, `UPDATE job_steps SET phase='RUNNING',started=coalesce(started,now()) WHERE id=$3 AND phase='STARTING'
  AND EXISTS(SELECT FROM job_runs WHERE id=$1 AND holder=$2 AND NOT cancelled AND ended IS NULL FOR UPDATE)`, r.id, r.holder, t.ID)
 		if err != nil {
 			return err
@@ -626,7 +701,7 @@ func (r *run) execute(ctx context.Context, t step) error {
 			})
 		}
 		if d.SQL != nil {
-			return r.runSQL(in, d, string(content), base, check, save)
+			return r.runSQL(in, &statement, d, string(content), base, check, save)
 		}
 		params := r.parameters(d)
 		var argv, packages []string
@@ -639,7 +714,9 @@ func (r *run) execute(ctx context.Context, t step) error {
 		for _, l := range d.Libraries {
 			packages = append(packages, l.PyPI.Package)
 		}
-		return r.RunStep(in, r.account, cluster, language, content, params, argv, packages, save)
+		err = r.RunStep(in, r.account, cluster, language, content, params, argv, packages, save)
+		uncertain = notebooks.Unconfirmed(err)
+		return err
 	}
 	err := work()
 	if cause := context.Cause(in); cause != nil {
@@ -661,14 +738,73 @@ func (r *run) execute(ctx context.Context, t step) error {
 	}
 	return patiently(ctx, func(ctx context.Context) error {
 		return pgx.BeginFunc(ctx, r.DB, func(tx pgx.Tx) error {
-			var cancelled bool
-			if err := tx.QueryRow(ctx, "SELECT cancelled FROM job_runs WHERE id=$1 AND holder=$2 FOR UPDATE", r.id, r.holder).Scan(&cancelled); err != nil {
+			var cancelled, expired, limit bool
+			if err := tx.QueryRow(ctx, stepLimits+" FOR UPDATE OF r", r.id, r.holder, t.ID, d.TimeoutSeconds).Scan(&cancelled, &expired, &limit); err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return nil
+				}
 				return err
 			}
-			if cancelled {
-				result, message = "CANCELED", ""
+			v, msg := result, message
+			switch {
+			case cancelled:
+				v, msg = "CANCELED", ""
+			case expired || limit || errors.Is(err, errTimeLimit):
+				v, msg = "TIMEDOUT", "The time limit was reached."
 			}
-			return finish(ctx, tx, r.id, r.holder, t.ID, result, message)
+			if uncertain && d.ExistingCluster != "" && !cancelled && !expired {
+				v, msg = "FAILED", "Python did not confirm that it stopped in the existing cluster."
+				if _, err := tx.Exec(ctx, "UPDATE job_steps SET uncertain=true WHERE id=$3 AND EXISTS(SELECT FROM job_runs WHERE id=$1 AND holder=$2)", r.id, r.holder, t.ID); err != nil {
+					return err
+				}
+			}
+			if err := finish(ctx, tx, r.id, r.holder, t.ID, v, msg); err != nil {
+				return err
+			}
+			if expired || uncertain && d.ExistingCluster != "" || !d.retry(v, t.Attempt) {
+				return nil
+			}
+			if err := r.allowed(ctx, tx, d, t.Object); err != nil {
+				var known *httpapi.Error
+				if errors.As(err, &known) {
+					return nil
+				}
+				return err
+			}
+			_, err := tx.Exec(ctx, `INSERT INTO job_steps(run_id,key,repair,attempt,object_id,version,language,content,kind,content_hash,query_defaults,phase,ready_at,wait_for,replace_environment)
+SELECT run_id,key,s.repair,attempt+1,object_id,version,language,content,kind,content_hash,query_defaults,'WAITING_FOR_RETRY',s.ended+$4*interval '1 millisecond',nullif($5,''),$6
+FROM job_steps s JOIN job_runs r ON r.id=s.run_id WHERE r.id=$1 AND holder=$2 AND s.id=$3 AND NOT s.uncertain AND s.result IN ('FAILED','TIMEDOUT')
+ON CONFLICT(run_id,key,repair,attempt) DO NOTHING`, r.id, r.holder, t.ID, d.RetryWait, statement, uncertain)
+			return err
 		})
 	})
+}
+
+func (d task) retry(result string, attempt int) bool {
+	return attempt < d.MaxRetries && (result == "FAILED" || result == "TIMEDOUT" && d.RetryOnTimeout)
+}
+
+const limits = `SELECT cancelled,coalesce(active_since+nullif((j.settings->>'timeout_seconds')::int,0)*interval '1 second'<=now(),false)`
+const runLimits = limits + `
+FROM job_runs r JOIN jobs j USING(job_id) WHERE r.id=$1 AND holder=$2 AND r.ended IS NULL`
+const stepLimits = limits + `,
+coalesce(s.started+nullif($4::int,0)*interval '1 second'<=now(),false)
+FROM job_runs r JOIN jobs j USING(job_id) JOIN job_steps s ON s.run_id=r.id WHERE r.id=$1 AND holder=$2 AND r.ended IS NULL AND s.id=$3 AND s.ended IS NULL`
+
+func downstreamTimeout(d task, tasks []task, states map[string]string, seen map[string]bool) bool {
+	if seen[d.Key] {
+		return false
+	}
+	seen[d.Key] = true
+	for _, p := range d.DependsOn {
+		if states[p.Key] == "TIMEDOUT" {
+			return true
+		}
+		for _, parent := range tasks {
+			if parent.Key == p.Key && downstreamTimeout(parent, tasks, states, seen) {
+				return true
+			}
+		}
+	}
+	return false
 }

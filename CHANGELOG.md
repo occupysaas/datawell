@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Retry failed tasks, set job and task time limits and repair finished runs while keeping earlier output.
 - Run Python files and SQL in jobs, pin packages per task, export notebook results as HTML and submit one-off runs.
 - Start, watch and cancel notebook jobs over the compatible API. Everyone who can view the job can read its results.
 - Import Python and SQL files through the workspace API and read them in the app.

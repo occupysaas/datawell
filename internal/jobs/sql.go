@@ -96,7 +96,7 @@ type defaults struct {
 	}
 }
 
-func (r *run) runSQL(ctx context.Context, t task, source string, base defaults, check func() error, save func(int, []notebooks.Output) error) error {
+func (r *run) runSQL(ctx context.Context, statement *string, t task, source string, base defaults, check func() error, save func(int, []notebooks.Output) error) error {
 	if r.DialSQL == nil {
 		return bad("Running SQL isn't set up.")
 	}
@@ -125,7 +125,7 @@ func (r *run) runSQL(ctx context.Context, t task, source string, base defaults, 
 		return bad("The SQL file has no statements.")
 	}
 	table, size := notebooks.Output{Kind: "table"}, 0
-	return service.JobStatements(ctx, r.account, t.SQL.Warehouse, base.Catalog, base.Schema, params, parts, 1000, check, func(row []*string) error {
+	return service.JobStatements(ctx, r.account, t.SQL.Warehouse, base.Catalog, base.Schema, params, parts, 1000, statement, check, func(row []*string) error {
 		raw, _ := json.Marshal(row)
 		size += len(raw) + 1
 		if size > 7<<20 { // with its columns it stays below what a cell may show

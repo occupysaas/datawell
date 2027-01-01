@@ -39,7 +39,7 @@ type Service struct {
 // Routes adds the operations. Client libraries use either of the two versions.
 func (s *Service) Routes(mux *http.ServeMux) {
 	for _, base := range []string{"/api/2.1/jobs/", "/api/2.2/jobs/"} {
-		for _, op := range []string{"run-now", "runs/cancel", "runs/cancel-all", "runs/delete"} {
+		for _, op := range []string{"run-now", "runs/cancel", "runs/cancel-all", "runs/repair", "runs/delete"} {
 			mux.HandleFunc("POST "+base+op, s.Auth.Require(s.changeRun))
 		}
 		for _, op := range []string{"get", "get-output", "list", "export"} {
@@ -392,7 +392,7 @@ func (s *Service) save(ctx context.Context, tx pgx.Tx, u auth.User, j job, next 
 			return err
 		}
 	}
-	if _, err := tx.Exec(ctx, "UPDATE jobs SET name = $2, settings = $3, run_as = $4, changed_at = now() WHERE job_id = $1", j.ID, next.Name, text(next), account); err != nil {
+	if _, err := tx.Exec(ctx, "UPDATE jobs SET name = $2, settings = $3, taken_over = CASE WHEN run_as <> $4 THEN now() ELSE taken_over END, run_as = $4, changed_at = now() WHERE job_id = $1", j.ID, next.Name, text(next), account); err != nil {
 		return err
 	}
 	if !may {

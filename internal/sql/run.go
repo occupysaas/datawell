@@ -317,7 +317,7 @@ func explain(err error) (code, state, message string) {
 // account. It stops at the first error. before is asked before each one, and after gets
 // what each one gave. Nobody finds them among their own statements.
 func (s *Service) JobStatements(ctx context.Context, person int64, warehouse, catalog, schema string, params []spark.Parameter, texts []string, rows int,
-	before func() error, each func([]*string) error, after func(int, spark.Result) error) error {
+	idOut *string, before func() error, each func([]*string) error, after func(int, spark.Result) error) error {
 	if s.Compute.Runner == nil {
 		return bad("Running code isn't set up on this server.")
 	}
@@ -335,6 +335,7 @@ func (s *Service) JobStatements(ctx context.Context, person int64, warehouse, ca
 	}); err != nil {
 		return err
 	}
+	*idOut = id
 	working, cancel := context.WithCancelCause(ctx)
 	watched := make(chan struct{})
 	go func() { defer close(watched); s.watch(working, cancel, id) }()

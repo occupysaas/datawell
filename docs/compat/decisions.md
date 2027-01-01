@@ -183,7 +183,9 @@ The [design](../superpowers/specs/2027-01-01-j1-jobs-runs-design.md) says why.
 | `jobs/update` | `tasks` and `job_clusters` are merged by their keys, and every other field is replaced. `fields_to_remove` is applied first. |
 | `CAN_EDIT` | Refused. It would be the same as `CAN_MANAGE`. |
 | `max_concurrent_runs` | 1 if it's left out. |
-| `max_retries` | Settings accept 0 to 20. Starting a run with retries is still refused. |
+| `max_retries` | Allow 0 to 20 extra tries per task per repair. Retry failures and, with `retry_on_timeout`, timeouts. A cancellation, lost holder or loss of access stops retries. |
+| `timeout_seconds` | A task gets a fresh limit each try. The current job limit includes environment startup and retry waits. Time in the queue is free. Zero removes the limit. |
+| `runs/repair` | Keep the run, its definition and unselected results. Copy selected sources again after checking confirmation. Only the newest try counts. Count retention from the new end. |
 | `new_cluster`, `job_clusters` | All tasks of a run share one environment, so the sizes must be the same. |
 | `{{...}}` in parameters | `job.id`, `job.run_id`, `job.parameters.NAME` and `task.name`. Others are refused. |
 | Any other field | Refused by name, so that nobody believes that it works. A field that comes twice is refused too. |
