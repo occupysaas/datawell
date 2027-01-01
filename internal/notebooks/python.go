@@ -12,7 +12,9 @@ import (
 	_ "image/jpeg" // to read how large a picture is
 	_ "image/png"
 	"io"
+	"maps"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -27,6 +29,7 @@ const (
 	mostPicture = 5 << 20
 	mostPoints  = 20_000_000
 	mostRows    = 1000
+	mostOutputs = 500 // of one cell, apart from text
 	mostColumns = 10_000
 	keyLasts    = 2 * time.Hour // longer than any key
 	sending     = 30 * time.Second
@@ -282,7 +285,7 @@ const blacked = "██████"
 func (p *Python) clean(s string) string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for key := range p.hidden {
+	for _, key := range slices.SortedFunc(maps.Keys(p.hidden), func(a, b string) int { return len(b) - len(a) }) {
 		s = strings.ReplaceAll(s, key, blacked)
 	}
 	return strings.ReplaceAll(strings.ToValidUTF8(s, "\uFFFD"), "\x00", "\uFFFD")
@@ -308,16 +311,17 @@ type sieve struct {
 	each        func(Output) error
 	held        string // text that may be half a key
 	text, bytes int
+	count       int // apart from text
 	dropped     bool
 	late        bool // an error came after there was no more room
 }
 
 func (s *sieve) take(m message) error {
 	if m.Kind == "text" {
-		all := s.held + m.Text
+		all := s.p.clean(s.held + m.Text) // whole keys first, as one can end like it begins
 		at := len(all) - s.p.begun(all)
 		s.held = all[at:]
-		return s.pass(Output{Kind: "text", Text: s.p.clean(all[:at])})
+		return s.pass(Output{Kind: "text", Text: all[:at]})
 	}
 	if err := s.flush(); err != nil {
 		return err
@@ -378,19 +382,15 @@ func (s *sieve) pass(o Output) error {
 	if o.Kind == "text" && o.Text == "" {
 		return nil
 	}
-	size, text := 0, 0
-	switch o.Kind {
-	case "text", "error":
-		text = len(o.Text) + len(o.Name) + len(o.Message) + len(o.Trace)
-		size = text
-	default:
-		whole, err := json.Marshal(o)
-		if err != nil {
-			return err
-		}
-		size = len(whole)
+	whole, err := json.Marshal(o)
+	if err != nil {
+		return err
 	}
-	if s.text+text > mostText || s.bytes+size > mostBytes {
+	size, text := len(whole), len(o.Text)+len(o.Name)+len(o.Message)+len(o.Trace)
+	if o.Kind != "text" { // pieces of text are put together
+		s.count++
+	}
+	if s.text+text > mostText || s.bytes+size > mostBytes || s.count > mostOutputs {
 		if o.Kind == "error" && !s.late && len(o.Name) < 1<<10 { // why it failed matters most
 			s.late = true
 			o.Trace, o.Message = "", strings.ToValidUTF8(o.Message[:min(len(o.Message), 4<<10)], "")

@@ -334,6 +334,11 @@ func TestLimits(t *testing.T) {
 	if err := b.db.QueryRow(t.Context(), "SELECT count(*) FILTER (WHERE cleared), (SELECT count(*) FROM notebook_outputs) FROM notebook_runs").Scan(&cleared, &left); err != nil || cleared != 1 || left != 1 {
 		t.Errorf("%d cleared, %d outputs left, %v", cleared, left, err)
 	}
+	// What is stored is what is counted.
+	var counted, stored int
+	if err := b.db.QueryRow(t.Context(), "SELECT bytes, (SELECT sum(length(data::text)) FROM notebook_outputs o WHERE o.run_id = r.run_id) FROM notebook_runs r WHERE run_id = $1", first).Scan(&counted, &stored); err != nil || counted != stored || stored == 0 {
+		t.Errorf("%d counted, %d stored, %v", counted, stored, err)
+	}
 	// Ten in one cluster.
 	b.exec("UPDATE notebook_sessions SET ended_at = now()")
 	for i := range mostSessions {

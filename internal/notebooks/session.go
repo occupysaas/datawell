@@ -253,14 +253,14 @@ func (h *held) cell(ctx context.Context, t task) error {
 		}
 	}
 	unstored := stop()
-	if unstored != nil {
+	if unstored != nil { // if Python finished the cell, its variables can stay
 		slog.Error("could not store what a notebook's cell showed", "run", t.id, "error", unstored)
 		state = "FAILED"
 	}
 	ctx, done := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer done()
 	if err := pgx.BeginFunc(ctx, h.DB, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "UPDATE notebook_runs SET state = CASE WHEN finished_at IS NULL THEN $2 ELSE state END, finished_at = coalesce(finished_at, now()), bytes = $3 WHERE run_id = $1", t.id, state, show.bytes); err != nil {
+		if _, err := tx.Exec(ctx, "UPDATE notebook_runs SET state = CASE WHEN finished_at IS NULL THEN $2 ELSE state END, finished_at = coalesce(finished_at, now()) WHERE run_id = $1", t.id, state); err != nil {
 			return err
 		}
 		if unstored != nil {
@@ -273,9 +273,13 @@ func (h *held) cell(ctx context.Context, t task) error {
 				return err
 			}
 		}
+		// One after the other, or two sessions of one person wouldn't count each other's.
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('notebook results of ' || $1::bigint, 0))", h.person); err != nil {
+			return err
+		}
 		_, err := tx.Exec(ctx, `WITH old AS (UPDATE notebook_runs SET bytes = 0, cleared = true WHERE run_id IN (SELECT run_id FROM (
 			SELECT run_id, sum(bytes) OVER (ORDER BY run_id DESC) AS total FROM notebook_runs JOIN notebook_sessions USING (session_id)
-			WHERE person = $1 AND bytes > 0) x WHERE total > $2) RETURNING run_id)
+			WHERE person = $1 AND bytes > 0) x WHERE total > $2) AND finished_at IS NOT NULL RETURNING run_id)
 			DELETE FROM notebook_outputs USING old WHERE notebook_outputs.run_id = old.run_id`, h.person, int64(keepBytes))
 		return err
 	}); err != nil {
@@ -515,11 +519,10 @@ type show struct {
 	}
 	run int64
 
-	mu    sync.Mutex
-	wait  []Output
-	n     int
-	bytes int64
-	err   error
+	mu   sync.Mutex
+	wait []Output
+	n    int
+	err  error
 }
 
 func (s *show) add(o Output) error {
@@ -570,14 +573,12 @@ func (s *show) write() {
 		batch.Queue("INSERT INTO notebook_outputs (run_id, n, data) VALUES ($1, $2, $3)", s.run, s.n, data)
 		s.n, size = s.n+1, size+len(data)
 	}
+	// In the same transaction, so that no result is ever left out of the count.
+	batch.Queue("UPDATE notebook_runs SET bytes = bytes + $2 WHERE run_id = $1", s.run, size)
 	ctx, done := context.WithTimeout(context.Background(), 30*time.Second)
 	defer done()
 	err := s.db.SendBatch(ctx, batch).Close()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err != nil {
-		s.err = err
-		return
-	}
-	s.bytes += int64(size)
+	s.err = err
 }

@@ -253,3 +253,31 @@ func TestWhatNobodyWaitsFor(t *testing.T) {
 		t.Errorf("the next one gave %+v, %s", all, state)
 	}
 }
+
+func TestKeysThatEndAsTheyBegin(t *testing.T) {
+	t.Parallel()
+	p := lines(t, map[string]string{"a.token": "abcXab", "b.token": "abcXabLonger"},
+		object{"id": 1, "kind": "text", "text": "1 abcXab"}, object{"id": 1, "kind": "text", "text": " 2 abc"},
+		object{"id": 1, "kind": "text", "text": "Xab 3 abcXabLonger ab"})
+	all, _ := run(t, p, 1, "")
+	text := ""
+	for _, o := range all {
+		text += o.Text
+	}
+	if want := "1 " + blacked + " 2 " + blacked + " 3 " + blacked + " ab"; text != want {
+		t.Errorf("the text is %q, not %q", text, want)
+	}
+}
+
+func TestManySmallResults(t *testing.T) {
+	t.Parallel()
+	var sent []any
+	for range mostOutputs + 50 {
+		sent = append(sent, object{"id": 1, "kind": "error"})
+	}
+	all, _ := run(t, lines(t, nil, sent...), 1, "")
+	// The last ones say that something is missing, and why the cell failed.
+	if len(all) != mostOutputs+2 || all[mostOutputs].Kind != "dropped" {
+		t.Errorf("%d came through", len(all))
+	}
+}
