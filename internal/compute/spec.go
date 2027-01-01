@@ -138,3 +138,26 @@ func (s spec) read() (w wish, err error) {
 	}
 	return w, nil
 }
+
+// ForRun checks the cluster that a job asks for its runs, and returns its size. It belongs
+// to the job's account and goes with the run, so it can't say otherwise. Empty fields are
+// taken out of asked, because what the job keeps has only what was checked.
+func ForRun(asked map[string]any) (size string, err error) {
+	s := spec{}
+	for name, value := range asked {
+		if s[name], err = json.Marshal(value); err != nil {
+			return "", err
+		}
+	}
+	w, err := s.read()
+	switch {
+	case err != nil:
+		return "", err
+	case w.person != "":
+		return "", bad("The cluster of a run belongs to the job's account. Leave out single_user_name.")
+	case w.idle != nil:
+		return "", bad("The cluster of a run ends with it. Leave out autotermination_minutes.")
+	}
+	maps.DeleteFunc(asked, func(name string, _ any) bool { _, kept := s[name]; return !kept })
+	return w.size, nil
+}

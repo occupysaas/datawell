@@ -247,6 +247,11 @@ func mayCreate(ctx context.Context, db access.Querier, user int64) error {
 	return err
 }
 
+// MayCreate says whether someone may have environments of their own for code.
+func MayCreate(ctx context.Context, db access.Querier, person int64) error {
+	return mayCreate(ctx, db, person)
+}
+
 func (s *Service) create(w http.ResponseWriter, r *http.Request, u auth.User) error {
 	ctx := r.Context()
 	if err := mayCreate(ctx, s.DB, u.ID); err != nil {

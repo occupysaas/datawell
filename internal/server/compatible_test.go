@@ -70,6 +70,8 @@ var built = map[string]string{ // who may use it: everyone, admins, whoever may 
 	"PATCH /api/2.0/sql/queries/{id}": "someone", "DELETE /api/2.0/sql/queries/{id}": "someone",
 	"GET /api/2.0/notification-destinations": "everyone", "GET /api/2.0/notification-destinations/{id}": "everyone", "POST /api/2.0/notification-destinations": "admins",
 	"PATCH /api/2.0/notification-destinations/{id}": "admins", "DELETE /api/2.0/notification-destinations/{id}": "admins",
+	"POST /api/2.2/jobs/create": "everyone", "GET /api/2.2/jobs/list": "everyone", "GET /api/2.2/jobs/get": "someone",
+	"POST /api/2.2/jobs/update": "someone", "POST /api/2.2/jobs/reset": "someone", "POST /api/2.2/jobs/delete": "someone",
 	"POST /api/2.0/workspace/mkdirs": "everyone", "GET /api/2.0/workspace/list": "everyone",
 	"GET /api/2.0/workspace/get-status": "everyone", "POST /api/2.0/workspace/import": "everyone",
 	"GET /api/2.0/workspace/export": "everyone", "POST /api/2.0/workspace/delete": "everyone",
@@ -136,6 +138,7 @@ func TestWhoMayUseCompatibleOperations(t *testing.T) {
 				continue
 			}
 			seen++
+			s.exec("DELETE FROM sign_in_attempts") // so many wrong tokens would be refused
 			stranger.want(401, method, address, "{}")
 			wrong.want(401, method, address, "{}")
 			if who == "someone" {

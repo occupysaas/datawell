@@ -44,10 +44,10 @@ What decides which step runs when:
 
 `CAN_EDIT` is refused by name: it would be the same as `CAN_MANAGE` with the rules above.
 
-- **A new job is seen only by its maker and administrators.**
+- **A new job is seen only by its maker and administrators,** unless the request that makes it names others.
 - **Sharing a job shares the results of its runs.** They can hold rows that only the job's account may read. That differs from notebooks and SQL, where only whoever ran it sees a result. A job has no one who sits in front of it, and whoever has to repair it must see what went wrong. The answer of the permissions operation can't warn, so the guide does, and J3 will at the place where someone shares.
 - **Administrators see them too,** for the same reason.
-- **Making a job** needs the right to create environments, if a step runs Python. A job with only SQL steps needs the right to use its warehouse.
+- **Making a job** needs the right to create environments, if a step runs in an environment: a notebook, also one in SQL, or a Python file. A job with only SQL steps needs the right to use its warehouse.
 - **A run without a job** (`runs/submit`) follows the same rules for its account, steps and environment. Its definition never changes. Only whoever sent it and administrators see it, unless it names others. It can be repaired and deleted, but not shared later. `group_name` in `run_as` is refused.
 
 ### Steps
