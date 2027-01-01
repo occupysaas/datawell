@@ -28,7 +28,6 @@ type inputs struct {
 }
 
 func (in inputs) check(s settings) error {
-	unsupported := func(name string) error { return bad("DataWell can't run a job with %s yet.", name) }
 	known := func(name string) bool {
 		return slices.ContainsFunc(s.Parameters, func(p parameter) bool { return p.Name == name })
 	}
@@ -48,25 +47,10 @@ func (in inputs) check(s settings) error {
 			return bad("%s", why)
 		}
 	}
-	switch {
-	case s.EmailNotifications != nil:
-		return unsupported("email_notifications")
-	case s.WebhookNotifications != nil:
-		return unsupported("webhook_notifications")
-	case s.NotificationSettings != nil:
-		return unsupported("notification_settings")
-	}
+
 	for _, t := range s.Tasks {
 		if err := t.checkPackages(); err != nil {
 			return bad("%s", err)
-		}
-		switch {
-		case t.EmailNotifications != nil:
-			return unsupported("email_notifications")
-		case t.WebhookNotifications != nil:
-			return unsupported("webhook_notifications")
-		case t.NotificationSettings != nil:
-			return unsupported("notification_settings")
 		}
 	}
 	return nil
@@ -233,16 +217,28 @@ func (in inputs) admit(ctx context.Context, tx pgx.Tx, j job, caller int64) (int
 
 // finish records every terminal transition under the same lock as its consequences.
 func finish(ctx context.Context, tx pgx.Tx, id int64, holder string, step int64, result, message string) error {
+	return endAttempt(ctx, tx, id, holder, step, result, message, false)
+}
+
+func endAttempt(ctx context.Context, tx pgx.Tx, id int64, holder string, step int64, result, message string, again bool) error {
 	phase := "TERMINATED"
 	switch result {
 	case "MAXIMUM_CONCURRENT_RUNS_REACHED", "EXCLUDED", "UPSTREAM_FAILED", "UPSTREAM_CANCELED":
 		phase = "SKIPPED"
 	}
 	if step != 0 {
-		_, err := tx.Exec(ctx, `UPDATE job_steps SET phase=$3,result=$4,message=$5,ended=now() WHERE run_id=$1 AND id=$6 AND ended IS NULL AND EXISTS(SELECT FROM job_runs WHERE id=$1 AND holder=$2 FOR UPDATE)`, id, holder, phase, result, message, step)
-		return err
+		tag, err := tx.Exec(ctx, `UPDATE job_steps SET phase=$3,result=$4,message=$5,ended=now() WHERE run_id=$1 AND id=$6 AND ended IS NULL AND EXISTS(SELECT FROM job_runs WHERE id=$1 AND holder=$2 FOR UPDATE)`, id, holder, phase, result, message, step)
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+	} else {
+		tag, err := tx.Exec(ctx, "UPDATE job_runs SET phase=$3,result=$4,message=$5,ended=now() WHERE id=$1 AND holder=$2 AND ended IS NULL", id, holder, phase, result, message)
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+		if _, err = tx.Exec(ctx, "UPDATE job_tokens SET ended=now() WHERE run_id=$1", id); err != nil {
+			return err
+		}
 	}
-	_, err := tx.Exec(ctx, `WITH done AS (UPDATE job_runs SET phase=$3,result=$4,message=$5,ended=now() WHERE id=$1 AND holder=$2 AND ended IS NULL RETURNING id)
- UPDATE job_tokens SET ended=now() FROM done WHERE run_id=done.id`, id, holder, phase, result, message)
-	return err
+	return notify(ctx, tx, id, step, result, again)
 }

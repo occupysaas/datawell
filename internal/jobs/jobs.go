@@ -38,6 +38,7 @@ type Service struct {
 
 // Routes adds the operations. Client libraries use either of the two versions.
 func (s *Service) Routes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /datawell/1/jobs/runs/{id}/messages", s.Auth.Require(s.readRun))
 	for _, base := range []string{"/api/2.1/jobs/", "/api/2.2/jobs/"} {
 		for _, op := range []string{"run-now", "runs/cancel", "runs/cancel-all", "runs/repair", "runs/delete"} {
 			mux.HandleFunc("POST "+base+op, s.Auth.Require(s.changeRun))
@@ -196,17 +197,24 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request, u auth.User) er
 	var token *string
 	if submit {
 		var request struct {
-			Name   string                               `json:"run_name"`
-			Tasks  []task                               `json:"tasks"`
-			RunAs  *runAs                               `json:"run_as"`
-			Queue  *queue                               `json:"queue"`
-			Token  *string                              `json:"idempotency_token"`
-			Access []compatible.IamAccessControlRequest `json:"access_control_list"`
+			EmailNotifications   *emails                              `json:"email_notifications"`
+			WebhookNotifications *webhooks                            `json:"webhook_notifications"`
+			NotificationSettings *quiet                               `json:"notification_settings"`
+			Name                 string                               `json:"run_name"`
+			Tasks                []task                               `json:"tasks"`
+			RunAs                *runAs                               `json:"run_as"`
+			Queue                *queue                               `json:"queue"`
+			Token                *string                              `json:"idempotency_token"`
+			Access               []compatible.IamAccessControlRequest `json:"access_control_list"`
 		}
 		if err := strict(raw, &request); err != nil {
 			return err
 		}
-		in.settings = settings{Name: request.Name, Tasks: request.Tasks, RunAs: request.RunAs, Queue: request.Queue}
+		in.settings = settings{
+			Name: request.Name, Tasks: request.Tasks, RunAs: request.RunAs, Queue: request.Queue,
+			EmailNotifications: request.EmailNotifications, WebhookNotifications: request.WebhookNotifications,
+			NotificationSettings: request.NotificationSettings,
+		}
 		in.Access, token = request.Access, request.Token
 	} else if err := strict(raw, &in); err != nil {
 		return err
@@ -386,7 +394,7 @@ func (s *Service) save(ctx context.Context, tx pgx.Tx, u auth.User, j job, next 
 		return httpapi.Fail(http.StatusForbidden, "Only the account that this job runs as can change what it does, or an administrator if that is a service account. "+
 			"You can change its name, description, tags, messages and access, or take it over by sending all of its settings with yourself as run_as.")
 	}
-	if text(next.told()) != text(j.Settings.told()) {
+	if moves || text(next.told()) != text(j.Settings.told()) {
 		if err := tell(ctx, tx, next); err != nil {
 			return err
 		}

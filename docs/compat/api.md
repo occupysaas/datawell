@@ -43,17 +43,20 @@ DataWell stores notebooks as raw UTF-8 Jupyter nbformat v4 JSON bytes (never Pos
   - `SOURCE` in and out preserves the same text, apart from line endings; `SOURCE` to `JUPYTER` keeps the same cells.
   - `JUPYTER` to `SOURCE` omits outputs because the text format has none, emits code cells starting with a language marker (`%sql`, `%md`, etc.) as `MAGIC` lines, and refuses raw cells, attachments, an unescaped separator line, or an unclosed multiline string before another cell with the 1-based cell number rather than silently losing data.
 
-## Messages about jobs (N1)
+## Messages about jobs (N1, J1)
+
+See [Jobs and runs](../jobs.md) for recipients and events. DataWell adds `GET /datawell/1/jobs/runs/{id}/messages` for viewers. Each entry gives the event, task key (empty for the run), time, direct address, destination names and status (`waiting`, `sent`, `failed` or `unqueued`).
 
 A `WEBHOOK` destination gets this as JSON when something happens to a run. The shape comes from Databricks' public documentation page *Add notifications on a job* (`https://docs.databricks.com/aws/en/jobs/notifications`, found by web search on 2026-12-30):
 
 | Field | What it has |
 |---|---|
-| `event_type` | `jobs.on_start`, `jobs.on_success`, `jobs.on_failure` or `jobs.on_duration_warning_threshold_exceeded` |
+| `event_type` | `jobs.on_start`, `jobs.on_success` or `jobs.on_failure` |
 | `workspace_id` | Always `"1"` |
 | `run.run_id`, `job.job_id` | IDs as text |
 | `job.name` | The job's name |
-| `links` | The pages of the run and the job, each with `text` and `href`. Empty without `DATAWELL_URL`. |
+| `task` | Ours: `{"task_key": …}`, only in a message about a step. |
+| `links` | Empty until jobs have pages. |
 
 The header `X-DataWell-Message` has an ID that stays the same if a message is sent again. `X-DataWell-Time` says when it happened. A `SLACK` destination gets one `text`, as Slack's incoming webhooks take it.
 

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Send email and webhook messages about jobs and their steps. Check delivery from the run with the DataWell API.
 - Retry failed tasks, set job and task time limits and repair finished runs while keeping earlier output.
 - Run Python files and SQL in jobs, pin packages per task, export notebook results as HTML and submit one-off runs.
 - Start, watch and cancel notebook jobs over the compatible API. Everyone who can view the job can read its results.

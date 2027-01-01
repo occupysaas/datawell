@@ -1,10 +1,27 @@
 {
   "name": "jobs",
-  "about": "A job that never runs: make, read, rename, list, delete",
+  "about": "Make and change a notebook job, start it twice with one token, inspect and cancel the run, request repair and submit a separate run",
   "sources": [
     "https://github.com/databricks/databricks-sdk-go/blob/v0.218.0/service/jobs/impl.go"
   ],
   "steps": [
+    {
+      "name": "import a notebook",
+      "call": "POST /api/2.0/workspace/import",
+      "body": {
+        "path": "/Users/{{me}}/{{run}}",
+        "format": "SOURCE",
+        "language": "PYTHON",
+        "content": "cHJpbnQoMSkK"
+      },
+      "undo": {
+        "call": "POST /api/2.0/workspace/delete",
+        "body": {
+          "path": "/Users/{{me}}/{{run}}",
+          "recursive": true
+        }
+      }
+    },
     {
       "name": "make a job",
       "call": "POST /api/2.2/jobs/create",
@@ -66,6 +83,106 @@
     {
       "name": "list its runs",
       "call": "GET /api/2.2/jobs/runs/list?job_id={{job}}&limit=1"
+    },
+    {
+      "name": "reset the job",
+      "call": "POST /api/2.2/jobs/reset",
+      "body": {
+        "job_id": "{{#job}}",
+        "new_settings": {
+          "name": "{{run}}",
+          "max_concurrent_runs": 1,
+          "tasks": [
+            {
+              "task_key": "one",
+              "notebook_task": {
+                "notebook_path": "/Users/{{me}}/{{run}}"
+              }
+            }
+          ]
+        }
+      },
+      "readOnly": true
+    },
+    {
+      "name": "start once",
+      "call": "POST /api/2.2/jobs/run-now",
+      "body": {
+        "job_id": "{{#job}}",
+        "idempotency_token": "{{run}}"
+      },
+      "save": {
+        "execution": "run_id"
+      },
+      "undo": {
+        "call": "POST /api/2.2/jobs/runs/cancel",
+        "body": {
+          "run_id": "{{#execution}}"
+        }
+      }
+    },
+    {
+      "name": "repeat the token",
+      "call": "POST /api/2.2/jobs/run-now",
+      "body": {
+        "job_id": "{{#job}}",
+        "idempotency_token": "{{run}}"
+      },
+      "readOnly": true
+    },
+    {
+      "name": "inspect the run",
+      "call": "GET /api/2.2/jobs/runs/get?run_id={{execution}}"
+    },
+    {
+      "name": "ask for output with the parent ID",
+      "call": "GET /api/2.2/jobs/runs/get-output?run_id={{execution}}"
+    },
+    {
+      "name": "cancel the run",
+      "call": "POST /api/2.2/jobs/runs/cancel",
+      "body": {
+        "run_id": "{{#execution}}"
+      },
+      "readOnly": true
+    },
+    {
+      "name": "request repair",
+      "call": "POST /api/2.2/jobs/runs/repair",
+      "body": {
+        "run_id": "{{#execution}}",
+        "rerun_all_failed_tasks": true
+      },
+      "undo": {
+        "call": "POST /api/2.2/jobs/runs/cancel",
+        "body": {
+          "run_id": "{{#execution}}"
+        }
+      }
+    },
+    {
+      "name": "submit once",
+      "call": "POST /api/2.2/jobs/runs/submit",
+      "body": {
+        "run_name": "{{run}}",
+        "tasks": [
+          {
+            "task_key": "one",
+            "notebook_task": {
+              "notebook_path": "/Users/{{me}}/{{run}}"
+            }
+          }
+        ]
+      },
+      "save": {
+        "submitted": "run_id"
+      },
+      "undo": {
+        "call": "POST /api/2.2/jobs/runs/cancel",
+        "body": {
+          "run_id": "{{#submitted}}"
+        }
+      }
     },
     {
       "name": "delete it",

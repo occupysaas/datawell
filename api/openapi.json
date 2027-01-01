@@ -3460,6 +3460,54 @@
         },
         "x-source": "DataWell's own operation"
       }
+    },
+    "/datawell/1/jobs/runs/{id}/messages": {
+      "get": {
+        "operationId": "listRunMessages",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Messages about this run and its tasks.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunMessages"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -5080,6 +5128,61 @@
           "next": {
             "type": "integer",
             "description": "Where to go on."
+          }
+        }
+      },
+      "RunMessage": {
+        "type": "object",
+        "required": [
+          "event",
+          "step",
+          "when",
+          "status",
+          "address",
+          "destinations"
+        ],
+        "properties": {
+          "event": {
+            "type": "string"
+          },
+          "step": {
+            "type": "string"
+          },
+          "when": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "waiting",
+              "sent",
+              "failed",
+              "unqueued"
+            ]
+          },
+          "address": {
+            "type": "string"
+          },
+          "destinations": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "RunMessages": {
+        "type": "object",
+        "required": [
+          "messages"
+        ],
+        "properties": {
+          "messages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RunMessage"
+            }
           }
         }
       }

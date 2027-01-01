@@ -1,6 +1,6 @@
 # DataWell
 
-DataWell is an open-source, self-hosted data workspace for small teams: notebooks, SQL, scheduled jobs and a data catalog on top of Apache Spark. Programs written for the main Databricks APIs are meant to work with it. It is licensed [Apache-2.0](LICENSE).
+DataWell is an open-source, self-hosted data workspace for small teams: notebooks, SQL, jobs and a data catalog on top of Apache Spark. Programs written for the main Databricks APIs are meant to work with it. It is licensed [Apache-2.0](LICENSE).
 
 DataWell is an independent project. It is not affiliated with or endorsed by Databricks.
 
@@ -25,7 +25,7 @@ A preview with made-up data.
 
 ## Status
 
-You can sign in, manage people and groups, browse tables, run SQL, see results as charts, save and share queries, and write, run and share notebooks in Python and SQL. You can also open Python and SQL files imported through the workspace API. There are no jobs or dashboards yet. Tables are shared over the API, not in the app yet. The [roadmap](docs/paths/README.md) lists what is planned and what you can build, and you can [vote for what comes next](docs/voting.md).
+You can sign in, manage people and groups, browse tables, run SQL, see results as charts, save and share queries, and write, run and share notebooks in Python and SQL. You can also open Python and SQL files imported through the workspace API. You can run [jobs](docs/jobs.md) through the API. There are no dashboards yet. Tables are shared over the API, not in the app yet. The [roadmap](docs/paths/README.md) lists what is planned and what you can build, and you can [vote for what comes next](docs/voting.md).
 
 ## What it is for
 
@@ -71,6 +71,7 @@ go run ./cmd/datawell
 `npm run dev` in `web/` serves the web app with live reload and passes requests on to that server.
 
 [docs/engines.md](docs/engines.md) describes Spark, Unity Catalog and the storage, which the server uses only if you [let it run people's code](docs/running-code.md).
+[Jobs and runs](docs/jobs.md) shows how to run steps in order and share their results.
 
 ## Contributing
 

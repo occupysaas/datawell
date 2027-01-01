@@ -402,10 +402,7 @@ func (s *settings) told() (all []notifications.To) {
 			emails []string
 			hooks  []webhook
 		}{{e.OnStart, w.OnStart}, {e.OnSuccess, w.OnSuccess}, {e.OnFailure, w.OnFailure}} {
-			to := notifications.To{Emails: one.emails}
-			for _, h := range one.hooks {
-				to.Destinations = append(to.Destinations, h.ID)
-			}
+			to := recipients(one.emails, one.hooks)
 			if len(to.Emails)+len(to.Destinations) > 0 {
 				all = append(all, to)
 			}

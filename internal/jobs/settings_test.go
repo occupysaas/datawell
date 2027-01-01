@@ -33,6 +33,9 @@ func TestWhatAJobCanSay(t *testing.T) {
 	}
 	task := func(more string) string { return `{"tasks":[{"task_key":"a",` + more + `}]}` }
 	for raw, says := range map[string]string{
+		`{"email_notifications":{"on_duration_warning_threshold_exceeded":[]}}`:             "on_duration_warning_threshold_exceeded",
+		task(nb + `,"webhook_notifications":{"on_duration_warning_threshold_exceeded":[]}`): "on_duration_warning_threshold_exceeded",
+		task(nb + `,"notification_settings":{"other":true}`):                                "other",
 		`{}`: "at least one task",
 		`{"parameters":[{"name":"a","default":"{{job.start_time}}"}]}`:              "fills in nothing",
 		`{"schedule":{"quartz_cron_expression":"0 0 0 * * ?","timezone_id":"UTC"}}`: "schedule",

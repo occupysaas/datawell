@@ -33,6 +33,7 @@ func TestRunRights(t *testing.T) {
 		t.Helper()
 		id := number(mei.want(200, "POST", jobPath+"run-now", request).at("run_id"))
 		body := `{"run_id":` + id + `}`
+		c.want(read, "GET", "/datawell/1/jobs/runs/"+id+"/messages", "")
 		c.want(read, "GET", jobPath+"runs/get?run_id="+id, "")
 		list := c.want(200, "GET", "/api/2.1/jobs/runs/list?job_id="+job, "")
 		strict[compatible.JobsListRunsResponse](list)
@@ -71,7 +72,7 @@ func TestRunRights(t *testing.T) {
 }
 
 func TestNotebookJob(t *testing.T) {
-	for _, scenario := range []string{"success", "late success", "run limit", "step limit", "retry timeout", "deleted source", "lost holder", "cancel", "inactive", "inactive before", "inactive between", "waiting", "starting", "lost answer"} {
+	for _, scenario := range []string{"success", "late success", "run limit", "step limit", "retry timeout", "last attempt", "deleted source", "lost holder", "cancel", "inactive", "inactive before", "inactive between", "waiting", "starting", "lost answer"} {
 		t.Run(scenario, func(t *testing.T) { t.Parallel(); notebookJob(t, scenario) })
 	}
 }
@@ -80,6 +81,10 @@ func notebookJob(t *testing.T, scenario string) {
 	s, p, ada, mei, noam := newComputeSite(t)
 	const path = "/Users/mei@example.com/load"
 	mei.notebook(path)
+	last := scenario == "last attempt"
+	if last {
+		scenario = "retry timeout"
+	}
 	definition := strings.Replace(steps(path), `"task_key"`, `"max_retries":1,"task_key"`, 1)
 	if scenario == "retry timeout" {
 		definition = strings.Replace(definition, `"task_key"`, `"retry_on_timeout":true,"task_key"`, 1)
@@ -92,6 +97,11 @@ func notebookJob(t *testing.T, scenario string) {
 	}
 	if scenario == "inactive between" || scenario == "lost answer" {
 		definition = definition[:len(definition)-1] + `,{"task_key":"next","depends_on":[{"task_key":"first"}],"notebook_task":{"notebook_path":"` + path + `"}}]`
+	}
+	const alerts = `"email_notifications":{"on_start":["old@example.com"],"on_success":["old@example.com"],"on_failure":["old@example.com"]},`
+	definition = alerts + strings.Replace(definition, `"task_key"`, alerts+`"task_key"`, 1)
+	if last {
+		definition = strings.Replace(definition, `"task_key"`, `"notification_settings":{"alert_on_last_attempt":true},"task_key"`, 1)
 	}
 	job := mei.job(`{` + definition + `}`)
 	start := func() string {
@@ -149,6 +159,8 @@ func notebookJob(t *testing.T, scenario string) {
 		if err := jobs.Hold(t.Context(), cells, run); err != nil {
 			t.Fatal(err)
 		}
+		equal(t, "ended before start", s.count("SELECT count(*) FROM notifications WHERE event='jobs.on_failure'"), 1)
+		equal(t, "never started", s.count("SELECT count(*) FROM notifications"), 1)
 		equal(t, scenario, result(), want)
 		return
 	}
@@ -194,6 +206,11 @@ func notebookJob(t *testing.T, scenario string) {
 		want := "TIMEDOUT"
 		if scenario == "retry timeout" {
 			want = "SUCCESS"
+			count := 6
+			if last {
+				count = 4
+			}
+			equal(t, "run and two tries", s.count("SELECT count(*) FROM notifications"), count)
 			equal(t, "retry", s.count("SELECT count(*) FROM job_steps WHERE attempt=1 AND result='SUCCESS'"), 1)
 		}
 		equal(t, scenario, result(), want)
@@ -208,6 +225,7 @@ func notebookJob(t *testing.T, scenario string) {
 		if err := jobs.Hold(t.Context(), cells, run); err != nil {
 			t.Fatal(err)
 		}
+		equal(t, "one start and one failure each", s.count("SELECT count(*) FROM notifications"), 4)
 		equal(t, "unknown outcome", result(), "FAILED")
 		return
 	case "lost answer": // the step was marked, but the holder never heard of it
@@ -255,6 +273,7 @@ func notebookJob(t *testing.T, scenario string) {
 			c.want(404, "POST", clusterPath+op, body(cluster))
 		}
 	}
+	mei.want(200, "POST", jobPath+"update", `{"job_id":`+job+`,"new_settings":{`+strings.ReplaceAll(definition, "old@example.com", "new@example.com")+`}}`)
 	ada.want(200, "POST", wsCompat+"import", importJSON(path, "SOURCE", "PYTHON", "# Databricks notebook source\nprint(2)", true))
 	close(release)
 	if err := <-done; err != nil {
@@ -262,6 +281,8 @@ func notebookJob(t *testing.T, scenario string) {
 	}
 	got := mei.want(200, "GET", jobPath+"runs/get?run_id="+id, "")
 	strict[compatible.JobsRun](got)
+	equal(t, "both starts", s.count("SELECT count(*) FROM notifications WHERE address='old@example.com' AND event='jobs.on_start'"), 2)
+	equal(t, "both ends", s.count("SELECT count(*) FROM notifications WHERE address='new@example.com' AND event='jobs.on_success'"), 2)
 	equal(t, "snapshot", got.at("state", "result_state"), "SUCCESS")
 	output := jobPath + "runs/get-output?run_id=" + number(got.at("tasks", 0, "run_id"))
 	noam.want(404, "GET", output, "")
@@ -454,7 +475,7 @@ func TestRepairNotebook(t *testing.T) {
 	s, p, ada, mei, noam := newComputeSite(t)
 	const path = "/Users/mei@example.com/mend"
 	mei.notebook(path)
-	job := mei.job(`{"parameters":[{"name":"day","default":"today"}],` + steps(path) + `}`)
+	job := mei.job(`{"email_notifications":{"on_start":["a@example.com"],"on_success":["a@example.com"],"on_failure":["a@example.com"]},"parameters":[{"name":"day","default":"today"}],` + steps(path) + `}`)
 	id := number(mei.want(200, "POST", jobPath+"run-now", `{"job_id":`+job+`,"notebook_params":{"keep":"yes"},"idempotency_token":"mend"}`).at("run_id"))
 	run, _ := strconv.ParseInt(id, 10, 64)
 	cells := &notebooks.Service{DB: s.db, Compute: &compute.Service{DB: s.db, Runner: p}}
@@ -522,6 +543,7 @@ func TestRepairNotebook(t *testing.T) {
 	hold()
 	got := get()
 	strict[compatible.JobsRun](got)
+	equal(t, "two starts, two failures and one success", s.count("SELECT count(*) FROM notifications"), 5)
 	equal(t, "mended", got.at("state", "result_state"), "SUCCESS")
 	equal(t, "original", got.at("repair_history", 0, "type"), "ORIGINAL")
 	equal(t, "repair", got.at("repair_history", 2, "type"), "REPAIR")
@@ -640,4 +662,41 @@ func TestRepairInCluster(t *testing.T) {
 		equal(t, "after repair", s.one("SELECT result FROM job_runs WHERE id=$1", run), want)
 	}
 	equal(t, "times that Python started", starts, 2)
+}
+
+func TestRunMessageHistory(t *testing.T) {
+	t.Parallel()
+	s, _, _, mei, noam := newComputeSite(t)
+	const path = "/Users/mei@example.com/load"
+	mei.notebook(path)
+	id := s.one(`INSERT INTO notification_destinations(name,type,addresses) VALUES ('Team','EMAIL','{hidden@example.com}') RETURNING destination_id::text`)
+	job := mei.job(`{"max_concurrent_runs":0,"webhook_notifications":{"on_failure":[{"id":"` + id + `"}]},"email_notifications":{"on_failure":["direct@example.com"]},` + steps(path) + `}`)
+	start := func() string {
+		run := number(mei.want(200, "POST", jobPath+"run-now", `{"job_id":`+job+`}`).at("run_id"))
+		return "/datawell/1/jobs/runs/" + run + "/messages"
+	}
+	url := start()
+	noam.want(404, "GET", url, "")
+	mei.want(404, "GET", "/datawell/1/jobs/runs/999999/messages", "")
+	got := mei.want(200, "GET", url, "")
+	equal(t, "destination", got.at("messages", 0, "destinations", 0), "Team")
+	equal(t, "private address", got.at("messages", 0, "address"), "")
+	equal(t, "direct", got.at("messages", 1, "address"), "direct@example.com")
+	equal(t, "pending", got.at("messages", 1, "status"), "waiting")
+	s.exec("UPDATE notifications SET done_at=now(),problem=CASE WHEN direct THEN '' ELSE 'failed' END")
+	got = mei.want(200, "GET", url, "")
+	equal(t, "destination failed", got.at("messages", 0, "status"), "failed")
+	equal(t, "direct sent", got.at("messages", 1, "status"), "sent")
+	s.exec("DELETE FROM notification_destinations")
+	got = mei.want(200, "GET", start(), "")
+	equal(t, "gone", len(got.at("messages").([]any)), 1)
+	s.exec("ALTER TABLE notifications ADD CONSTRAINT reject_messages CHECK (false) NOT VALID")
+	got = mei.want(200, "GET", start(), "")
+	equal(t, "queue error", got.at("messages", 0, "status"), "unqueued")
+	s.exec("ALTER TABLE notifications DROP CONSTRAINT reject_messages")
+	s.exec(`INSERT INTO notifications(address,direct,event,job_id,run_id,job_name,happened_at,run_path,job_path)
+ SELECT 'a@example.com',true,'jobs.on_failure',0,0,'x',now(),'','' FROM generate_series(1,10000)`)
+	got = mei.want(200, "GET", start(), "")
+	equal(t, "full", got.at("messages", 0, "status"), "unqueued")
+	equal(t, "address", got.at("messages", 0, "address"), "direct@example.com")
 }

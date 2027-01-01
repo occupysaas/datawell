@@ -266,7 +266,7 @@ func TestSubmittedRun(t *testing.T) {
 	const path = "/Users/mei@example.com/show"
 	const unsafe = "<img src=x></script>"
 	mei.want(200, "POST", wsCompat+"import", importJSON(path, "SOURCE", "PYTHON", "# Databricks notebook source\nprint('"+unsafe+"')", true))
-	req := `{"run_name":"once","idempotency_token":"once","access_control_list":[{"user_name":"lee@example.com","permission_level":"CAN_VIEW"}],` + steps(path) + `}`
+	req := `{"run_name":"once","email_notifications":{"on_success":["team@example.com"]},"idempotency_token":"once","access_control_list":[{"user_name":"lee@example.com","permission_level":"CAN_VIEW"}],` + steps(path) + `}`
 	submit := func() string { return number(mei.want(200, "POST", jobPath+"runs/submit", req).at("run_id")) }
 	id := submit()
 	equal(t, "same token", submit(), id)
@@ -295,6 +295,7 @@ func TestSubmittedRun(t *testing.T) {
 	if err := jobs.Hold(t.Context(), cells, run); err != nil {
 		t.Fatal(err)
 	}
+	equal(t, "submitted recipient", s.one("SELECT address FROM notifications WHERE event='jobs.on_success'"), "team@example.com")
 	task := s.one("SELECT id::text FROM job_steps")
 	body := `{"run_id":` + id + `}`
 	for _, c := range []*client{noam, named, mei, ada} {

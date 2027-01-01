@@ -138,7 +138,10 @@ func (r *run) claim(ctx context.Context) (bool, error) {
 			}
 		}
 		ok = true
-		_, err = tx.Exec(ctx, "UPDATE job_runs SET phase='RUNNING',active_since=coalesce(active_since,now()),heartbeat=clock_timestamp() WHERE id=$1 AND holder=$2", r.id, r.holder)
+		tag, err := tx.Exec(ctx, "UPDATE job_runs SET phase='RUNNING',active_since=coalesce(active_since,now()),heartbeat=clock_timestamp() WHERE id=$1 AND holder=$2", r.id, r.holder)
+		if err == nil && tag.RowsAffected() == 1 && phase != "RUNNING" {
+			return notify(ctx, tx, r.id, 0, "", false)
+		}
 		return err
 	})
 	if conflict := (*pgconn.PgError)(nil); errors.As(err, &conflict) && conflict.Code == "40001" {
@@ -674,9 +677,15 @@ func (r *run) execute(ctx context.Context, t step) error {
 			return err
 		}
 		var environment string
-		err = r.DB.QueryRow(in, `UPDATE job_steps SET phase='RUNNING',started=coalesce(started,now()),environment=(SELECT cluster_id||'-'||run FROM clusters WHERE cluster_id=$4) WHERE id=$3 AND phase='STARTING'
+		err = pgx.BeginFunc(in, r.DB, func(tx pgx.Tx) error {
+			err := tx.QueryRow(in, `UPDATE job_steps SET phase='RUNNING',started=coalesce(started,now()),environment=(SELECT cluster_id||'-'||run FROM clusters WHERE cluster_id=$4) WHERE id=$3 AND phase='STARTING'
  AND EXISTS(SELECT FROM job_runs WHERE id=$1 AND holder=$2 AND NOT cancelled AND ended IS NULL FOR UPDATE)
  RETURNING coalesce(environment,'')`, r.id, r.holder, t.ID, cluster).Scan(&environment)
+			if err != nil {
+				return err
+			}
+			return notify(in, tx, r.id, t.ID, "", false)
+		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return context.Canceled
 		}
@@ -760,17 +769,16 @@ func (r *run) execute(ctx context.Context, t step) error {
 					return err
 				}
 			}
-			if err := finish(ctx, tx, r.id, r.holder, t.ID, v, msg); err != nil {
-				return err
-			}
-			if !again {
-				return nil
-			}
-			if err := r.allowed(ctx, tx, d, t.Object); err != nil {
-				var known *httpapi.Error
-				if errors.As(err, &known) {
-					return nil
+			if again {
+				if err := r.allowed(ctx, tx, d, t.Object); err != nil {
+					var known *httpapi.Error
+					if !errors.As(err, &known) {
+						return err
+					}
+					again = false
 				}
+			}
+			if err := endAttempt(ctx, tx, r.id, r.holder, t.ID, v, msg, again); err != nil || !again {
 				return err
 			}
 			_, err := tx.Exec(ctx, `INSERT INTO job_steps(run_id,key,repair,attempt,object_id,version,language,content,kind,content_hash,query_defaults,phase,ready_at,replace_environment)

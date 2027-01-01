@@ -17,7 +17,7 @@ go run ./compat/compare record -name databricks-free -may-use-this-account \
   -out docs/compat/observations/databricks-free.json
 ```
 
-`-case jobs` runs one case only, and `list` shows all of them. The `sql-statement` case starts a SQL warehouse, which uses some of a free account's quota.
+`-case jobs` runs one case only, and `list` shows all of them. The `jobs` case starts notebook runs. The `sql-statement` case starts a SQL warehouse. Both can use some of a free account's quota.
 
 Compare two recordings:
 

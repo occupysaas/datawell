@@ -223,6 +223,30 @@ func (e QueryChartKind) Valid() bool {
 	}
 }
 
+// Defines values for RunMessageStatus.
+const (
+	RunMessageStatusFailed   RunMessageStatus = "failed"
+	RunMessageStatusSent     RunMessageStatus = "sent"
+	RunMessageStatusUnqueued RunMessageStatus = "unqueued"
+	RunMessageStatusWaiting  RunMessageStatus = "waiting"
+)
+
+// Valid indicates whether the value is a known member of the RunMessageStatus enum.
+func (e RunMessageStatus) Valid() bool {
+	switch e {
+	case RunMessageStatusFailed:
+		return true
+	case RunMessageStatusSent:
+		return true
+	case RunMessageStatusUnqueued:
+		return true
+	case RunMessageStatusWaiting:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for SavedQueryLevel.
 const (
 	SavedQueryLevelCANEDIT   SavedQueryLevel = "CAN_EDIT"
@@ -670,6 +694,24 @@ type QueryChart struct {
 
 // QueryChartKind defines model for QueryChart.Kind.
 type QueryChartKind string
+
+// RunMessage defines model for RunMessage.
+type RunMessage struct {
+	Address      string           `json:"address"`
+	Destinations []string         `json:"destinations"`
+	Event        string           `json:"event"`
+	Status       RunMessageStatus `json:"status"`
+	Step         string           `json:"step"`
+	When         time.Time        `json:"when"`
+}
+
+// RunMessageStatus defines model for RunMessage.Status.
+type RunMessageStatus string
+
+// RunMessages defines model for RunMessages.
+type RunMessages struct {
+	Messages []RunMessage `json:"messages"`
+}
 
 // SavedQueriesPage defines model for SavedQueriesPage.
 type SavedQueriesPage struct {

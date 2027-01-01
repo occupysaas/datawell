@@ -118,7 +118,7 @@ func TestShippedCases(t *testing.T) {
 			// Only what a run made itself may be changed or deleted.
 			if !strings.HasPrefix(s.Call, "GET ") {
 				body, _ := json.Marshal(s.Body)
-				if text := s.Call + string(body); !strings.Contains(text, "{{run}}") && !strings.Contains(text, "{{#job}}") && !strings.Contains(s.Call, "/sql/statements") {
+				if text := s.Call + string(body); !strings.Contains(text, "{{run}}") && !strings.Contains(text, "{{#job}}") && !strings.Contains(text, "{{#execution}}") && !strings.Contains(s.Call, "/sql/statements") {
 					t.Errorf("%s, %s doesn't say that it is about its own things", c.Name, s.Name)
 				}
 			}

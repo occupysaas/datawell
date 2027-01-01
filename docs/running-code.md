@@ -143,30 +143,4 @@ An environment can reach the catalog and the files, and nothing else: not the in
 
 Delete the clusters first, because Compose doesn't know the environments. Then run `docker compose --profile runner down` in `deploy/engines`, and start DataWell without `compose.runner.yaml`.
 
-## Jobs
-
-Use `jobs/run-now` with a job ID. Read the run with `jobs/runs/get` and pass a task's run ID to `jobs/runs/get-output`. In Python, `dbutils.widgets.get("count")` reads a parameter and `dbutils.notebook.exit("done")` ends the task successfully. Validate parameters before using them in commands. Put any `%pip` cells before the first code that runs.
-
-**Everyone who can view a job can read its results**, including rows they could have no other way to read. Administrators can read them too. Check who has access before sharing a job. Results share a 500 MiB allowance per job. The oldest results go first. Runs stay for 60 days.
-
-Use a service account for jobs that have to outlive their maker. Save the job again after reviewing changes someone else made to a notebook, file or query. Replacing it with another object always needs a new confirmation. A run uses the versions it copied when it left the queue.
-
-Prefer the private environment that ends with the run. On an existing cluster, cancelling closes the task's Python. A program that escapes that session can live until the cluster stops. After a crash, check what a failed task already wrote before starting again.
-
-Import ordinary `.py` and `.sql` files with workspace format `RAW`. A `spark_python_task` gets the file name in `sys.argv[0]` and its `parameters` in order. For example, pass `["{{job.parameters.count}}"]` and read `int(sys.argv[1])`. The file has `spark` and `dbutils`. Read printed text in `logs` and check `logs_truncated`. To install a package for just one Python, put `"libraries":[{"pypi":{"package":"humanize==4.12.3"}}]` on the task.
-
-Give a `sql_task` a `warehouse_id` and either `file.path` or `query.query_id`. The account needs permission to use the warehouse. SQL alone needs no job environment. Use named parameters such as `:count`. Job values override task values, which override saved defaults. Statements in a file run in order. A failure stops the file and earlier writes may remain.
-
-For one run, post `tasks` and an optional `run_name` to `jobs/runs/submit`. Choose access in `access_control_list` then. You cannot share or change it afterwards. Find it with `jobs/runs/list?run_type=SUBMIT_RUN`. To save one notebook with its results, call `jobs/runs/export` with its task ID as `run_id` and save `views[0].content` as an HTML file.
-
-### Retry and repair a job
-
-Set `max_retries` on a task for up to 20 extra tries. Use `min_retry_interval_millis` to wait between tries. A task’s `timeout_seconds` starts again on each try. Set `retry_on_timeout` to retry timeouts too. The job’s limit starts when the run leaves the queue and includes environment startup and retries. Changing this limit affects active runs. Zero means no limit.
-
-Check for partial writes before repeating work. If the server lost contact with a running task, or Python or the warehouse stopped answering, it leaves that decision to you. Mend the source and confirm changes by another author by saving the job again. With `CAN_MANAGE_RUN`, post the following to `jobs/runs/repair` using your run ID.
-
-```json
-{"run_id":42,"rerun_all_failed_tasks":true}
-```
-
-This repeats failed, timed out and canceled tasks and tasks skipped because of them. To choose tasks yourself, replace `rerun_all_failed_tasks` with `"rerun_tasks":["load"]`. Add `"rerun_dependent_tasks":true` to repeat even successful downstream tasks. The repair uses the original settings and packages. Changes in `job_parameters` and `notebook_params` carry forward. Send the returned `repair_id` as `latest_repair_id` next time. Find earlier task IDs in `repair_history` and read their output with `runs/get-output`.
+See [Jobs and runs](jobs.md) to run several steps in order and share the results.
