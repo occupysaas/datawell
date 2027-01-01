@@ -1,6 +1,6 @@
 # Running people's code
 
-DataWell can start an environment for each person or program that runs code: Spark in a container of its own. It's off until you turn it on. Programs can create clusters and run SQL over the [compatible API](compat/api.md), and people can run notebooks in the app. Programs can also start jobs made up of notebook tasks.
+DataWell can start an environment for each person or program that runs code: Spark in a container of its own. It's off until you turn it on. Programs can create clusters and run SQL over the [compatible API](compat/api.md), and people can run notebooks in the app. Programs can also start jobs with notebooks, Python files and SQL.
 
 ## Turn it on
 
@@ -143,12 +143,18 @@ An environment can reach the catalog and the files, and nothing else: not the in
 
 Delete the clusters first, because Compose doesn't know the environments. Then run `docker compose --profile runner down` in `deploy/engines`, and start DataWell without `compose.runner.yaml`.
 
-## Notebook jobs
+## Jobs
 
 Use `jobs/run-now` with a job ID. Read the run with `jobs/runs/get` and pass a task's run ID to `jobs/runs/get-output`. In Python, `dbutils.widgets.get("count")` reads a parameter and `dbutils.notebook.exit("done")` ends the task successfully. Validate parameters before using them in commands. Put any `%pip` cells before the first code that runs.
 
 **Everyone who can view a job can read its results**, including rows they could have no other way to read. Administrators can read them too. Check who has access before sharing a job. Results share a 500 MiB allowance per job. The oldest results go first. Runs stay for 60 days.
 
-Use a service account for jobs that have to outlive their maker. Save the job again after reviewing changes someone else made to a notebook. A run uses the versions it copied when it left the queue.
+Use a service account for jobs that have to outlive their maker. Save the job again after reviewing changes someone else made to a notebook, file or query. Replacing it with another object always needs a new confirmation. A run uses the versions it copied when it left the queue.
 
 Prefer the private environment that ends with the run. On an existing cluster, cancelling closes the task's Python. A program that escapes that session can live until the cluster stops. After a crash, check what a failed task already wrote before starting again.
+
+Import ordinary `.py` and `.sql` files with workspace format `RAW`. A `spark_python_task` gets the file name in `sys.argv[0]` and its `parameters` in order. For example, pass `["{{job.parameters.count}}"]` and read `int(sys.argv[1])`. The file has `spark` and `dbutils`. Read printed text in `logs` and check `logs_truncated`. To install a package for just one Python, put `"libraries":[{"pypi":{"package":"humanize==4.12.3"}}]` on the task.
+
+Give a `sql_task` a `warehouse_id` and either `file.path` or `query.query_id`. The account needs permission to use the warehouse. SQL alone needs no job environment. Use named parameters such as `:count`. Job values override task values, which override saved defaults. Statements in a file run in order. A failure stops the file and earlier writes may remain.
+
+For one run, post `tasks` and an optional `run_name` to `jobs/runs/submit`. Choose access in `access_control_list` then. You cannot share or change it afterwards. Find it with `jobs/runs/list?run_type=SUBMIT_RUN`. To save one notebook with its results, call `jobs/runs/export` with its task ID as `run_id` and save `views[0].content` as an HTML file.

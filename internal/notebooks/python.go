@@ -65,6 +65,7 @@ type Column struct {
 
 // Cell is something to run.
 type Cell struct {
+	Argv       []string          `json:"argv,omitempty"`
 	Parameters map[string]string `json:"parameters,omitempty"`
 	ID         int64             `json:"id"`
 	Number     int               `json:"number,omitzero"` // as its errors name it

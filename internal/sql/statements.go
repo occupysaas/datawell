@@ -113,7 +113,7 @@ func (s *Service) execute(w http.ResponseWriter, r *http.Request, u auth.User) e
 			return err
 		}
 		var running int
-		if err := tx.QueryRow(r.Context(), "SELECT count(*) FROM statements WHERE person = $1 AND finished_at IS NULL", u.ID).Scan(&running); err != nil {
+		if err := tx.QueryRow(r.Context(), "SELECT count(*) FROM statements WHERE person = $1 AND finished_at IS NULL AND NOT job", u.ID).Scan(&running); err != nil {
 			return err
 		}
 		if running >= atOnce {
@@ -162,7 +162,7 @@ type statement struct {
 func (s *Service) find(ctx context.Context, person int64, id string) (statement, error) {
 	rows, err := s.DB.Query(ctx, `SELECT statement_id, state, error_code, error, sql_state, columns, row_count, byte_count, chunk_count, truncated,
 		chunk_count > 0 AND NOT EXISTS (SELECT FROM statement_chunks c WHERE c.statement_id = s.statement_id)
-		FROM statements s WHERE statement_id = $1 AND person = $2`, id, person)
+		FROM statements s WHERE statement_id = $1 AND person = $2 AND NOT job`, id, person)
 	if err != nil {
 		return statement{}, err
 	}

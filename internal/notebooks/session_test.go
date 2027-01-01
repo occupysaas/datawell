@@ -558,7 +558,7 @@ func TestNotebookStep(t *testing.T) {
 		content := fmt.Sprintf(`{"cells":[{"cell_type":"markdown","source":["ignored"]},{"cell_type":"code","source":["x = dbutils.widgets.get('a')"]},{"cell_type":"code","source":[%q]},{"cell_type":"code","source":["raise Exception()"]}]}`, tc.second)
 		count := 0
 		var result string
-		err := b.RunNotebook(t.Context(), b.mei.ID, "c", "PYTHON", []byte(content), map[string]string{"a": "yes"}, func(i int, outputs []Output) error {
+		err := b.RunStep(t.Context(), b.mei.ID, "c", "PYTHON", []byte(content), map[string]string{"a": "yes"}, nil, nil, func(i int, outputs []Output) error {
 			count++
 			for _, o := range outputs {
 				if o.Kind == "exit" {
@@ -570,5 +570,16 @@ func TestNotebookStep(t *testing.T) {
 		if (err == nil) != tc.success || count != tc.cells || tc.success && result != "yes" {
 			t.Errorf("%s: %d cells, result %q, error %v", tc.second, count, result, err)
 		}
+	}
+}
+
+// A job names exact versions, so that what it runs doesn't change by itself.
+func TestPipKeepsWhatAJobNames(t *testing.T) {
+	t.Parallel()
+	b := newBench(t)
+	content := `{"cells":[{"cell_type":"code","source":["%pip install six"]},{"cell_type":"code","source":["1"]}]}`
+	err := b.RunStep(t.Context(), b.mei.ID, "c", "PYTHON", []byte(content), nil, nil, []string{"six == 1.17.0"}, func(int, []Output) error { return nil })
+	if !strings.Contains(JobError(err), "can't replace six==1.17.0") {
+		t.Error(err)
 	}
 }

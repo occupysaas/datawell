@@ -44,6 +44,7 @@ var (
 type held struct {
 	job        bool
 	parameters map[string]string
+	argv       []string
 	own        []string
 	*Service
 	pace
@@ -383,7 +384,7 @@ func (h *held) do(ctx context.Context, t task, out *show) (state string, err err
 		}
 	}
 	// Not with in: Python must have ended, or finished the cell, before the next one.
-	said, err := python.Run(context.WithoutCancel(ctx), Cell{ID: t.id, Number: t.number, Language: w.language, Text: w.text, Settings: settings, Parameters: h.parameters}, each)
+	said, err := python.Run(context.WithoutCancel(ctx), Cell{ID: t.id, Number: t.number, Language: w.language, Text: w.text, Settings: settings, Argv: h.argv, Parameters: h.parameters}, each)
 	close(finished)
 	helpers.Wait()
 	cause := context.Cause(in)

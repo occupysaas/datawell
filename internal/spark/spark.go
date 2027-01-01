@@ -106,8 +106,9 @@ func Open(ctx context.Context, dial func(context.Context) (net.Conn, error), set
 		OpType: &connect.ConfigRequest_Operation_Set{Set: &connect.ConfigRequest_Set{Pairs: pairs}},
 	}}, grpc.WaitForReady(true))
 	if err != nil {
-		conn.Close()
-		return nil, s.failure(ctx, err)
+		wrong := s.failure(ctx, err)
+		go func() { _ = s.Close() }() // only the answer may have been lost
+		return nil, wrong
 	}
 	return s, nil
 }

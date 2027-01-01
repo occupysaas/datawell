@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/occupysaas/datawell/internal/access"
 	"github.com/occupysaas/datawell/internal/api/compatible"
 	"github.com/occupysaas/datawell/internal/auth"
 	"github.com/occupysaas/datawell/internal/httpapi"
@@ -58,13 +59,10 @@ func (in inputs) check(s settings) error {
 		return unsupported("notification_settings")
 	}
 	for _, t := range s.Tasks {
+		if err := t.checkPackages(); err != nil {
+			return bad("%s", err)
+		}
 		switch {
-		case t.SQL != nil:
-			return unsupported("sql_task")
-		case t.Python != nil:
-			return unsupported("spark_python_task")
-		case len(t.Libraries) > 0:
-			return unsupported("libraries")
 		case t.MaxRetries != 0:
 			return unsupported("max_retries")
 		case t.RetryWait != 0:
@@ -138,7 +136,13 @@ func (s *Service) changeRun(w http.ResponseWriter, r *http.Request, u auth.User)
 			if _, err := tx.Exec(ctx, "SELECT FROM jobs WHERE job_id=$1 FOR UPDATE", in.Job); err != nil {
 				return err
 			}
-			j, err := one(ctx, tx, u.ID, in.Job, level)
+			var j job
+			var err error
+			if single.ID != 0 {
+				err = access.Check(ctx, tx, u.ID, kind, strconv.FormatInt(in.Job, 10), level)
+			} else {
+				j, err = one(ctx, tx, u.ID, in.Job, level)
+			}
 			if hidden := (*httpapi.Error)(nil); single.ID != 0 && errors.As(err, &hidden) && hidden.Status == 404 {
 				return missingRun // as if there were no such run
 			}
@@ -147,6 +151,11 @@ func (s *Service) changeRun(w http.ResponseWriter, r *http.Request, u auth.User)
 			}
 			switch op {
 			case "run-now":
+				if in.Token != nil {
+					if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('job tokens of ' || $1::bigint, 0))", u.ID); err != nil {
+						return err
+					}
+				}
 				id, err := in.admit(ctx, tx, j, u.ID)
 				out["run_id"] = id
 				return err

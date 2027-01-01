@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -124,7 +125,7 @@ func (s *Service) work(ctx context.Context, id string, person int64, stops int, 
 	watched := make(chan struct{})
 	go func() { defer close(watched); s.watch(ctx, cancel, id) }()
 	out := writer{limit: in.ByteLimit}
-	result, err := s.run(ctx, id, person, stops, in, &out)
+	result, err := s.run(ctx, id, person, stops, in, out.add)
 	if errors.Is(err, errEnough) {
 		result.Truncated, err = true, nil
 	}
@@ -180,7 +181,25 @@ func (s *Service) watch(ctx context.Context, cancel context.CancelCauseFunc, id 
 	}
 }
 
-func (s *Service) run(ctx context.Context, id string, person int64, stops int, in request, out *writer) (none spark.Result, err error) {
+func (s *Service) run(ctx context.Context, id string, person int64, stops int, in request, each func([]*string) error) (result spark.Result, err error) {
+	statement := spark.Statement{SQL: in.Statement, Rows: int(in.RowLimit), Each: each}
+	for _, p := range in.Parameters {
+		one := spark.Parameter{Name: p.Name, Value: p.Value}
+		if p.Type != nil {
+			one.Type = *p.Type
+		}
+		statement.Parameters = append(statement.Parameters, one)
+	}
+	err = s.session(ctx, id, person, stops, in, func(ctx context.Context, session *spark.Session) error {
+		var err error
+		result, err = session.Run(ctx, statement)
+		return err
+	})
+	return result, err
+}
+
+// session opens a session in the person's warehouse and calls use.
+func (s *Service) session(ctx context.Context, id string, person int64, stops int, in request, use func(context.Context, *spark.Session) error) error {
 	ctx, environment, over, err := s.Compute.Enter(ctx, person, in.Warehouse, stops, func(ctx context.Context, tx pgx.Tx, environment string) error {
 		started, err := tx.Exec(ctx, "UPDATE statements SET state = 'RUNNING', environment = $2, loose = true WHERE statement_id = $1 AND state = 'PENDING'", id, environment)
 		if err == nil && started.RowsAffected() == 0 { // it was cancelled, so nothing may run
@@ -189,7 +208,7 @@ func (s *Service) run(ctx context.Context, id string, person int64, stops int, i
 		return err
 	})
 	if err != nil {
-		return none, err
+		return err
 	}
 	defer over()
 	var session *spark.Session
@@ -198,7 +217,7 @@ func (s *Service) run(ctx context.Context, id string, person int64, stops int, i
 	settings := map[string]string{}
 	if s.Settings != nil {
 		if settings, err = s.Settings(ctx, person); err != nil {
-			return none, err
+			return err
 		}
 	}
 	settings["spark.sql.session.timeZone"] = "UTC"
@@ -206,21 +225,12 @@ func (s *Service) run(ctx context.Context, id string, person int64, stops int, i
 	session, err = spark.Open(opening, func(ctx context.Context) (net.Conn, error) { return s.Dial(ctx, environment) }, settings)
 	stop()
 	if err != nil {
-		return none, because(ctx, err)
+		return because(ctx, err)
 	}
 	if err := session.Use(ctx, in.Catalog, in.Schema); err != nil {
-		return none, because(ctx, err)
+		return because(ctx, err)
 	}
-	statement := spark.Statement{SQL: in.Statement, Rows: int(in.RowLimit), Each: out.add}
-	for _, p := range in.Parameters {
-		one := spark.Parameter{Name: p.Name, Value: p.Value}
-		if p.Type != nil {
-			one.Type = *p.Type
-		}
-		statement.Parameters = append(statement.Parameters, one)
-	}
-	result, err := session.Run(ctx, statement)
-	return result, because(ctx, err)
+	return because(ctx, use(ctx, session))
 }
 
 // leave ends what a statement may still do in Spark. If it can't, Tidy stops the environment.
@@ -301,4 +311,72 @@ func explain(err error) (code, state, message string) {
 	}
 	slog.Error("a SQL statement failed", "error", err)
 	return "ABORTED", "", "The warehouse stopped answering, for example because it ran out of memory. Try again, or use a larger one."
+}
+
+// JobStatements runs statements of a job one after the other in one session, as the job's
+// account. It stops at the first error. before is asked before each one, and after gets
+// what each one gave. Nobody finds them among their own statements.
+func (s *Service) JobStatements(ctx context.Context, person int64, warehouse, catalog, schema string, params []spark.Parameter, texts []string, rows int,
+	before func() error, each func([]*string) error, after func(int, spark.Result) error) error {
+	if s.Compute.Runner == nil {
+		return bad("Running code isn't set up on this server.")
+	}
+	var id string
+	var stops int
+	if err := pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+		err := compute.MayQuery(ctx, tx, person, warehouse)
+		if err != nil {
+			return err
+		}
+		if _, stops, err = compute.Stops(ctx, tx, person, warehouse); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, "INSERT INTO statements (person, warehouse_id, sql, job) VALUES ($1, $2, '', true) RETURNING statement_id", person, warehouse).Scan(&id)
+	}); err != nil {
+		return err
+	}
+	working, cancel := context.WithCancelCause(ctx)
+	watched := make(chan struct{})
+	go func() { defer close(watched); s.watch(working, cancel, id) }()
+	var own error // not about SQL
+	err := s.session(working, id, person, stops, request{Warehouse: warehouse, Catalog: catalog, Schema: schema}, func(ctx context.Context, session *spark.Session) error {
+		for i, text := range texts {
+			if own = before(); own != nil {
+				return own
+			}
+			statement := spark.Statement{SQL: text, Rows: rows, Each: each}
+			for _, p := range params { // too many do no harm, except to statements that take none
+				if regexp.MustCompile(":\\s*`?" + regexp.QuoteMeta(p.Name)).MatchString(text) {
+					statement.Parameters = append(statement.Parameters, p)
+				}
+			}
+			result, err := session.Run(ctx, statement)
+			if err != nil {
+				return err
+			}
+			if own = after(i, result); own != nil {
+				return own
+			}
+		}
+		return nil
+	})
+	err = because(working, err)
+	cancel(nil)
+	<-watched
+	state := "SUCCEEDED"
+	switch {
+	case ctx.Err() != nil:
+		state, err = "CANCELED", context.Cause(ctx)
+	case own != nil:
+		state, err = "FAILED", own
+	case err != nil:
+		_, _, message := explain(err)
+		state, err = "FAILED", bad("%s", strings.ReplaceAll(message, "\x00", "\uFFFD"))
+	}
+	noting, done := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer done()
+	if _, wrong := s.DB.Exec(noting, "UPDATE statements SET state = $2, finished_at = now() WHERE statement_id = $1 AND finished_at IS NULL", id, state); wrong != nil {
+		slog.Error("could not note how a job's SQL ended", "statement", id, "error", wrong) // Tidy does it later
+	}
+	return err
 }

@@ -396,7 +396,15 @@ def run(order):
             if order["id"] in interrupted:  # before it began
                 raise KeyboardInterrupt
             helpers.widgets.values = order.get("parameters", {})
-            if order.get("language") == "sql":
+            if order.get("argv"):
+                sys.argv = order["argv"]
+                people.__file__ = sys.argv[0]
+                try:
+                    exec(compile(order["text"].removeprefix("\ufeff"), sys.argv[0], "exec"), people.__dict__)
+                except SystemExit as error:
+                    if error.code is not None and not (isinstance(error.code, int) and error.code == 0):
+                        raise RuntimeError(f"Exit code {error.code}") from error
+            elif order.get("language") == "sql":
                 run_sql(order["text"])
             else:
                 run_python(order["text"], f"<cell {order.get('number', cell)}>")

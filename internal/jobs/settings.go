@@ -164,6 +164,8 @@ var (
 	filledIn = regexp.MustCompile(`\{\{(.*?)\}\}`)
 )
 
+var pinned = regexp.MustCompile(`^[^=<>!~]+== *[a-zA-Z0-9][a-zA-Z0-9.!+_-]* *$`)
+
 // orders are the values of run_if. The first is the usual one.
 var orders = []string{"ALL_SUCCESS", "ALL_DONE", "NONE_FAILED", "AT_LEAST_ONE_SUCCESS", "ALL_FAILED", "AT_LEAST_ONE_FAILED"}
 
@@ -333,10 +335,8 @@ func (t *task) check(shared map[string]string, parameters map[string]bool) (size
 	if places > 1 {
 		return wrong("Use only one of existing_cluster_id, job_cluster_key and new_cluster.")
 	}
-	for _, l := range t.Libraries {
-		if l.PyPI == nil || l.PyPI.Package == "" {
-			return wrong("DataWell supports only pypi packages as libraries.")
-		}
+	if err := t.checkPackages(); err != nil {
+		return wrong("%s", err)
 	}
 	if t.RunIf != "" && !slices.Contains(orders, t.RunIf) {
 		return wrong("There is no run_if %s.", t.RunIf)
@@ -538,4 +538,13 @@ func entries(raw json.RawMessage, list, by string) (out []entry, err error) {
 		out = append(out, entry{name, p})
 	}
 	return out, nil
+}
+
+func (t task) checkPackages() error {
+	for _, l := range t.Libraries {
+		if l.PyPI == nil || !pinned.MatchString(l.PyPI.Package) {
+			return errors.New("Use pypi.package with an exact version, such as lamp==1.2.")
+		}
+	}
+	return nil
 }

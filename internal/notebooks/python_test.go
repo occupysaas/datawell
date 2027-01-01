@@ -308,3 +308,16 @@ func TestWidgetsAndExit(t *testing.T) {
 		t.Fatalf("%s %v exit length %d", state, err, len(exit.Text))
 	}
 }
+
+func TestJobTable(t *testing.T) {
+	value := "private"
+	table := Output{Kind: "table", Columns: []Column{{Name: value}}, Rows: [][]*string{{&value}}}
+	out, err := JobTable(table, map[string]string{"catalog.token": value})
+	if err != nil || len(out) != 1 || out[0].Columns[0].Name != blacked || *out[0].Rows[0][0] != blacked {
+		t.Fatal(out, err)
+	}
+	table.Rows = make([][]*string, mostRows+1)
+	if out, err = JobTable(table, nil); err != nil || len(out) != 1 || out[0].Kind != "dropped" {
+		t.Fatal(out, err)
+	}
+}

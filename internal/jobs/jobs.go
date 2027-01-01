@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -41,9 +42,10 @@ func (s *Service) Routes(mux *http.ServeMux) {
 		for _, op := range []string{"run-now", "runs/cancel", "runs/cancel-all", "runs/delete"} {
 			mux.HandleFunc("POST "+base+op, s.Auth.Require(s.changeRun))
 		}
-		for _, op := range []string{"get", "get-output", "list"} {
+		for _, op := range []string{"get", "get-output", "list", "export"} {
 			mux.HandleFunc("GET "+base+"runs/"+op, s.Auth.Require(s.readRun))
 		}
+		mux.HandleFunc("POST "+base+"runs/submit", s.Auth.Require(s.create))
 		mux.HandleFunc("POST "+base+"create", s.Auth.Require(s.create))
 		mux.HandleFunc("GET "+base+"get", s.Auth.Require(s.get))
 		mux.HandleFunc("GET "+base+"list", s.Auth.Require(s.list))
@@ -81,14 +83,14 @@ func read(ctx context.Context, db access.Querier, where string, args ...any) ([]
 
 // one returns a job if the person has the level on it.
 func one(ctx context.Context, db access.Querier, person, id int64, level access.Level) (job, error) {
-	if err := access.Check(ctx, db, person, kind, strconv.FormatInt(id, 10), level); err != nil {
-		return job{}, err
-	}
-	found, err := read(ctx, db, "j.job_id = $1", id)
+	found, err := read(ctx, db, "NOT j.submitted AND j.job_id = $1", id)
 	if err == nil && len(found) == 0 {
 		err = httpapi.Fail(http.StatusNotFound, "There is no such object, or you may not see it.")
 	}
 	if err != nil {
+		return job{}, err
+	}
+	if err := access.Check(ctx, db, person, kind, strconv.FormatInt(id, 10), level); err != nil {
 		return job{}, err
 	}
 	return found[0], nil
@@ -156,7 +158,7 @@ func (s *Service) list(w http.ResponseWriter, r *http.Request, u auth.User) erro
 	if err != nil {
 		return err
 	}
-	found, err := read(r.Context(), s.DB, `($2 = '' OR lower(j.name) = lower($2)) AND access_rank($1, 'jobs', j.job_id::text) > 0
+	found, err := read(r.Context(), s.DB, `NOT j.submitted AND ($2 = '' OR lower(j.name) = lower($2)) AND access_rank($1, 'jobs', j.job_id::text) > 0
 		ORDER BY j.job_id DESC LIMIT $3 OFFSET $4`, u.ID, q.Get("name"), limit+1, start)
 	if err != nil {
 		return err
@@ -190,7 +192,23 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request, u auth.User) er
 		settings
 		Access []compatible.IamAccessControlRequest `json:"access_control_list"`
 	}
-	if err := strict(raw, &in); err != nil {
+	submit := strings.HasSuffix(r.URL.Path, "/runs/submit")
+	var token *string
+	if submit {
+		var request struct {
+			Name   string                               `json:"run_name"`
+			Tasks  []task                               `json:"tasks"`
+			RunAs  *runAs                               `json:"run_as"`
+			Queue  *queue                               `json:"queue"`
+			Token  *string                              `json:"idempotency_token"`
+			Access []compatible.IamAccessControlRequest `json:"access_control_list"`
+		}
+		if err := strict(raw, &request); err != nil {
+			return err
+		}
+		in.settings = settings{Name: request.Name, Tasks: request.Tasks, RunAs: request.RunAs, Queue: request.Queue}
+		in.Access, token = request.Access, request.Token
+	} else if err := strict(raw, &in); err != nil {
 		return err
 	}
 	if err := in.check(); err != nil {
@@ -198,6 +216,19 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request, u auth.User) er
 	}
 	var id int64
 	if err := s.change(ctx, u, func(tx pgx.Tx) error {
+		if token != nil {
+			if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('job tokens of ' || $1::bigint, 0))", u.ID); err != nil {
+				return err
+			}
+			var submitted bool
+			err := tx.QueryRow(ctx, "SELECT run_id,submitted FROM job_tokens WHERE caller=$1 AND token=$2", u.ID, *token).Scan(&id, &submitted)
+			if err == nil && !submitted {
+				return bad("This idempotency_token belongs to another job.")
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
 		account, err := choose(ctx, tx, u, in.RunAs, u.ID)
 		if err != nil {
 			return err
@@ -211,17 +242,35 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request, u auth.User) er
 		if err := tell(ctx, tx, in.settings); err != nil {
 			return err
 		}
-		if err := tx.QueryRow(ctx, "INSERT INTO jobs (name, settings, run_as, creator) VALUES ($1, $2, $3, $4) RETURNING job_id", in.Name, text(in.settings), account, u.ID).Scan(&id); err != nil {
+		if err := tx.QueryRow(ctx, "INSERT INTO jobs (name, settings, run_as, creator,submitted) VALUES ($1, $2, $3, $4,$5) RETURNING job_id", in.Name, text(in.settings), account, u.ID, submit).Scan(&id); err != nil {
 			return err
 		}
 		if err := access.New(ctx, tx, kind, strconv.FormatInt(id, 10), u.ID, in.Access); err != nil {
 			return err
 		}
-		return confirm(ctx, tx, id, account, in.settings, true)
+		if err := confirm(ctx, tx, id, account, in.settings, true); err != nil {
+			return err
+		}
+		if submit {
+			// An ACL can give ownership to someone else. The submitter keeps access.
+			if _, err := tx.Exec(ctx, `INSERT INTO object_grants(kind,id,level,user_id)
+ VALUES ('jobs',$1,'CAN_MANAGE',$2) ON CONFLICT DO NOTHING`, strconv.FormatInt(id, 10), u.ID); err != nil {
+				return err
+			}
+			id, err = (inputs{Job: id, Token: token}).admit(ctx, tx, job{ID: id, Settings: in.settings, RunAs: account}, u.ID)
+			if err == nil && token != nil {
+				_, err = tx.Exec(ctx, "UPDATE job_tokens SET submitted=true WHERE run_id=$1", id)
+			}
+		}
+		return err
 	}); err != nil {
 		return err
 	}
-	httpapi.JSON(w, http.StatusOK, map[string]any{"job_id": id})
+	key := "job_id"
+	if submit {
+		key = "run_id"
+	}
+	httpapi.JSON(w, http.StatusOK, map[string]any{key: id})
 	return nil
 }
 

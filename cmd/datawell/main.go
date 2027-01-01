@@ -321,6 +321,7 @@ func run(ctx context.Context, ready func(address string)) error {
 		cells := &notebooks.Service{DB: db, Compute: &compute.Service{DB: db, Runner: environments, Limits: limits, Libraries: pythonPackages}, Libraries: pythonPackages}
 		if environments != nil {
 			cells.Dial = environments.Notebook
+			cells.DialSQL = environments.Dial
 		}
 		if catClient != nil {
 			cells.Settings = catClient.SparkSettings

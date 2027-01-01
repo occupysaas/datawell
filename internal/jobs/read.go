@@ -6,9 +6,11 @@ import (
 	"net/http"
 	"path"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/occupysaas/datawell/internal/api/compatible"
 	"github.com/occupysaas/datawell/internal/auth"
 	"github.com/occupysaas/datawell/internal/httpapi"
 	"github.com/occupysaas/datawell/internal/notebooks"
@@ -73,15 +75,39 @@ func (r record) answer() map[string]any {
 	return out
 }
 
-func output(ctx context.Context, tx pgx.Tx, t step, job, run int64) (map[string]any, error) {
+func output(ctx context.Context, tx pgx.Tx, t step, job, run int64, def task) (map[string]any, error) {
 	meta := t.answer()
-	meta["job_id"] = job
+	if job != 0 {
+		meta["job_id"] = job
+	} else {
+		meta["run_type"] = "SUBMIT_RUN"
+	}
 	meta["job_run_id"] = run
 	out := map[string]any{"metadata": meta}
 	if t.Result == "FAILED" {
 		out["error"] = t.Message
 	}
-	rows, err := tx.Query(ctx, "SELECT data FROM job_results WHERE step=$1 ORDER BY cell", t.ID)
+	var logs strings.Builder
+	var truncated bool
+	var file map[string]any
+	if def.SQL != nil {
+		var content []byte
+		if err := tx.QueryRow(ctx, "SELECT content FROM job_steps WHERE id=$1", t.ID).Scan(&content); err != nil {
+			return nil, err
+		}
+		detail := map[string]any{"warehouse_id": def.SQL.Warehouse, "query_text": string(content)}
+		if def.SQL.Query != nil {
+			out["sql_output"] = map[string]any{"query_output": detail}
+			return out, nil
+		}
+		file = detail
+		out["sql_output"] = map[string]any{"file_output": file}
+	}
+	query := "SELECT data FROM job_results WHERE step=$1 ORDER BY cell"
+	if file != nil {
+		query += " DESC LIMIT 1"
+	}
+	rows, err := tx.Query(ctx, query, t.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -93,13 +119,41 @@ func output(ctx context.Context, tx pgx.Tx, t step, job, run int64) (map[string]
 		}
 		for _, o := range cell {
 			switch o.Kind {
+			case "table":
+				if file != nil && t.Result == "SUCCESS" {
+					cols := make([]map[string]string, len(o.Columns))
+					for i, c := range o.Columns {
+						cols[i] = map[string]string{"name": c.Name}
+					}
+					rows := make([]map[string]any, len(o.Rows))
+					for i, row := range o.Rows {
+						values := make([]compatible.JobsSqlStatementQueryResultRowRowValue, len(row))
+						for j, v := range row {
+							values[j].StringValue = v
+						}
+						rows[i] = map[string]any{"values": values}
+					}
+					file["query_result"] = map[string]any{"columns": cols, "rows": rows, "truncated": o.More}
+				}
+			case "text":
+				logs.WriteString(o.Text)
+				truncated = truncated || o.More
+			case "dropped":
+				truncated = true
 			case "exit":
+				if def.Notebook == nil {
+					continue
+				}
 				out["notebook_output"] = map[string]any{"result": o.Text, "truncated": o.More}
 			case "error":
 				out["error"] = o.Message
 				out["error_trace"] = o.Trace
 			}
 		}
+	}
+	if def.Python != nil {
+		out["logs"] = logs.String()
+		out["logs_truncated"] = truncated
 	}
 	return out, rows.Err()
 }
@@ -133,10 +187,10 @@ func (s *Service) readRun(w http.ResponseWriter, r *http.Request, u auth.User) e
 	err := pgx.BeginTxFunc(ctx, s.DB, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var ids []int64
 		if op == "list" {
-			rows, err := tx.Query(ctx, `SELECT id FROM job_runs WHERE job_id IN (SELECT job_id FROM jobs WHERE access_rank($1,'jobs',job_id::text)>0) AND ($2::bigint=0 OR job_id=$2)
+			rows, err := tx.Query(ctx, `SELECT id FROM job_runs WHERE job_id IN (SELECT job_id FROM jobs WHERE access_rank($1,'jobs',job_id::text)>0 AND (NOT submitted OR $2::bigint=0) AND ($7='' OR $7=CASE WHEN submitted THEN 'SUBMIT_RUN' ELSE 'JOB_RUN' END)) AND ($2::bigint=0 OR job_id=$2)
  AND (NOT $3 OR ended IS NULL) AND (NOT $4 OR ended IS NOT NULL)
  AND started>=to_timestamp($5::double precision/1000) AND ($6::double precision=0 OR started<=to_timestamp($6/1000))
- AND $7 IN ('','JOB_RUN') ORDER BY id DESC LIMIT $8 OFFSET $9`, u.ID, n["job_id"], active, completed, n["start_time_from"], n["start_time_to"], q.Get("run_type"), limit+1, offset)
+ ORDER BY id DESC LIMIT $8 OFFSET $9`, u.ID, n["job_id"], active, completed, n["start_time_from"], n["start_time_to"], q.Get("run_type"), limit+1, offset)
 			if err != nil {
 				return err
 			}
@@ -151,12 +205,13 @@ func (s *Service) readRun(w http.ResponseWriter, r *http.Request, u auth.User) e
 		runs := []map[string]any{}
 		for _, id := range ids[:min(len(ids), int(limit))] {
 			var row record
+			var submitted bool
 			var job int64
 			var name string
 			var config settings
 			var in inputs
-			err := tx.QueryRow(ctx, `SELECT r.id,r.phase,r.result,r.message,r.started,r.ended,r.job_id,j.name,coalesce(r.settings,j.settings),r.inputs
- FROM job_runs r JOIN jobs j USING(job_id) WHERE (r.id=$1 OR r.id=(SELECT run_id FROM job_steps WHERE id=$1)) AND access_rank($2,'jobs',r.job_id::text)>0`, id, u.ID).Scan(&row.ID, &row.Phase, &row.Result, &row.Message, &row.Started, &row.Ended, &job, &name, &config, &in)
+			err := tx.QueryRow(ctx, `SELECT r.id,r.phase,r.result,r.message,r.started,r.ended,r.job_id,j.name,coalesce(r.settings,j.settings),r.inputs,j.submitted
+ FROM job_runs r JOIN jobs j USING(job_id) WHERE (r.id=$1 OR r.id=(SELECT run_id FROM job_steps WHERE id=$1)) AND access_rank($2,'jobs',r.job_id::text)>0`, id, u.ID).Scan(&row.ID, &row.Phase, &row.Result, &row.Message, &row.Started, &row.Ended, &job, &name, &config, &in, &submitted)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return missingRun
 			}
@@ -164,7 +219,11 @@ func (s *Service) readRun(w http.ResponseWriter, r *http.Request, u auth.User) e
 				return err
 			}
 			out := row.answer()
-			out["job_id"] = job
+			if submitted {
+				job = 0
+			} else {
+				out["job_id"] = job
+			}
 			if config.Name != "" {
 				name = config.Name
 			}
@@ -181,10 +240,22 @@ func (s *Service) readRun(w http.ResponseWriter, r *http.Request, u auth.User) e
 				out["job_parameters"] = params
 			}
 			out["run_type"] = "JOB_RUN"
+			if submitted {
+				out["run_type"] = "SUBMIT_RUN"
+			}
 			if op != "list" || q.Get("expand_tasks") == "true" {
 				items, err := steps(ctx, tx, row.ID)
 				if err != nil {
 					return err
+				}
+				if op == "export" {
+					for i, t := range items {
+						if (id == t.ID || len(items) == 1) && i < len(config.Tasks) && config.Tasks[i].Notebook != nil {
+							answer, err = export(ctx, tx, t, q.Get("view_to_export"))
+							return err
+						}
+					}
+					return bad("Choose one notebook task for runs/export.")
 				}
 				tasks := []map[string]any{}
 				for i, t := range items {
@@ -192,7 +263,17 @@ func (s *Service) readRun(w http.ResponseWriter, r *http.Request, u auth.User) e
 					a["task_key"] = t.Key
 					if i < len(config.Tasks) {
 						def := config.Tasks[i]
-						a["notebook_task"] = def.Notebook
+						switch {
+						case def.Notebook != nil:
+							a["notebook_task"] = def.Notebook
+						case def.SQL != nil:
+							a["sql_task"] = def.SQL
+						default:
+							a["spark_python_task"] = def.Python
+						}
+						if len(def.Libraries) > 0 {
+							a["libraries"] = def.Libraries
+						}
 						if len(def.DependsOn) > 0 {
 							a["depends_on"] = def.DependsOn
 						}
@@ -201,11 +282,15 @@ func (s *Service) readRun(w http.ResponseWriter, r *http.Request, u auth.User) e
 					tasks = append(tasks, a)
 					if id == t.ID {
 						if op == "get-output" {
-							answer, err = output(ctx, tx, t, job, row.ID)
+							answer, err = output(ctx, tx, t, job, row.ID, config.Tasks[i])
 							return err
 						}
 						answer = t.answer()
-						answer["job_id"] = job
+						if !submitted {
+							answer["job_id"] = job
+						} else {
+							answer["run_type"] = "SUBMIT_RUN"
+						}
 						answer["job_run_id"] = row.ID
 						return nil
 					}

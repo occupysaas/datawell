@@ -24,6 +24,9 @@ var magic = regexp.MustCompile(`^\s*%(\w+)[ \t]*`)
 // read finds out what to do with a cell. language is the one that the cell has in the
 // notebook, and a first line such as %sql can change it.
 func read(language, text string) (w work, err error) {
+	if language == "FILE" {
+		return work{language: "python", text: text}, nil
+	}
 	found := magic.FindStringSubmatchIndex(text)
 	if found == nil {
 		switch language {
