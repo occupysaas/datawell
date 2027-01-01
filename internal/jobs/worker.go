@@ -155,7 +155,7 @@ func patiently(ctx context.Context, do func(ctx context.Context) error) error {
 		var refused *httpapi.Error
 		var said *pgconn.PgError
 		switch {
-		case err == nil, ctx.Err() != nil, errors.Is(err, context.Canceled), errors.Is(err, pgx.ErrNoRows), errors.As(err, &refused):
+		case err == nil, ctx.Err() != nil, errors.Is(err, context.Canceled), errors.Is(err, errTimeLimit), errors.Is(err, pgx.ErrNoRows), errors.As(err, &refused):
 			return err
 		case errors.As(err, &said) && !slices.Contains([]string{"08", "40", "53", "57"}, said.Code[:2]):
 			return err // it did answer
@@ -449,9 +449,10 @@ func Hold(parent context.Context, s *notebooks.Service, id int64) error {
 				}
 				if left == 0 {
 					result = "SUCCESS"
-					failed, leaves := false, true
+					failed, leaves, cut := false, true, false
 					for _, t := range items {
 						failed = failed || t.Result == "FAILED" || t.Result == "CANCELED"
+						cut = cut || t.Result == "CANCELED"
 						if t.Result == "TIMEDOUT" {
 							result = "TIMEDOUT"
 						}
@@ -465,7 +466,7 @@ func Hold(parent context.Context, s *notebooks.Service, id int64) error {
 							result = "SUCCESS_WITH_FAILURES"
 						}
 					}
-					if expired {
+					if expired && cut { // what ended in time counts, however late it is now
 						result = "TIMEDOUT"
 					}
 					if cancelled {
@@ -542,7 +543,10 @@ func Hold(parent context.Context, s *notebooks.Service, id int64) error {
 			if err := r.Compute.EndJob(ctx, r.id, r.holder); err != nil {
 				return err
 			}
-			if _, err := r.DB.Exec(ctx, `UPDATE job_steps SET replace_environment=false WHERE run_id=$1 AND replace_environment AND EXISTS(SELECT FROM job_runs WHERE id=$1 AND holder=$2 FOR UPDATE)`, r.id, r.holder); err != nil {
+			if err := patiently(ctx, func(ctx context.Context) error {
+				_, err := r.DB.Exec(ctx, `UPDATE job_steps SET replace_environment=false WHERE run_id=$1 AND replace_environment AND EXISTS(SELECT FROM job_runs WHERE id=$1 AND holder=$2 FOR UPDATE)`, r.id, r.holder)
+				return err
+			}); err != nil {
 				return err
 			}
 			continue
@@ -560,9 +564,6 @@ func Hold(parent context.Context, s *notebooks.Service, id int64) error {
 							return nil
 						}
 						return err
-					}
-					if expired {
-						result = "TIMEDOUT"
 					}
 					if cancelled {
 						result = "CANCELED"
@@ -650,7 +651,7 @@ func (r *run) execute(ctx context.Context, t step) error {
 			select {
 			case <-in.Done():
 				return
-			case <-time.After(time.Second):
+			case <-time.After(5 * time.Second):
 				if err := check(); err != nil {
 					cancel(err)
 					return
@@ -658,7 +659,6 @@ func (r *run) execute(ctx context.Context, t step) error {
 			}
 		}
 	}()
-	var statement string
 	var uncertain bool
 	work := func() error {
 		if err := check(); err != nil {
@@ -701,7 +701,7 @@ func (r *run) execute(ctx context.Context, t step) error {
 			})
 		}
 		if d.SQL != nil {
-			return r.runSQL(in, &statement, d, string(content), base, check, save)
+			return r.runSQL(in, t.ID, d, string(content), base, check, save)
 		}
 		params := r.parameters(d)
 		var argv, packages []string
@@ -738,8 +738,8 @@ func (r *run) execute(ctx context.Context, t step) error {
 	}
 	return patiently(ctx, func(ctx context.Context) error {
 		return pgx.BeginFunc(ctx, r.DB, func(tx pgx.Tx) error {
-			var cancelled, expired, limit bool
-			if err := tx.QueryRow(ctx, stepLimits+" FOR UPDATE OF r", r.id, r.holder, t.ID, d.TimeoutSeconds).Scan(&cancelled, &expired, &limit); err != nil {
+			var cancelled, expired bool
+			if err := tx.QueryRow(ctx, runLimits+" AND EXISTS(SELECT FROM job_steps WHERE id=$3 AND ended IS NULL) FOR UPDATE OF r", r.id, r.holder, t.ID).Scan(&cancelled, &expired); err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
 					return nil
 				}
@@ -749,19 +749,18 @@ func (r *run) execute(ctx context.Context, t step) error {
 			switch {
 			case cancelled:
 				v, msg = "CANCELED", ""
-			case expired || limit || errors.Is(err, errTimeLimit):
+			case errors.Is(err, errTimeLimit): // not if it ended by itself just before
 				v, msg = "TIMEDOUT", "The time limit was reached."
 			}
-			if uncertain && d.ExistingCluster != "" && !cancelled && !expired {
-				v, msg = "FAILED", "Python did not confirm that it stopped in the existing cluster."
-				if _, err := tx.Exec(ctx, "UPDATE job_steps SET uncertain=true WHERE id=$3 AND EXISTS(SELECT FROM job_runs WHERE id=$1 AND holder=$2)", r.id, r.holder, t.ID); err != nil {
-					return err
-				}
+			again := !expired && d.retry(v, t.Attempt)
+			if again && uncertain && d.ExistingCluster != "" {
+				again = false
+				msg = strings.TrimSpace(msg + " It wasn't tried again, because its Python may still run in the cluster.")
 			}
 			if err := finish(ctx, tx, r.id, r.holder, t.ID, v, msg); err != nil {
 				return err
 			}
-			if expired || uncertain && d.ExistingCluster != "" || !d.retry(v, t.Attempt) {
+			if !again {
 				return nil
 			}
 			if err := r.allowed(ctx, tx, d, t.Object); err != nil {
@@ -771,10 +770,10 @@ func (r *run) execute(ctx context.Context, t step) error {
 				}
 				return err
 			}
-			_, err := tx.Exec(ctx, `INSERT INTO job_steps(run_id,key,repair,attempt,object_id,version,language,content,kind,content_hash,query_defaults,phase,ready_at,wait_for,replace_environment)
-SELECT run_id,key,s.repair,attempt+1,object_id,version,language,content,kind,content_hash,query_defaults,'WAITING_FOR_RETRY',s.ended+$4*interval '1 millisecond',nullif($5,''),$6
+			_, err := tx.Exec(ctx, `INSERT INTO job_steps(run_id,key,repair,attempt,object_id,version,language,content,kind,content_hash,query_defaults,phase,ready_at,replace_environment)
+SELECT run_id,key,s.repair,attempt+1,object_id,version,language,content,kind,content_hash,query_defaults,'WAITING_FOR_RETRY',s.ended+$4*interval '1 millisecond',$5
 FROM job_steps s JOIN job_runs r ON r.id=s.run_id WHERE r.id=$1 AND holder=$2 AND s.id=$3 AND NOT s.uncertain AND s.result IN ('FAILED','TIMEDOUT')
-ON CONFLICT(run_id,key,repair,attempt) DO NOTHING`, r.id, r.holder, t.ID, d.RetryWait, statement, uncertain)
+ON CONFLICT(run_id,key,repair,attempt) DO NOTHING`, r.id, r.holder, t.ID, d.RetryWait, uncertain)
 			return err
 		})
 	})

@@ -314,10 +314,10 @@ func explain(err error) (code, state, message string) {
 }
 
 // JobStatements runs statements of a job one after the other in one session, as the job's
-// account. It stops at the first error. before is asked before each one, and after gets
+// account. It stops at the first error. noted gets their ID before anything runs. before is asked before each one, and after gets
 // what each one gave. Nobody finds them among their own statements.
 func (s *Service) JobStatements(ctx context.Context, person int64, warehouse, catalog, schema string, params []spark.Parameter, texts []string, rows int,
-	idOut *string, before func() error, each func([]*string) error, after func(int, spark.Result) error) error {
+	noted func(pgx.Tx, string) error, before func() error, each func([]*string) error, after func(int, spark.Result) error) error {
 	if s.Compute.Runner == nil {
 		return bad("Running code isn't set up on this server.")
 	}
@@ -331,11 +331,13 @@ func (s *Service) JobStatements(ctx context.Context, person int64, warehouse, ca
 		if _, stops, err = compute.Stops(ctx, tx, person, warehouse); err != nil {
 			return err
 		}
-		return tx.QueryRow(ctx, "INSERT INTO statements (person, warehouse_id, sql, job) VALUES ($1, $2, '', true) RETURNING statement_id", person, warehouse).Scan(&id)
+		if err := tx.QueryRow(ctx, "INSERT INTO statements (person, warehouse_id, sql, job) VALUES ($1, $2, '', true) RETURNING statement_id", person, warehouse).Scan(&id); err != nil {
+			return err
+		}
+		return noted(tx, id)
 	}); err != nil {
 		return err
 	}
-	*idOut = id
 	working, cancel := context.WithCancelCause(ctx)
 	watched := make(chan struct{})
 	go func() { defer close(watched); s.watch(working, cancel, id) }()

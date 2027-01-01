@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -70,7 +71,7 @@ func TestRunRights(t *testing.T) {
 }
 
 func TestNotebookJob(t *testing.T) {
-	for _, scenario := range []string{"success", "run limit", "step limit", "retry timeout", "deleted source", "lost holder", "cancel", "inactive", "inactive before", "inactive between", "waiting", "starting", "lost answer"} {
+	for _, scenario := range []string{"success", "late success", "run limit", "step limit", "retry timeout", "deleted source", "lost holder", "cancel", "inactive", "inactive before", "inactive between", "waiting", "starting", "lost answer"} {
 		t.Run(scenario, func(t *testing.T) { t.Parallel(); notebookJob(t, scenario) })
 	}
 }
@@ -98,7 +99,8 @@ func notebookJob(t *testing.T, scenario string) {
 	}
 	id := start()
 	run, _ := strconv.ParseInt(id, 10, 64)
-	began, release := make(chan struct{}, 1), make(chan struct{})
+	began, release := make(chan struct{}, 2), make(chan struct{})
+	var tried atomic.Int32
 	cells := &notebooks.Service{DB: s.db, Compute: &compute.Service{DB: s.db, Runner: p}}
 	cells.Dial = func(ctx context.Context, environment, folder string) (net.Conn, error) {
 		if scenario == "starting" {
@@ -119,7 +121,7 @@ func notebookJob(t *testing.T, scenario string) {
 				return
 			}
 			began <- struct{}{}
-			if scenario == "inactive" || scenario == "cancel" || scenario == "deleted source" {
+			if scenario == "inactive" || scenario == "cancel" || scenario == "deleted source" || strings.HasSuffix(scenario, " limit") || scenario == "retry timeout" && tried.Add(1) == 1 {
 				read.Decode(&order)
 				return
 			}
@@ -158,6 +160,18 @@ func notebookJob(t *testing.T, scenario string) {
 		t.Fatalf("ended before Python: %v, %v", err, mei.want(200, "GET", jobPath+"runs/get?run_id="+id, "").body)
 	}
 	switch scenario {
+	case "late success":
+		// Both limits pass in the moment when the step ends well.
+		mei.want(200, "POST", jobPath+"update", `{"job_id":`+job+`,"new_settings":{"timeout_seconds":3600}}`)
+		s.exec(`CREATE FUNCTION late() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+ UPDATE job_runs SET active_since=now()-interval '2 hours' WHERE id=NEW.run_id; RETURN NEW; END $$`)
+		s.exec(`CREATE TRIGGER late AFTER UPDATE ON job_steps FOR EACH ROW WHEN (NEW.result='SUCCESS') EXECUTE FUNCTION late()`)
+		close(release)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		equal(t, scenario, result(), "SUCCESS")
+		return
 	case "deleted source":
 		mei.want(200, "POST", wsCompat+"delete", `{"path":"`+path+`"}`)
 		if err := <-done; err != nil {

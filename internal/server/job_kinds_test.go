@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/occupysaas/datawell/internal/compute"
 	"github.com/occupysaas/datawell/internal/jobs"
@@ -333,6 +334,22 @@ func TestSubmittedRun(t *testing.T) {
 	}
 	equal(t, "same submitted run", submit(), id)
 	equal(t, "two tries", s.count("SELECT count(*) FROM job_steps"), 2)
+	// A step waits while SQL of an earlier try may still be at work.
+	s.exec(`INSERT INTO statements(statement_id,person,warehouse_id,sql,job,state,loose,finished_at) VALUES('before',$1,'w','',true,'CANCELED',true,now())`, s.mei)
+	s.exec("UPDATE job_steps SET statement='before' WHERE run_id=$1", run)
+	mei.want(200, "POST", jobPath+"runs/repair", `{"run_id":`+id+`,"rerun_tasks":["first"],"latest_repair_id":1}`)
+	held := make(chan error, 1)
+	go func() { held <- jobs.Hold(t.Context(), cells, run) }()
+	for s.count("SELECT count(*) FROM job_runs WHERE phase='RUNNING'") == 0 {
+		time.Sleep(20 * time.Millisecond)
+	}
+	time.Sleep(1500 * time.Millisecond) // it looks every second
+	equal(t, "waits for the statement", s.count("SELECT count(*) FROM job_steps WHERE phase='PENDING'"), 1)
+	s.exec("UPDATE statements SET loose=false WHERE statement_id='before'")
+	if err := <-held; err != nil {
+		t.Fatal(err)
+	}
+	equal(t, "three tries", s.count("SELECT count(*) FROM job_steps WHERE result='SUCCESS'"), 3)
 	mei.want(200, "POST", jobPath+"runs/delete", body)
 	if err := jobs.Tidy(t.Context(), cells); err != nil {
 		t.Fatal(err)

@@ -38,7 +38,8 @@ func tries(ctx context.Context, tx pgx.Tx, id, wanted int64) ([]step, error) {
 	rows, err := tx.Query(ctx, `SELECT * FROM (
  SELECT DISTINCT ON (key) id,phase,result,message,started,ended,key,object_id,uncertain,attempt,repair,
  min(id) OVER (PARTITION BY key) AS original,
- (ready_at IS NULL OR ready_at<=now()) AND NOT EXISTS(SELECT FROM statements WHERE statement_id::text=wait_for AND loose),replace_environment
+ (ready_at IS NULL OR ready_at<=now()) AND NOT EXISTS(SELECT FROM job_steps b JOIN statements q ON q.statement_id=b.statement
+  WHERE b.run_id=job_steps.run_id AND b.key=job_steps.key AND b.id<job_steps.id AND (q.loose OR q.finished_at IS NULL)),replace_environment
  FROM job_steps WHERE run_id=$1 ORDER BY key,(id=$2) DESC,id DESC
  ) latest ORDER BY original`, id, wanted)
 	if err != nil {
