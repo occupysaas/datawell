@@ -4917,7 +4917,8 @@
         "type": "object",
         "required": [
           "sessions",
-          "runs"
+          "runs",
+          "may_run"
         ],
         "properties": {
           "sessions": {
@@ -4931,6 +4932,10 @@
             "items": {
               "$ref": "#/components/schemas/NotebookRun"
             }
+          },
+          "may_run": {
+            "type": "boolean",
+            "description": "Whether this person may run the notebook, and the server can run code."
           }
         }
       },

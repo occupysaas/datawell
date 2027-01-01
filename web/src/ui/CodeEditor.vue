@@ -63,7 +63,7 @@ onMounted(() => {
       doc: model.value,
       extensions: [
         history(), drawSelection(), indentOnInput(), bracketMatching(), indentUnit.of('    '), EditorView.lineWrapping,
-        keymap.of(props.runs ? [{ key: 'Mod-Enter', run: () => { emit('run'); return true } }] : []),
+        keymap.of([{ key: 'Mod-Enter', run: () => { if (props.runs) emit('run'); return !!props.runs } }]),
         suggesting(),
         keymap.of([...defaultKeymap, ...historyKeymap]), syntaxHighlighting(colors), look,
         language.of(support()), attributes.of(about()), EditorState.readOnly.of(!!props.readonly),

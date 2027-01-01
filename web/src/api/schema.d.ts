@@ -1060,6 +1060,8 @@ export interface components {
         NotebookRuns: {
             sessions: components["schemas"]["NotebookSession"][];
             runs: components["schemas"]["NotebookRun"][];
+            /** @description Whether this person may run the notebook, and the server can run code. */
+            may_run: boolean;
         };
         /** @description One thing that a cell shows. People's code made it, so show it only as data. */
         NotebookOutput: {

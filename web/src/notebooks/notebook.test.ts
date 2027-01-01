@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { readMarkdown } from './markdown'
-import { fromBase64, languageOf, newCell, outputs, readNotebook, toBase64, writeNotebook } from './notebook'
+import { fromBase64, languageOf, lasting, newCell, outputs, plain, readNotebook, toBase64, writeCell, writeNotebook } from './notebook'
 
 const file = {
   nbformat: 4, nbformat_minor: 5, metadata: { custom: { kept: true } },
@@ -24,11 +24,27 @@ test('changing, moving and adding cells keeps everything else', () => {
   notebook.cells.reverse()
   notebook.cells.push(newCell('code', notebook))
   const now = JSON.parse(writeNotebook(notebook))
-  expect(now.cells.slice(0, 2)).toEqual([{ ...file.cells[1], source: '%sql\nSELECT 2' }, file.cells[0]])
+  expect(now.cells.slice(0, 2)).toEqual([{ ...file.cells[1], source: '%sql\nSELECT 2', outputs: [], execution_count: null }, file.cells[0]])
+  expect(outputs(notebook.cells[0]!)).toEqual([])
   expect(now.cells[2]).toMatchObject({ cell_type: 'code', source: '', outputs: [], execution_count: null, id: expect.stringMatching(/^[0-9a-f]{16}$/) })
   expect(now.metadata).toEqual(file.metadata)
   notebook.file.nbformat_minor = 4
   expect(newCell('markdown', notebook).file).not.toHaveProperty('id')
+})
+
+test('a cell keeps its name only if the file gives it one of its own', () => {
+  const cells = ['a', 'b', 'b', undefined].map((id) => ({ cell_type: 'code', id, source: '' }))
+  const notebook = readNotebook(JSON.stringify({ cells }))
+  const ids = notebook.cells.map((cell) => cell.id)
+  expect(notebook.cells.map(lasting)).toEqual([true, false, false, false])
+  expect(new Set(ids).size).toBe(4)
+  // The one that stays doesn't take over the results of the other.
+  notebook.cells.splice(1, 1)
+  expect(notebook.cells.map((cell) => cell.id)).toEqual([ids[0], ids[2], ids[3]])
+})
+
+test('the colours of a terminal are left out', () => {
+  expect(plain('\u001b[1;31mred\u001b[0m [1m')).toBe('red [1m')
 })
 
 test('text survives base64', () => {
@@ -55,4 +71,14 @@ test('Markdown becomes text in known elements, never HTML', () => {
     { as: 'pre', text: '# no heading' },
     { as: 'p', parts: [{ text: '<img src=x>' }] },
   ])
+})
+
+test('old output does not come back with an old text', () => {
+  const cell = readNotebook(JSON.stringify(file)).cells[1]!
+  const before = cell.text
+  cell.text = 'x'
+  cell.file = writeCell(cell) // as after saving
+  cell.text = before
+  expect(writeCell(cell)).toMatchObject({ source: before, outputs: [], execution_count: null })
+  expect(outputs(cell)).toEqual([])
 })

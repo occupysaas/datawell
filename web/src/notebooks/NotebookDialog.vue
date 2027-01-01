@@ -1,15 +1,20 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, compatible } from '../api/client'
 import AppButton from '../ui/AppButton.vue'
 import AppDialog from '../ui/AppDialog.vue'
 import EmptyState from '../ui/EmptyState.vue'
+import FormActions from '../ui/FormActions.vue'
+import FormField from '../ui/FormField.vue'
+import FormRow from '../ui/FormRow.vue'
 import LoadingSpinner from '../ui/LoadingSpinner.vue'
-import { fromBase64, newCell, readNotebook, toBase64, writeNotebook, type Language, type Notebook } from './notebook'
+import SelectInput from '../ui/SelectInput.vue'
+import { fromBase64, languageOf, lasting, newCell, readNotebook, toBase64, writeCell, writeNotebook, type Cell, type Language, type Notebook } from './notebook'
 import NotebookCell from './NotebookCell.vue'
+import { useRunning } from './running'
 
-// One notebook. Running it comes with B2.
+// One notebook: its cells, and running them.
 const props = defineProps<{ path: string }>()
 const emit = defineEmits<{ close: [] }>()
 const { t } = useI18n()
@@ -55,17 +60,46 @@ async function load() {
     if (content === undefined) return void (problem.value = 'failed')
     notebook.value = readNotebook(fromBase64(content))
     saved.value = now.value
+    void runs.open(id)
   } catch {
     problem.value = 'failed'
   }
 }
 onMounted(load)
 
+const runs = useRunning()
+const { mayRun, results, session, clusters, cluster, starting, busy: running, trouble, silent, stopAsked } = runs
+/** The server can't tell these cells apart when the notebook is opened again. */
+const nameless = computed(() => mayRun.value && notebook.value?.cells.some((cell) => cell.file.cell_type === 'code' && !lasting(cell as Cell)))
+/** What runs is what stands here now, also if it isn't saved. */
+function run(from: number, to = from + 1) {
+  const all = notebook.value!.cells as Notebook['cells']
+  void runs.run(all.slice(from, to)
+    .filter((cell) => cell.file.cell_type === 'code' && cell.text.trim() && languageOf(cell, language.value) !== 'MARKDOWN')
+    .map((cell) => ({ cell: cell.id, language: language.value, text: cell.text })))
+}
+const clusterOptions = computed(() => clusters.value.map((one) => ({ value: one.cluster_id!, label: one.cluster_name || one.cluster_id! })))
+/** Stopping usually takes a moment. If it doesn't work, only a restart helps. */
+const time = ref(Date.now())
+const clock = setInterval(() => { if (stopAsked.value) time.value = Date.now() }, 1000)
+onBeforeUnmount(() => clearInterval(clock))
+const stuck = computed(() => !!stopAsked.value && time.value - stopAsked.value > 10_000)
+const ends = { stopped: 'notebooks.endedStopped', rights: 'notebooks.endedRights', crashed: 'notebooks.endedCrashed', lost: 'notebooks.endedLost', restarted: 'notebooks.endedRestarted' } as const
+const troubles = { noCluster: 'notebooks.noCluster', refused: 'notebooks.refused', noStart: 'notebooks.noStart', full: 'notebooks.full', failed: 'notebooks.notRun' } as const
+const says = computed(() => {
+  if (starting.value.length) return t('notebooks.starting')
+  if (silent.value) return t('notebooks.silent')
+  if (stuck.value) return t('notebooks.stuck')
+  if (session.value?.needs_restart && !session.value.ended_at) return t('notebooks.needsRestart')
+  return session.value?.reason && !running.value ? t(ends[session.value.reason]) : ''
+})
+
 async function save() {
   if (busy.value || !version.value || !dirty.value) return
   busy.value = true
   status.value = undefined
   const sent = now.value
+  const written = (notebook.value!.cells as Cell[]).map((cell) => ({ cell, file: writeCell(cell) }))
   try {
     const { data, response } = await api.PUT('/datawell/1/workspace/objects/{objectId}/content', {
       params: { path: { objectId: id } }, body: { baseVersion: version.value, content: toBase64(sent), format: 'JUPYTER', language: language.value },
@@ -73,6 +107,8 @@ async function save() {
     if (data) {
       version.value = data.version
       saved.value = sent
+      // From now on this is the file. Old output doesn't come back with an old text.
+      for (const { cell, file } of written) cell.file = file
     }
     status.value = data ? 'saved' : response.status === 409 ? 'conflict' : response.status === 403 || response.status === 404 ? 'refused' : 'failed'
   } catch {
@@ -115,10 +151,23 @@ function remove(at: number) {
     <EmptyState v-else-if="problem" :title="t('error.title')" :text="t('error.text')"><AppButton @click="load">{{ t('error.retry') }}</AppButton></EmptyState>
     <LoadingSpinner v-else-if="!notebook" />
     <template v-else>
-      <p class="mb-4 text-sm text-muted">{{ t(version ? 'notebooks.noRunning' : 'notebooks.readOnly') }}</p>
+      <p v-if="!version || !mayRun" class="mb-4 text-sm text-muted">{{ t(version ? 'notebooks.mayNotRun' : 'notebooks.readOnly') }}</p>
+      <div v-if="mayRun" class="mb-4 grid gap-2">
+        <FormRow>
+          <FormField v-if="clusters.length > 1" :label="t('notebooks.cluster')"><SelectInput :model-value="cluster" :options="clusterOptions" :disabled="running" @update:model-value="cluster = $event" /></FormField>
+          <FormActions>
+            <AppButton :disabled="starting.length > 0" @click="run(0, notebook.cells.length)">{{ t('notebooks.runAll') }}</AppButton>
+            <AppButton :disabled="!running" @click="runs.stop">{{ t('sql.stop') }}</AppButton>
+            <AppButton :disabled="!session || !!session.ended_at" @click="runs.restart">{{ t('notebooks.restart') }}</AppButton>
+          </FormActions>
+        </FormRow>
+        <p v-if="nameless" class="text-sm text-muted">{{ t('notebooks.nameless') }}</p>
+        <p role="status" class="text-sm text-muted">{{ says }}</p>
+        <p role="alert" class="font-bold text-accent">{{ trouble ? t(troubles[trouble]) : '' }}</p>
+      </div>
       <ol ref="list" class="grid grid-cols-1 gap-4">
         <NotebookCell v-for="(cell, i) in notebook.cells" :key="cell.key" :cell="cell" :language="language" :number="i + 1" :last="i === notebook.cells.length - 1"
-          :readonly="!version" @change="write(i, $event)" @move="move(i, $event)" @remove="remove(i)" />
+          :readonly="!version" :runs="mayRun" :waits="starting.includes(cell.id)" :result="results.get(cell.id)" @run="run(i)" @change="write(i, $event)" @move="move(i, $event)" @remove="remove(i)" />
       </ol>
       <div v-if="version" class="mt-4 flex flex-wrap gap-2">
         <AppButton @click="add('code')">{{ t('notebooks.addCode') }}</AppButton>
