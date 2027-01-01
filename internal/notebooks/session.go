@@ -387,10 +387,10 @@ func (h *held) do(ctx context.Context, t task, out *show) (state string, err err
 	}
 	// Not with in: Python must have ended, or finished the cell, before the next one.
 	said, err := python.Run(context.WithoutCancel(ctx), Cell{ID: t.id, Number: t.number, Language: w.language, Text: w.text, Settings: settings, Argv: h.argv, Parameters: h.parameters}, each)
-	h.unconfirmed, h.stopped = err != nil, context.Cause(in) != nil
+	cause := context.Cause(in) // what comes later isn't why it ended
+	h.unconfirmed, h.stopped = err != nil, cause != nil
 	close(finished)
 	helpers.Wait()
-	cause := context.Cause(in)
 	switch {
 	case errors.Is(cause, compute.ErrStopped):
 		return "", over("stopped")
