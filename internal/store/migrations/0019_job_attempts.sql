@@ -8,6 +8,7 @@ ALTER TABLE job_steps DROP CONSTRAINT job_steps_run_id_key_key,
     ADD COLUMN repair bigint NOT NULL DEFAULT 0,
     ADD COLUMN attempt integer NOT NULL DEFAULT 0,
     ADD COLUMN ready_at timestamptz,
+    ADD COLUMN environment text, -- where its Python runs
     ADD COLUMN statement text, -- its SQL, see statements. Another try waits until that has ended
     ADD COLUMN replace_environment boolean NOT NULL DEFAULT false,
     ADD UNIQUE(run_id,key,repair,attempt);

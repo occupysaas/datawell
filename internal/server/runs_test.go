@@ -582,3 +582,62 @@ func TestRecoverJobRetry(t *testing.T) {
 		equal(t, c.point, s.one("SELECT count(*)::text FROM job_steps WHERE run_id=$1", run), count)
 	}
 }
+
+// Python that doesn't stop could still write, also when someone repairs the run.
+func TestRepairInCluster(t *testing.T) {
+	t.Parallel()
+	s, p, _, mei, _ := newComputeSite(t)
+	const path = "/Users/mei@example.com/load"
+	mei.notebook(path)
+	cluster := mei.cluster("")
+	job := mei.job(`{"tasks":[{"task_key":"first","existing_cluster_id":"` + cluster + `","notebook_task":{"notebook_path":"` + path + `"}}]}`)
+	id := number(mei.want(200, "POST", jobPath+"run-now", `{"job_id":`+job+`}`).at("run_id"))
+	run, _ := strconv.ParseInt(id, 10, 64)
+	cells := &notebooks.Service{DB: s.db, Compute: &compute.Service{DB: s.db, Runner: p}}
+	began, starts := make(chan struct{}, 3), 0
+	cells.Dial = func(context.Context, string, string) (net.Conn, error) {
+		starts++
+		first := starts == 1
+		a, b := net.Pipe()
+		go func() {
+			defer b.Close()
+			read, write := json.NewDecoder(b), json.NewEncoder(b)
+			var order notebooks.Cell
+			if read.Decode(&order) != nil {
+				return
+			}
+			write.Encode(map[string]string{"kind": "ready"})
+			if read.Decode(&order) != nil {
+				return
+			}
+			began <- struct{}{}
+			if !first {
+				write.Encode(map[string]any{"id": order.ID, "kind": "done", "state": "ok"})
+			}
+			read.Decode(&order)
+		}()
+		return a, nil
+	}
+	done := make(chan error, 1)
+	go func() { done <- jobs.Hold(t.Context(), cells, run) }()
+	select {
+	case <-began:
+	case err := <-done:
+		t.Fatalf("ended before Python: %v, %v", err, mei.want(200, "GET", jobPath+"runs/get?run_id="+id, "").body)
+	}
+	mei.want(200, "POST", jobPath+"runs/cancel", `{"run_id":`+id+`}`)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"FAILED", "FAILED", "SUCCESS"} {
+		if want == "SUCCESS" {
+			mei.want(200, "POST", clusterPath+"restart", body(cluster))
+		}
+		mei.want(200, "POST", jobPath+"runs/repair", fmt.Sprintf(`{"run_id":%s,"rerun_tasks":["first"],"latest_repair_id":%d}`, id, i))
+		if err := jobs.Hold(t.Context(), cells, run); err != nil {
+			t.Fatal(err)
+		}
+		equal(t, "after repair", s.one("SELECT result FROM job_runs WHERE id=$1", run), want)
+	}
+	equal(t, "times that Python started", starts, 2)
+}

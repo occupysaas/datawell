@@ -393,8 +393,9 @@ func (h *held) do(ctx context.Context, t task, out *show) (state string, err err
 	switch {
 	case errors.Is(cause, compute.ErrStopped):
 		return "", over("stopped")
-	case cause != nil && err == nil:
+	case cause != nil && err == nil && said != "ok":
 		return "", cause // it took too long, and could be interrupted
+	case err == nil: // it was done just before
 	case cause != nil && ctx.Err() == nil:
 		_ = out.add(Output{Kind: "error", Message: explain(cause)})
 		return "", over("crashed")

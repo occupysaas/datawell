@@ -163,7 +163,7 @@ For one run, post `tasks` and an optional `run_name` to `jobs/runs/submit`. Choo
 
 Set `max_retries` on a task for up to 20 extra tries. Use `min_retry_interval_millis` to wait between tries. A task’s `timeout_seconds` starts again on each try. Set `retry_on_timeout` to retry timeouts too. The job’s limit starts when the run leaves the queue and includes environment startup and retries. Changing this limit affects active runs. Zero means no limit.
 
-Check for partial writes before repeating work. If the server lost contact with a running task, it leaves that decision to you. Mend the source and confirm changes by another author by saving the job again. With `CAN_MANAGE_RUN`, post the following to `jobs/runs/repair` using your run ID.
+Check for partial writes before repeating work. If the server lost contact with a running task, or Python or the warehouse stopped answering, it leaves that decision to you. Mend the source and confirm changes by another author by saving the job again. With `CAN_MANAGE_RUN`, post the following to `jobs/runs/repair` using your run ID.
 
 ```json
 {"run_id":42,"rerun_all_failed_tasks":true}

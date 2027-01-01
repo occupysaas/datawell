@@ -301,6 +301,10 @@ func (s *Service) edit(ctx context.Context, u auth.User, id int64, do func(tx pg
 		if _, err := tx.Exec(ctx, "SELECT FROM objects WHERE kind = $1 AND id = $2 FOR UPDATE", kind, strconv.FormatInt(id, 10)); err != nil {
 			return err
 		}
+		// Before its runs, as everywhere.
+		if _, err := tx.Exec(ctx, "SELECT FROM jobs WHERE job_id = $1 FOR UPDATE", id); err != nil {
+			return err
+		}
 		j, err := one(ctx, tx, u.ID, id, manage)
 		if err != nil {
 			return err

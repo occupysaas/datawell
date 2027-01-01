@@ -73,10 +73,10 @@ func (q repairRequest) apply(ctx context.Context, tx pgx.Tx, jobID, caller int64
 	}
 	j := jobs[0]
 	r := run{id: q.ID, holder: rand.Text()}
-	var ended, allowed, changed bool
+	var ended, allowed, changed, began bool
 	var old string
-	err = tx.QueryRow(ctx, `SELECT ended IS NOT NULL,account,inputs,coalesce(r.settings,j.settings),repair,holder,NOT submitted OR creator=$2,coalesce(taken_over>=started,false)
-FROM job_runs r JOIN jobs j USING(job_id) WHERE r.id=$1 FOR UPDATE OF r`, q.ID, caller).Scan(&ended, &r.account, &r.inputs, &r.config, &r.repair, &old, &allowed, &changed)
+	err = tx.QueryRow(ctx, `SELECT ended IS NOT NULL,account,inputs,coalesce(r.settings,j.settings),repair,holder,NOT submitted OR creator=$2,coalesce(taken_over>=started,false),r.settings IS NOT NULL
+FROM job_runs r JOIN jobs j USING(job_id) WHERE r.id=$1 FOR UPDATE OF r`, q.ID, caller).Scan(&ended, &r.account, &r.inputs, &r.config, &r.repair, &old, &allowed, &changed, &began)
 	if err != nil {
 		return err
 	}
@@ -85,6 +85,9 @@ FROM job_runs r JOIN jobs j USING(job_id) WHERE r.id=$1 FOR UPDATE OF r`, q.ID, 
 	}
 	if !ended {
 		return bad("Only a finished run can be repaired.")
+	}
+	if !began { // nothing says what its steps were
+		return bad("This run was skipped. Start a new one.")
 	}
 	if changed || j.RunAs != r.account {
 		return bad("The job changed accounts. Start a new run.")

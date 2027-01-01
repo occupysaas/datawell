@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"strconv"
 	"strings"
@@ -17,7 +18,7 @@ import (
 
 func TestJobSources(t *testing.T) {
 	for _, kind := range []string{"python", "sql", "query"} {
-		cases := []string{"success", "fail", "retry", "cancel", "changed", "replacement", "before", "during", "own edit"}
+		cases := []string{"success", "fail", "retry", "no answer", "cancel", "changed", "replacement", "before", "during", "own edit"}
 		if kind != "python" {
 			cases = append(cases, "warehouse before", "warehouse during", "lost holder")
 		} else {
@@ -38,6 +39,8 @@ func jobSource(t *testing.T, kind, scenario string) {
 	switch scenario {
 	case "fail", "retry":
 		code = "fail"
+	case "no answer":
+		code = "vanish"
 	case "cancel", "during", "warehouse during", "lost holder":
 		code = "hang"
 	}
@@ -78,6 +81,9 @@ func jobSource(t *testing.T, kind, scenario string) {
 				if len(order.Argv) != 3 || order.Argv[0] != "load.py" || order.Argv[1] != "first" || order.Argv[2] == "" {
 					t.Errorf("argv %q", order.Argv)
 				}
+				if order.Text == "vanish" {
+					return
+				}
 				if order.Text == "hang" {
 					read.Decode(&order)
 					return
@@ -117,7 +123,7 @@ func jobSource(t *testing.T, kind, scenario string) {
 		}
 		owner.want(200, "PATCH", "/api/2.0/permissions/"+shared, `{"access_control_list":[{"user_name":"mei@example.com","permission_level":"CAN_RUN"}]}`)
 	}
-	if scenario == "retry" || scenario == "during" || scenario == "warehouse during" || scenario == "lost holder" || scenario == "cancel" {
+	if scenario == "retry" || scenario == "no answer" || scenario == "during" || scenario == "warehouse during" || scenario == "lost holder" || scenario == "cancel" {
 		def = `"max_retries":1,` + def
 	}
 	job := mei.job(`{"tasks":[{"task_key":"first",` + def + `}]}`)
@@ -212,6 +218,12 @@ func jobSource(t *testing.T, kind, scenario string) {
 	if scenario == "lost holder" {
 		equal(t, "not restarted", len(began), 0)
 		equal(t, "uncertain", s.count("SELECT count(*) FROM job_steps WHERE uncertain"), 1)
+	}
+	if scenario == "no answer" {
+		equal(t, "nobody knows", s.count("SELECT count(*) FROM job_steps WHERE uncertain"), 1)
+		if said := fmt.Sprint(got.at("tasks", 0, "state", "state_message")); !strings.Contains(said, "wasn't tried again") {
+			t.Error(said)
+		}
 	}
 	if scenario == "install failed" {
 		if len(began) > 0 || got.at("tasks", 0, "state", "state_message") == "" {

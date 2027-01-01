@@ -66,3 +66,33 @@ func TestWaitingForRetry(t *testing.T) {
 		t.Fatal(a)
 	}
 }
+
+func TestOutcome(t *testing.T) {
+	// The second step is the last one.
+	for _, c := range []struct {
+		first, second      string
+		cancelled, expired bool
+		want               string
+	}{
+		{"SUCCESS", "SUCCESS", false, false, "SUCCESS"},
+		{"SUCCESS", "SUCCESS", false, true, "SUCCESS"},
+		{"FAILED", "SUCCESS", false, false, "SUCCESS_WITH_FAILURES"},
+		{"TIMEDOUT", "SUCCESS", false, false, "SUCCESS_WITH_FAILURES"},
+		{"TIMEDOUT", "UPSTREAM_FAILED", false, false, "TIMEDOUT"},
+		{"FAILED", "UPSTREAM_FAILED", false, true, "FAILED"},
+		{"SUCCESS", "CANCELED", false, true, "TIMEDOUT"},
+		{"SUCCESS", "TIMEDOUT", false, true, "TIMEDOUT"},
+		{"SUCCESS", "EXCLUDED", false, false, "SUCCESS"},
+		{"SUCCESS", "CANCELED", true, true, "CANCELED"},
+	} {
+		items := []step{{Key: "a", record: record{Result: c.first}}, {Key: "b", record: record{Result: c.second}}}
+		if got := (&run{}).outcome(items, map[string]bool{"a": true}, c.cancelled, c.expired); got != c.want {
+			t.Errorf("%+v: %s", c, got)
+		}
+	}
+	// It was cancelled in the first round and isn't part of this repair.
+	items := []step{{Key: "a", record: record{Result: "CANCELED"}}, {Key: "b", Repair: 1, record: record{Result: "SUCCESS"}}}
+	if got := (&run{repair: 1}).outcome(items, nil, false, true); got != "FAILED" {
+		t.Error(got)
+	}
+}

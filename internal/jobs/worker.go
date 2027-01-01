@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -20,6 +21,7 @@ import (
 	"github.com/occupysaas/datawell/internal/compute"
 	"github.com/occupysaas/datawell/internal/httpapi"
 	"github.com/occupysaas/datawell/internal/notebooks"
+	"github.com/occupysaas/datawell/internal/sql"
 	"github.com/occupysaas/datawell/internal/workspace"
 )
 
@@ -96,8 +98,8 @@ func (r *run) claim(ctx context.Context) (bool, error) {
 		j := jobs[0]
 		var phase string
 		var expired, cancelled, saved bool
-		err = tx.QueryRow(ctx, `SELECT phase,started<now()-interval '48 hours',cancelled,account,inputs,settings IS NOT NULL,coalesce(settings,'{}'::json)
- FROM job_runs WHERE id=$1 AND ended IS NULL AND (heartbeat IS NULL OR heartbeat<now()-interval '1 minute') FOR UPDATE`, r.id).Scan(&phase, &expired, &cancelled, &r.account, &r.inputs, &saved, &r.config)
+		err = tx.QueryRow(ctx, `SELECT repair,phase,started<now()-interval '48 hours',cancelled,account,inputs,settings IS NOT NULL,coalesce(settings,'{}'::json)
+ FROM job_runs WHERE id=$1 AND ended IS NULL AND (heartbeat IS NULL OR heartbeat<now()-interval '1 minute') FOR UPDATE`, r.id).Scan(&r.repair, &phase, &expired, &cancelled, &r.account, &r.inputs, &saved, &r.config)
 		if err != nil {
 			return err
 		}
@@ -414,6 +416,18 @@ func Hold(parent context.Context, s *notebooks.Service, id int64) error {
 				}
 				states := map[string]string{}
 				blocked := map[string]bool{}
+				// Code of an earlier try may still be at work there, until the cluster restarts.
+				rows, err := tx.Query(ctx, `SELECT DISTINCT c.cluster_id FROM job_steps s JOIN clusters c ON c.wanted AND s.environment=c.cluster_id||'-'||c.run WHERE s.run_id=$1 AND s.uncertain`, r.id)
+				if err != nil {
+					return err
+				}
+				busy, err := pgx.CollectRows(rows, pgx.RowTo[string])
+				if err != nil {
+					return err
+				}
+				for _, c := range busy {
+					blocked[c] = true
+				}
 				parents := map[string]bool{}
 				running, left := 0, 0
 				for i, t := range items {
@@ -427,9 +441,6 @@ func Hold(parent context.Context, s *notebooks.Service, id int64) error {
 					}
 					if t.Replace && !cancelled && !expired {
 						replace = true
-					}
-					if t.Uncertain && d.ExistingCluster != "" {
-						blocked[d.ExistingCluster] = true
 					}
 					if t.Phase == "RUNNING" || t.Phase == "STARTING" {
 						running++
@@ -448,30 +459,7 @@ func Hold(parent context.Context, s *notebooks.Service, id int64) error {
 					return nil
 				}
 				if left == 0 {
-					result = "SUCCESS"
-					failed, leaves, cut := false, true, false
-					for _, t := range items {
-						failed = failed || t.Result == "FAILED" || t.Result == "CANCELED"
-						cut = cut || t.Result == "CANCELED"
-						if t.Result == "TIMEDOUT" {
-							result = "TIMEDOUT"
-						}
-						if !parents[t.Key] && t.Result != "SUCCESS" {
-							leaves = false
-						}
-					}
-					if failed && result != "TIMEDOUT" {
-						result = "FAILED"
-						if leaves {
-							result = "SUCCESS_WITH_FAILURES"
-						}
-					}
-					if expired && cut { // what ended in time counts, however late it is now
-						result = "TIMEDOUT"
-					}
-					if cancelled {
-						result = "CANCELED"
-					}
+					result = r.outcome(items, parents, cancelled, expired)
 					return nil
 				}
 				for i, t := range items {
@@ -509,7 +497,7 @@ func Hold(parent context.Context, s *notebooks.Service, id int64) error {
 					case !condition(d.RunIf, before):
 						result = reason
 					case blocked[d.ExistingCluster]:
-						result, message = "FAILED", "A previous session in this cluster may still be running."
+						result, message = "FAILED", "Python of an earlier try may still run in this cluster. Restart the cluster, then repair the run."
 					case running >= 4:
 						continue
 					default:
@@ -628,6 +616,7 @@ func (r *run) execute(ctx context.Context, t step) error {
 	}
 	in, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
+	var refused atomic.Bool // the account may no longer do it
 	check := func() error {
 		return patiently(in, func(ctx context.Context) error {
 			return pgx.BeginTxFunc(ctx, r.DB, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
@@ -642,7 +631,11 @@ func (r *run) execute(ctx context.Context, t step) error {
 				if expired || limit {
 					return errTimeLimit
 				}
-				return r.allowed(ctx, tx, d, t.Object)
+				err := r.allowed(ctx, tx, d, t.Object)
+				if known := (*httpapi.Error)(nil); errors.As(err, &known) {
+					refused.Store(true)
+				}
+				return err
 			})
 		})
 	}
@@ -659,7 +652,6 @@ func (r *run) execute(ctx context.Context, t step) error {
 			}
 		}
 	}()
-	var uncertain bool
 	work := func() error {
 		if err := check(); err != nil {
 			return err
@@ -681,8 +673,8 @@ func (r *run) execute(ctx context.Context, t step) error {
 		if err = check(); err != nil {
 			return err
 		}
-		tag, err := r.DB.Exec(in, `UPDATE job_steps SET phase='RUNNING',started=coalesce(started,now()) WHERE id=$3 AND phase='STARTING'
- AND EXISTS(SELECT FROM job_runs WHERE id=$1 AND holder=$2 AND NOT cancelled AND ended IS NULL FOR UPDATE)`, r.id, r.holder, t.ID)
+		tag, err := r.DB.Exec(in, `UPDATE job_steps SET phase='RUNNING',started=coalesce(started,now()),environment=(SELECT cluster_id||'-'||run FROM clusters WHERE cluster_id=$4) WHERE id=$3 AND phase='STARTING'
+ AND EXISTS(SELECT FROM job_runs WHERE id=$1 AND holder=$2 AND NOT cancelled AND ended IS NULL FOR UPDATE)`, r.id, r.holder, t.ID, cluster)
 		if err != nil {
 			return err
 		}
@@ -714,12 +706,13 @@ func (r *run) execute(ctx context.Context, t step) error {
 		for _, l := range d.Libraries {
 			packages = append(packages, l.PyPI.Package)
 		}
-		err = r.RunStep(in, r.account, cluster, language, content, params, argv, packages, save)
-		uncertain = notebooks.Unconfirmed(err)
-		return err
+		return r.RunStep(in, r.account, cluster, language, content, params, argv, packages, save)
 	}
 	err := work()
-	if cause := context.Cause(in); cause != nil {
+	// Nobody knows how far it got, or whether it still runs.
+	var silent sql.Unknown
+	lost := notebooks.Unconfirmed(err) || errors.As(err, &silent)
+	if cause := context.Cause(in); err != nil && cause != nil {
 		err = cause
 	}
 	result, message := "SUCCESS", ""
@@ -752,10 +745,17 @@ func (r *run) execute(ctx context.Context, t step) error {
 			case errors.Is(err, errTimeLimit): // not if it ended by itself just before
 				v, msg = "TIMEDOUT", "The time limit was reached."
 			}
-			again := !expired && d.retry(v, t.Attempt)
-			if again && uncertain && d.ExistingCluster != "" {
+			again := !expired && !refused.Load() && d.retry(v, t.Attempt)
+			// A step that was stopped at its limit, in an environment that can be replaced, wasn't done.
+			replace := lost && d.SQL == nil && d.ExistingCluster == "" && errors.Is(err, errTimeLimit)
+			if lost && !replace {
+				if again {
+					msg = strings.TrimSpace(msg + " It wasn't tried again, because nobody knows how far it got.")
+				}
 				again = false
-				msg = strings.TrimSpace(msg + " It wasn't tried again, because its Python may still run in the cluster.")
+				if _, err := tx.Exec(ctx, "UPDATE job_steps SET uncertain=true WHERE id=$3 AND EXISTS(SELECT FROM job_runs WHERE id=$1 AND holder=$2)", r.id, r.holder, t.ID); err != nil {
+					return err
+				}
 			}
 			if err := finish(ctx, tx, r.id, r.holder, t.ID, v, msg); err != nil {
 				return err
@@ -773,10 +773,37 @@ func (r *run) execute(ctx context.Context, t step) error {
 			_, err := tx.Exec(ctx, `INSERT INTO job_steps(run_id,key,repair,attempt,object_id,version,language,content,kind,content_hash,query_defaults,phase,ready_at,replace_environment)
 SELECT run_id,key,s.repair,attempt+1,object_id,version,language,content,kind,content_hash,query_defaults,'WAITING_FOR_RETRY',s.ended+$4*interval '1 millisecond',$5
 FROM job_steps s JOIN job_runs r ON r.id=s.run_id WHERE r.id=$1 AND holder=$2 AND s.id=$3 AND NOT s.uncertain AND s.result IN ('FAILED','TIMEDOUT')
-ON CONFLICT(run_id,key,repair,attempt) DO NOTHING`, r.id, r.holder, t.ID, d.RetryWait, uncertain)
+ON CONFLICT(run_id,key,repair,attempt) DO NOTHING`, r.id, r.holder, t.ID, d.RetryWait, replace)
 			return err
 		})
 	})
+}
+
+// outcome is the result of a run whose steps have all ended. What ended in time counts,
+// however late it is now.
+func (r *run) outcome(items []step, parents map[string]bool, cancelled, expired bool) string {
+	result, ends, cut := "SUCCESS", true, false
+	for _, t := range items {
+		switch t.Result {
+		case "TIMEDOUT":
+			result = "TIMEDOUT"
+		case "FAILED", "CANCELED":
+			if result == "SUCCESS" {
+				result = "FAILED"
+			}
+		}
+		ends = ends && (parents[t.Key] || t.Result == "SUCCESS")
+		cut = cut || t.Repair == r.repair && t.Result == "CANCELED"
+	}
+	switch {
+	case cancelled:
+		return "CANCELED"
+	case expired && cut:
+		return "TIMEDOUT"
+	case result != "SUCCESS" && ends:
+		return "SUCCESS_WITH_FAILURES"
+	}
+	return result
 }
 
 func (d task) retry(result string, attempt int) bool {
