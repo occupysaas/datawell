@@ -165,6 +165,31 @@ func TestPicturesAndPages(t *testing.T) {
 	}
 }
 
+func TestFiguresOfACell(t *testing.T) {
+	t.Parallel()
+	p := newPython(t)
+	p.says(`import sys, types
+class Figure:
+    def savefig(self, out, **_): out.write(b"\x89PNG")
+Figure.__module__ = "matplotlib.figure"
+plots = sys.modules["matplotlib.pyplot"] = types.ModuleType("matplotlib.pyplot")
+there = {}
+plots.get_fignums, plots.figure = lambda: list(there), there.get
+plots.close = lambda what: there.clear()`)
+	p.begin("there[1] = Figure()\nNone")
+	if all, state := p.end(); state != "ok" || len(all) != 1 || all[0].Kind != "picture" {
+		t.Errorf("it gave %+v, %s", all, state)
+	}
+	p.says("there[1] = Figure()\n1 / 0")
+	if got := p.says("1"); got != "1\nok" {
+		t.Errorf("the next cell says %q", got)
+	}
+	p.begin("None")
+	if all, _ := p.end(); len(all) != 0 {
+		t.Errorf("a figure came again: %+v", all)
+	}
+}
+
 func TestStoppingACell(t *testing.T) {
 	t.Parallel()
 	p := newPython(t)
@@ -186,6 +211,23 @@ func TestStoppingACell(t *testing.T) {
 	p.send(map[string]any{"do": "interrupt", "id": p.number + 1})
 	if got := p.says("while True: pass"); got != "interrupted" {
 		t.Errorf("it ended as %q", got)
+	}
+}
+
+func TestStoppingWhileItSends(t *testing.T) {
+	t.Parallel()
+	p := newPython(t)
+	for range 5 {
+		p.begin("for i in range(1000): display('x' * 60_000)")
+		p.next()
+		p.send(map[string]any{"do": "interrupt", "id": p.number})
+		time.Sleep(50 * time.Millisecond) // it waits in the middle of a message, because nobody reads
+		if _, state := p.end(); state != "interrupted" {
+			t.Errorf("it ended as %q", state)
+		}
+		if got := p.says("1"); got != "1\nok" {
+			t.Errorf("the next cell says %.100q", got)
+		}
 	}
 }
 

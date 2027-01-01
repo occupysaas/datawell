@@ -11,7 +11,8 @@ In:   start, run, interrupt, settings      Out: ready, text, table, picture, htm
 import ast, base64, ctypes, json, linecache, os, queue, re, select, signal, sys, threading, time, traceback, types
 
 MOST_ROWS = 1000
-MOST_TEXT = 64 << 10  # in one message
+MOST_TEXT = 64 << 10  # in one message, and in one value of a table
+MOST_TABLE = 4 << 20
 
 # ---- The first process
 
@@ -83,14 +84,34 @@ def watch(child, to_child):
 
 sending = threading.Lock()
 cell = None  # the one that runs
+turn = threading.Lock()  # held while a cell begins or ends, and while one is stopped
 interruptible = False
 spark = None
-started = []  # Spark's operations end with the cell
+
+
+class Whole:
+    """Nothing in here is cut in two: stopping the cell waits until the end of it."""
+
+    inside, missed = 0, False
+
+    def __enter__(self):
+        if threading.current_thread() is threading.main_thread():
+            self.inside += 1
+
+    def __exit__(self, *_):
+        if threading.current_thread() is threading.main_thread():
+            self.inside -= 1
+            if not self.inside and self.missed:
+                self.missed = False
+                on_interrupt()
+
+
+whole = Whole()
 
 
 def send(**what):
     line = json.dumps({"id": cell, **what}).encode() + b"\n"
-    with sending:
+    with whole, sending:
         while line:
             line = line[os.write(answers, line) :]
 
@@ -115,7 +136,7 @@ class Output:
             time.sleep(0.05)  # many short lines become one message
 
     def pass_on(self, times, last=False):
-        with self.lock:
+        with whole, self.lock:
             for _ in range(times):
                 try:
                     data = self.rest + os.read(self.pipe, MOST_TEXT)
@@ -162,25 +183,39 @@ def as_text(value):
     return str(value)
 
 
+def table(columns, rows, more=False):
+    """Sends rows until there are enough. rows is read only as far as needed."""
+    kept, size = [], 0
+    for row in rows:
+        row = [as_text(v) for v in row]
+        row = [v if v is None or len(v) <= MOST_TEXT else v[:MOST_TEXT] + "…" for v in row]
+        size += sum(len(v) for v in row if v is not None)
+        if len(kept) == MOST_ROWS or kept and size > MOST_TABLE:
+            more = True
+            break
+        kept.append(row)
+    send(kind="table", columns=columns, rows=kept, more=more)
+
+
 def show_spark(frame):
-    rows = frame.limit(MOST_ROWS + 1).collect()
     columns = [{"name": f.name, "type": f.dataType.simpleString()} for f in frame.schema.fields]
     if columns:
-        send(kind="table", columns=columns, rows=[[as_text(v) for v in r] for r in rows[:MOST_ROWS]], more=len(rows) > MOST_ROWS)
+        # In parts, so that large values don't all have to fit in memory.
+        table(columns, frame.limit(MOST_ROWS + 1).toLocalIterator())
 
 
 def show_pandas(frame):
     import pandas
 
-    part = frame.head(MOST_ROWS)
-    if not isinstance(part.index, pandas.RangeIndex):
+    part, index = frame.head(MOST_ROWS), frame.index
+    # Only the usual numbers of the rows say nothing.
+    if not (isinstance(index, pandas.RangeIndex) and index.name is None and index.start == 0 and index.step == 1):
         part = part.reset_index(allow_duplicates=True)
     missing = part.isna()
-    send(
-        kind="table",
-        columns=[{"name": str(c), "type": str(k)} for c, k in zip(part.columns, part.dtypes)],
-        rows=[[None if m else as_text(v) for v, m in zip(r, n)] for r, n in zip(part.itertuples(index=False, name=None), missing.itertuples(index=False, name=None))],
-        more=len(frame) > MOST_ROWS,
+    table(
+        [{"name": str(c), "type": str(k)} for c, k in zip(part.columns, part.dtypes)],
+        ([None if m else v for v, m in zip(r, n)] for r, n in zip(part.itertuples(index=False, name=None), missing.itertuples(index=False, name=None))),
+        len(frame) > MOST_ROWS,
     )
 
 
@@ -256,10 +291,18 @@ def run_sql(text):
 
 def figures():
     plots = sys.modules.get("matplotlib.pyplot")
-    if plots:
-        for number in plots.get_fignums():
-            figure(plots.figure(number))
-        plots.close("all")
+    for number in plots.get_fignums() if plots else ():
+        figure(plots.figure(number))
+
+
+def close_figures():
+    """Or those of a cell that failed would come with the next one."""
+    plots = sys.modules.get("matplotlib.pyplot")
+    try:
+        if plots:
+            plots.close("all")
+    except Exception:
+        pass
 
 
 def explain(error):
@@ -279,7 +322,9 @@ def explain(error):
 
 
 def on_interrupt(*_):
-    if interruptible:
+    if interruptible and whole.inside:
+        whole.missed = True
+    elif interruptible:
         raise KeyboardInterrupt
 
 
@@ -290,7 +335,8 @@ def settings(new):
 
 def run(order):
     global cell, interruptible
-    cell, state = order["id"], "failed"
+    with turn:
+        cell, state, whole.missed = order["id"], "failed", False
     try:
         try:
             if spark and order.get("settings"):
@@ -306,17 +352,23 @@ def run(order):
             state = "ok"
         finally:
             interruptible = False
+            # Stopping it may still go on in Spark, and must not reach the next cell.
+            with turn:
+                stopped = cell in interrupted
     except KeyboardInterrupt:
         state = "interrupted"
     except BaseException as error:  # exit() too: it would end the notebook
-        if order["id"] in interrupted:  # Spark says it in its own way
+        if stopped:  # Spark says it in its own way
             state = "interrupted"
         else:
             output.finish()
             explain(error)
+    interruptible = False  # also if it was stopped in its last moment
+    close_figures()
     output.finish()
-    send(kind="done", state=state)
-    cell = None
+    with turn:
+        send(kind="done", state=state)
+        cell = None
 
 
 interrupted = set()
@@ -327,15 +379,15 @@ def listen(source):
     for line in source:
         order = json.loads(line)
         if order["do"] == "interrupt":
-            interrupted.add(order["id"])
-            if order["id"] != cell:
-                continue
-            signal.pthread_kill(threading.main_thread().ident, signal.SIGINT)
-            if spark:
-                try:
-                    spark.interruptAll()
-                except Exception:
-                    pass
+            with turn:
+                interrupted.add(order["id"])
+                if order["id"] == cell and interruptible:
+                    signal.pthread_kill(threading.main_thread().ident, signal.SIGINT)
+                    try:
+                        if spark:
+                            spark.interruptAll()
+                    except Exception:
+                        pass
         elif order["do"] == "settings" and spark:
             try:
                 settings(order["settings"])
@@ -371,7 +423,8 @@ if __name__ == "__main__":
     from_first, to_child = os.pipe()
     # Whoever loses their parent comes to this process, so that it can end them.
     control = ctypes.CDLL(None).prctl
-    control(36, 1, 0, 0, 0)
+    if control(36, 1, 0, 0, 0):
+        raise SystemExit("this system can't end what a notebook starts")
     first = os.getpid()
     child = os.fork()
     if child:

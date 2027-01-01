@@ -81,6 +81,28 @@ for p in filter(str.isdigit, os.listdir("/proc")):
 print(n)"""))
 
 
+def busy():
+    """How many processors Spark keeps busy, measured over a second."""
+    return float(inside("""
+import os, time
+def used():
+    for p in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            if os.path.basename(open(f"/proc/{p}/cmdline").read().split("\\0")[0]) == "java":
+                return sum(map(int, open(f"/proc/{p}/stat").read().rpartition(")")[2].split()[11:13]))
+        except OSError: pass
+    raise SystemExit("there is no Spark")
+before = used(); time.sleep(1); print((used() - before) / os.sysconf("SC_CLK_TCK"))"""))
+
+
+def until(good, what):
+    for _ in range(30):
+        last = busy()
+        if good(last):
+            return
+    raise SystemExit(f"FAILED {what}: it keeps {last} processors busy")
+
+
 # No table is read, so this needs no key for the catalog.
 own = {"spark.sql.defaultCatalog": "spark_catalog"}
 n = Notebook(settings=own)
@@ -99,13 +121,31 @@ expect(state == "ok" and all[0][1]["rows"] == [["0", None], ["1", None]], "SQL g
 n.run("spark.range(5).createOrReplaceTempView('mine')")
 all, state = n.run("SELECT count(*) AS n FROM mine", "sql")
 expect(state == "ok" and all[0][1]["rows"] == [["5"]], "SQL sees what Python made", all)
+n.run("import pandas as pd\nbig = 'x' * 3_000_000")
+for text, rows, more in (
+    ("pd.DataFrame({'a': [1.5, None], 'b': ['x', None]})", [["1.5", "x"], [None, None]], False),
+    ("pd.DataFrame([[1, 2]], columns=['a', 'a'])", [["1", "2"]], False),
+    ("pd.DataFrame({'a': [1]}, index=pd.RangeIndex(100, 101, name='customer'))", [["100", "1"]], False),
+    ("pd.DataFrame({'a': [1]}, index=pd.MultiIndex.from_tuples([('p', 'q')]))", [["p", "q", "1"]], False),
+    ("pd.DataFrame({'a': range(1001)})", [[str(i)] for i in range(1000)], True),
+    ("display(spark.range(1001))", [[str(i)] for i in range(1000)], True),
+):
+    all, state = n.run(text)
+    got = all[0][1]
+    expect(state == "ok" and sorted(map(str, got["rows"])) == sorted(map(str, rows)) and got["more"] == more, "a table: " + text[:60], str(all)[:600])
+for text in ("pd.DataFrame({'a': [big] * 1000})", "display(spark.range(1000).selectExpr(\"repeat('x', 300000) AS a\"))"):
+    all, state = n.run(text)
+    expect(state == "ok" and all[0][1]["more"] and len(str(all)) < 6_000_000, "large values are cut: " + text[:40], state)
 expect(n.says("_sqldf.count()") == ("ok", "1"), "Python has SQL's result")
 
-soon = lambda: time.sleep(5)
-expect(n.stopped("while True: pass", soon) == "interrupted", "a loop can be stopped")
+expect(n.stopped("print('go', flush=True)\nwhile True: pass", lambda: n.came.get(timeout=30)) == "interrupted", "a loop can be stopped")
 slow = "sum(id % 7) AS n FROM range(0, 100000000000000, 1, 2)"
-expect(n.stopped(f"spark.sql('SELECT {slow}').collect()", soon) == "interrupted", "Python that waits for Spark can be stopped")
-expect(n.stopped("SELECT " + slow, soon, "sql") == "interrupted", "SQL can be stopped")
+works = lambda: until(lambda n: n > 0.7, "Spark never began, so this would prove nothing")
+for what, text, language in (("Python that waits for Spark", f"spark.sql('SELECT {slow}').collect()", "python"), ("SQL", "SELECT " + slow, "sql")):
+    until(lambda n: n < 0.3, "Spark isn't quiet before the test")
+    expect(n.stopped(text, works, language) == "interrupted", what + " can be stopped")
+    until(lambda n: n < 0.3, "Spark goes on after it was stopped")
+    print("ok    and Spark stops working on it", flush=True)
 expect(n.says("x, spark.table('mine').count()") == ("ok", "(41, 5)"), "variables and views are still there")
 
 n.run("""import subprocess

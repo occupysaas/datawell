@@ -229,6 +229,15 @@ def main():
     later.conf.set("spark.sql.catalog.main.token", ada)
     rows = later.sql(f"SELECT (SELECT count(*) FROM mine), ({read})").collect()
     expect(tuple(rows[0]) == (5, 40), "with Ada's token the same session can, and keeps its views", rows)
+    came = []
+    long = "SELECT sum(amount + r.id % 7) FROM main.sales.orders CROSS JOIN range(0, 3000000000) r"
+    query = threading.Thread(target=lambda: came.append(later.sql(long).collect()[0][0]))
+    query.start()
+    time.sleep(3)
+    later.conf.set("spark.sql.catalog.main.token", token_of(ADA))
+    expect(query.is_alive(), "the token changes while a query runs")
+    query.join(240)
+    expect(came and later.table("mine").count() == 5, "and that query ends well", came)
     later.conf.set("spark.sql.catalog.main.token", ben)
     refused(lambda: later.sql(read).collect(), "with Ben's again it can't")
     change("catalog", "main", BEN, ["USE CATALOG"])
