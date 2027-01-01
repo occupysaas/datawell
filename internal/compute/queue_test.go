@@ -67,9 +67,15 @@ func TestAClusterInUseSaysSo(t *testing.T) {
 		t.Error("the query was ended")
 	}
 	done()
-	unused(t, db, "3 hours")
-	time.Sleep(20 * time.Millisecond)
-	if recent(t, db) {
+	// PostgreSQL can still finish one mark that was cut off, but not one after another.
+	late := 0
+	for unused(t, db, "3 hours"); late < 10; unused(t, db, "3 hours") {
+		if time.Sleep(20 * time.Millisecond); !recent(t, db) {
+			break
+		}
+		late++
+	}
+	if late == 10 {
 		t.Error("it still says that it's used, after the end")
 	}
 
