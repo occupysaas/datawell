@@ -1,6 +1,6 @@
 # B2: Run notebooks
 
-Status: proposed, waiting for the maintainer. This page is both spec and plan, as for K1 and K3. Item: [B2](../../paths/b2-run-notebooks.md). Issue: [#22](https://github.com/occupysaas/datawell/issues/22).
+Status: approved by the maintainer in conversation (2026-12-31). This page is both spec and plan, as for K1 and K3. Item: [B2](../../paths/b2-run-notebooks.md). Issue: [#22](https://github.com/occupysaas/datawell/issues/22).
 
 ## Intent
 

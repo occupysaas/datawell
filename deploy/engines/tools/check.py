@@ -222,6 +222,15 @@ def main():
     print("Permissions through Spark")
     read = "SELECT sum(amount) FROM main.sales.orders"
     refused(lambda: spark_of("spark-ben", ben).sql(read).collect(), "Ben can't read it before being allowed to")
+    # A notebook's session outlives the token that it began with.
+    later = spark_of("spark-ben", ben)
+    later.range(5).createOrReplaceTempView("mine")
+    refused(lambda: later.sql(read).collect(), "a session with Ben's token can't read it either")
+    later.conf.set("spark.sql.catalog.main.token", ada)
+    rows = later.sql(f"SELECT (SELECT count(*) FROM mine), ({read})").collect()
+    expect(tuple(rows[0]) == (5, 40), "with Ada's token the same session can, and keeps its views", rows)
+    later.conf.set("spark.sql.catalog.main.token", ben)
+    refused(lambda: later.sql(read).collect(), "with Ben's again it can't")
     change("catalog", "main", BEN, ["USE CATALOG"])
     change("schema", "main.sales", BEN, ["USE SCHEMA"])
     refused(lambda: spark_of("spark-ben", ben).sql(read).collect(), "seeing the schema isn't enough")

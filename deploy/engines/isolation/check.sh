@@ -87,6 +87,8 @@ done
 ask spark ada
 ask spark ben
 folders ada ben
+echo "A notebook"
+python3 isolation/notebook.py "$(container ada)" ../../internal/runner/notebook.py
 plant ada ben
 plant ben ada
 

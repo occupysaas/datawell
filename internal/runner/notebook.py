@@ -1,0 +1,414 @@
+"""Runs the cells of one notebook for one person, inside that person's environment.
+
+The runner starts it and joins its input and output to DataWell's server, one JSON
+object in each line. People's code runs in here, so the server believes nothing that
+comes out. Two processes: the first only passes on and ends things, because code can
+keep the second too busy to listen.
+
+In:   start, run, interrupt, settings      Out: ready, text, table, picture, html,
+                                                error, done, ended"""
+
+import ast, base64, ctypes, json, linecache, os, queue, re, select, signal, sys, threading, time, traceback, types
+
+MOST_ROWS = 1000
+MOST_TEXT = 64 << 10  # in one message
+
+# ---- The first process
+
+
+def below(parent):
+    """All processes that this one started, also those that left their own parents."""
+    parents = {}
+    for name in os.listdir("/proc"):
+        if name.isdigit():
+            try:
+                with open(f"/proc/{name}/stat") as f:
+                    parents[int(name)] = int(f.read().rpartition(")")[2].split()[1])
+            except (OSError, ValueError, IndexError):
+                pass
+    found, new = set(), {parent}
+    while new:
+        new = {p for p, of in parents.items() if of in new and p not in found}
+        found |= new
+    return found
+
+
+def end_all():
+    for _ in range(20):  # some may start others meanwhile
+        left = below(os.getpid())
+        for p in left:
+            try:
+                os.kill(p, signal.SIGKILL)
+            except OSError:
+                pass
+        try:
+            while os.waitpid(-1, os.WNOHANG)[0]:
+                pass
+        except ChildProcessError:
+            return
+        time.sleep(0.05)
+
+
+def watch(child, to_child):
+    """Passes on what the server says, and ends everything when it hangs up."""
+    lines = queue.Queue()
+
+    def read():
+        for line in sys.stdin.buffer:
+            lines.put(line)
+        end_all()
+        os._exit(0)
+
+    def write():
+        with os.fdopen(to_child, "wb", 0) as out:
+            try:
+                while True:
+                    out.write(lines.get())
+            except OSError:
+                pass
+
+    for do in (read, write):
+        threading.Thread(target=do, daemon=True).start()
+    while True:  # others can end up here too, and have to be collected
+        pid, status = os.wait()
+        if pid == child:
+            break
+    end_all()
+    code = os.waitstatus_to_exitcode(status)
+    os.write(1, json.dumps({"kind": "ended", "code": code}).encode() + b"\n")
+    os._exit(0)
+
+
+# ---- The second process
+
+sending = threading.Lock()
+cell = None  # the one that runs
+interruptible = False
+spark = None
+started = []  # Spark's operations end with the cell
+
+
+def send(**what):
+    line = json.dumps({"id": cell, **what}).encode() + b"\n"
+    with sending:
+        while line:
+            line = line[os.write(answers, line) :]
+
+
+class Output:
+    """What is written to the ordinary output and error output, also by other programs."""
+
+    def __init__(self):
+        self.pipe, into = os.pipe()
+        os.set_blocking(self.pipe, False)
+        os.dup2(into, 1)
+        os.dup2(into, 2)
+        os.close(into)
+        self.lock = threading.Lock()
+        self.rest = b""
+        threading.Thread(target=self.follow, daemon=True).start()
+
+    def follow(self):
+        while True:
+            select.select([self.pipe], [], [])
+            self.pass_on(1)
+            time.sleep(0.05)  # many short lines become one message
+
+    def pass_on(self, times, last=False):
+        with self.lock:
+            for _ in range(times):
+                try:
+                    data = self.rest + os.read(self.pipe, MOST_TEXT)
+                except BlockingIOError:
+                    break
+                # A letter can be cut in two.
+                cut = len(data)
+                for back in range(1, min(4, len(data)) + 1):
+                    if data[-back] >= 0xC0:
+                        if back < (2 if data[-back] < 0xE0 else 3 if data[-back] < 0xF0 else 4):
+                            cut = len(data) - back
+                        break
+                    if data[-back] < 0x80:
+                        break
+                self.rest = data[cut:]
+                if cut:
+                    send(kind="text", text=data[:cut].decode("utf-8", "replace"))
+            if last and self.rest:
+                send(kind="text", text=self.rest.decode("utf-8", "replace"))
+                self.rest = b""
+
+    def finish(self):
+        """Everything that was written so far goes before what comes next."""
+        for f in (sys.stdout, sys.stderr):
+            try:
+                f.flush()
+            except Exception:
+                pass
+        # Not until it is empty: a program in the background could write for ever.
+        self.pass_on(16, last=True)
+
+
+def as_text(value):
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value).hex()
+    if hasattr(value, "asDict"):
+        value = value.asDict(recursive=True)
+    if isinstance(value, (dict, list, tuple)):
+        return json.dumps(value, default=as_text, ensure_ascii=False)
+    return str(value)
+
+
+def show_spark(frame):
+    rows = frame.limit(MOST_ROWS + 1).collect()
+    columns = [{"name": f.name, "type": f.dataType.simpleString()} for f in frame.schema.fields]
+    if columns:
+        send(kind="table", columns=columns, rows=[[as_text(v) for v in r] for r in rows[:MOST_ROWS]], more=len(rows) > MOST_ROWS)
+
+
+def show_pandas(frame):
+    import pandas
+
+    part = frame.head(MOST_ROWS)
+    if not isinstance(part.index, pandas.RangeIndex):
+        part = part.reset_index(allow_duplicates=True)
+    missing = part.isna()
+    send(
+        kind="table",
+        columns=[{"name": str(c), "type": str(k)} for c, k in zip(part.columns, part.dtypes)],
+        rows=[[None if m else as_text(v) for v, m in zip(r, n)] for r, n in zip(part.itertuples(index=False, name=None), missing.itertuples(index=False, name=None))],
+        more=len(frame) > MOST_ROWS,
+    )
+
+
+def picture(data, kind="image/png"):
+    send(kind="picture", type=kind, data=base64.b64encode(data).decode())
+
+
+def figure(one):
+    import io
+
+    out = io.BytesIO()
+    one.savefig(out, format="png", bbox_inches="tight")
+    picture(out.getvalue())
+
+
+def is_a(value, module, name):
+    return any(c.__name__ == name and c.__module__.split(".")[0] == module for c in type(value).__mro__)
+
+
+def show(value, asked):
+    if is_a(value, "pyspark", "DataFrame") and asked:
+        return show_spark(value)
+    if is_a(value, "pandas", "DataFrame"):
+        return show_pandas(value)
+    if is_a(value, "matplotlib", "Figure"):
+        figure(value)
+        plots = sys.modules.get("matplotlib.pyplot")
+        if plots:
+            plots.close(value)  # or it would come again after the cell
+        return
+    has = lambda name: None if isinstance(value, type) else getattr(value, name, None)
+    for name, kind in (("_repr_png_", "image/png"), ("_repr_jpeg_", "image/jpeg")):
+        if callable(has(name)) and (data := has(name)()):
+            return picture(data if isinstance(data, bytes) else base64.b64decode(data), kind)
+    if callable(has("_repr_html_")) and (html := has("_repr_html_")()):
+        return send(kind="html", html=str(html), text=repr(value)[:MOST_TEXT])
+    send(kind="text", text=(value if asked and isinstance(value, str) else repr(value))[: 16 * MOST_TEXT] + "\n")
+
+
+def display(*values):
+    output.finish()
+    for value in values:
+        show(value, True)
+
+
+def display_html(html):
+    output.finish()
+    send(kind="html", html=str(html), text="")
+
+
+def run_python(text, name):
+    tree = ast.parse(text, name)
+    linecache.cache[name] = (len(text), None, text.splitlines(True), name)
+    last = tree.body.pop() if tree.body and isinstance(tree.body[-1], ast.Expr) else None
+    # A semicolon at the end hides the result, as in other notebooks.
+    quiet = text.rstrip().endswith(";")
+    exec(compile(tree, name, "exec"), people.__dict__)
+    if last:
+        value = eval(compile(ast.Expression(last.value), name, "eval"), people.__dict__)
+        if value is not None and not quiet:
+            people.__dict__["_"] = value
+            output.finish()
+            show(value, False)
+
+
+def run_sql(text):
+    if spark is None:
+        raise RuntimeError("Spark isn't there.")
+    frame = spark.sql(text.strip().rstrip(";"))
+    people._sqldf = frame
+    show_spark(frame)
+
+
+def figures():
+    plots = sys.modules.get("matplotlib.pyplot")
+    if plots:
+        for number in plots.get_fignums():
+            figure(plots.figure(number))
+        plots.close("all")
+
+
+def explain(error):
+    """The error without the lines of this program, which help nobody."""
+    if isinstance(error, SystemExit):
+        if sys.stdin.closed:  # exit() does that
+            sys.stdin = open(os.devnull)
+        return send(kind="error", name="SystemExit", message="This only ends the cell. To begin again, restart the notebook.", trace="")
+    about = traceback.TracebackException.from_exception(error)
+    seen = about
+    while seen:
+        seen.stack = traceback.StackSummary.from_list([f for f in seen.stack if f.filename != run_python.__code__.co_filename and "/pyspark/" not in f.filename])
+        seen = seen.__cause__ or seen.__context__
+    # Spark adds pages about its own insides.
+    short = lambda text: re.sub(r"\n+JVM stacktrace:\n.*(?:\n(?:\t.*|Caused by: .*))*", "", text).strip("\n")
+    send(kind="error", name=type(error).__name__, message=short(str(error))[:MOST_TEXT], trace=short("".join(about.format()))[-16 * MOST_TEXT :])
+
+
+def on_interrupt(*_):
+    if interruptible:
+        raise KeyboardInterrupt
+
+
+def settings(new):
+    for name, value in (new or {}).items():
+        spark.conf.set(name, value)
+
+
+def run(order):
+    global cell, interruptible
+    cell, state = order["id"], "failed"
+    try:
+        try:
+            if spark and order.get("settings"):
+                settings(order["settings"])
+            interruptible = True
+            if order["id"] in interrupted:  # before it began
+                raise KeyboardInterrupt
+            if order.get("language") == "sql":
+                run_sql(order["text"])
+            else:
+                run_python(order["text"], f"<cell {order.get('number', cell)}>")
+                figures()
+            state = "ok"
+        finally:
+            interruptible = False
+    except KeyboardInterrupt:
+        state = "interrupted"
+    except BaseException as error:  # exit() too: it would end the notebook
+        if order["id"] in interrupted:  # Spark says it in its own way
+            state = "interrupted"
+        else:
+            output.finish()
+            explain(error)
+    output.finish()
+    send(kind="done", state=state)
+    cell = None
+
+
+interrupted = set()
+orders = queue.Queue()
+
+
+def listen(source):
+    for line in source:
+        order = json.loads(line)
+        if order["do"] == "interrupt":
+            interrupted.add(order["id"])
+            if order["id"] != cell:
+                continue
+            signal.pthread_kill(threading.main_thread().ident, signal.SIGINT)
+            if spark:
+                try:
+                    spark.interruptAll()
+                except Exception:
+                    pass
+        elif order["do"] == "settings" and spark:
+            try:
+                settings(order["settings"])
+            except Exception:
+                pass
+        else:
+            orders.put(order)
+
+
+def begin(order):
+    """Makes the Spark session, with this notebook's packages also on Spark's side."""
+    global spark
+    if not order.get("spark"):
+        return
+    from pyspark.sql import SparkSession
+
+    spark = SparkSession.builder.remote(order["spark"]).create()
+    spark.conf.set("spark.sql.session.timeZone", "UTC")
+    settings(order.get("settings"))
+    if packages:
+        import tempfile
+
+        starter = os.path.join(tempfile.mkdtemp(prefix="python-"), "python3")
+        with open(starter, "w") as f:
+            f.write(f'#!/bin/sh\nPYTHONPATH="{packages}:$PYTHONPATH" exec {sys.executable} "$@"\n')
+        os.chmod(starter, 0o755)
+        spark.conf.set("spark.sql.execution.pyspark.python", starter)
+    people.spark = spark
+
+
+if __name__ == "__main__":
+    packages = f"/packages/{sys.argv[1]}" if len(sys.argv) > 1 and sys.argv[1] else ""
+    from_first, to_child = os.pipe()
+    # Whoever loses their parent comes to this process, so that it can end them.
+    control = ctypes.CDLL(None).prctl
+    control(36, 1, 0, 0, 0)
+    first = os.getpid()
+    child = os.fork()
+    if child:
+        os.close(from_first)
+        watch(child, to_child)
+    os.close(to_child)
+    control(1, signal.SIGKILL, 0, 0, 0)  # if the first is killed, this one ends too
+    if os.getppid() != first:
+        os._exit(1)
+    os.setpgid(0, 0)
+    signal.signal(signal.SIGINT, on_interrupt)
+    answers = os.dup(1)
+    nothing = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(nothing, 0)
+    output = Output()
+    sys.stdout.reconfigure(line_buffering=True)
+    os.environ.setdefault("MPLBACKEND", "Agg")
+    sys.argv = [""]
+    if packages:
+        at = next((i for i, p in enumerate(sys.path) if p.endswith("-packages")), len(sys.path))
+        sys.path.insert(at, packages)
+    spark_folder = os.environ.get("SPARK_HOME", "/opt/spark") + "/python"
+    if os.path.isdir(spark_folder):
+        sys.path.append(spark_folder)
+        sys.path += [os.path.join(spark_folder, "lib", n) for n in os.listdir(spark_folder + "/lib") if n.startswith("py4j")]
+    people = types.ModuleType("__main__")
+    people.display, people.displayHTML = display, display_html
+    itself, sys.modules["__main__"] = sys.modules["__main__"], people
+    threading.Thread(target=listen, args=(os.fdopen(from_first, "rb"),), daemon=True).start()
+    try:
+        begin(orders.get())
+        send(kind="ready")
+    except BaseException as error:
+        explain(error)
+        os._exit(1)
+    while True:
+        try:
+            run(orders.get())
+        except KeyboardInterrupt:
+            pass
