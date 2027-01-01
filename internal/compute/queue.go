@@ -154,7 +154,8 @@ func (s *Service) open(ctx context.Context, db *pgxpool.Conn, id string, since t
 	}
 	switch {
 	case err == nil:
-		_, err = db.Exec(ctx, "UPDATE clusters SET waiting_since = NULL, waits_first = false, started_at = now(), used_at = now() WHERE cluster_id = $1", id)
+		_, err = db.Exec(ctx, `UPDATE clusters SET waiting_since = NULL, waits_first = false, started_at = now(), used_at = now(), library_turn = library_turn + 1,
+			library_next = CASE WHEN EXISTS (SELECT FROM cluster_libraries l WHERE l.cluster_id = clusters.cluster_id) THEN now() END WHERE cluster_id = $1`, id)
 		return err
 	case errors.Is(err, runner.ErrFull):
 		return err

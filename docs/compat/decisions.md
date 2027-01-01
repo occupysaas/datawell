@@ -45,6 +45,20 @@ Where the [permitted sources](../../CLEAN_ROOM.md#permitted-sources) leave somet
 | Who may do what with one | `CAN_ATTACH_TO` to see it, `CAN_RESTART` to start and terminate it, `CAN_MANAGE` to change or delete it and take it over. Only administrators can give it to someone else. |
 | A cluster that ended by itself | `TERMINATED`, with `DRIVER_UNREACHABLE` as the reason. |
 
+## Libraries (K3)
+
+| What | DataWell |
+|---|---|
+| Kinds | Only `pypi`, and only packages that are ready built. `jar`, `maven`, `cran`, `egg`, `whl` and `requirements` are refused by name. |
+| `repo` | Refused, unless it is the source that an administrator set. |
+| Who may choose them | The person whose code runs in the cluster, with `CAN_MANAGE`, and administrators. Anyone else could run code with that person's rights. |
+| Another person takes the cluster over | Its libraries are gone, for the same reason. |
+| Versions | The first time, the exact version of every package is written down. Later starts and other clusters with the same names get the same ones. |
+| Versions from PyPI | At least 7 days old, unless an administrator changes that. |
+| One that fails | `FAILED`, with the reason. Those that worked before stay, also after a restart, and so does an earlier version of the same one. Installing it again tries again. One that an administrator's rules forbid fails alone. A cluster that runs keeps what it has until it stops. |
+| A cluster that doesn't run | Its libraries are `PENDING`, and come with the next start. |
+| Removing one | `UNINSTALL_ON_RESTART` while the cluster runs, and gone at once if it doesn't. A name counts, whatever its version. |
+
 ## Folders and notebooks (B1)
 
 | What | DataWell |

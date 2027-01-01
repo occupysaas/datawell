@@ -58,6 +58,8 @@ var built = map[string]string{ // who may use it: everyone, admins, whoever may 
 	"GET /api/2.1/clusters/list":                                           "everyone", "GET /api/2.1/clusters/list-node-types": "everyone", "GET /api/2.1/clusters/spark-versions": "everyone",
 	"POST /api/2.1/clusters/edit": "someone", "POST /api/2.1/clusters/update": "someone", "GET /api/2.1/clusters/get": "someone",
 	"POST /api/2.1/clusters/events": "someone", "POST /api/2.1/clusters/start": "someone", "POST /api/2.1/clusters/restart": "someone",
+	"GET /api/2.0/libraries/all-cluster-statuses": "everyone", "GET /api/2.0/libraries/cluster-status": "someone",
+	"POST /api/2.0/libraries/install": "someone", "POST /api/2.0/libraries/uninstall": "someone",
 	"POST /api/2.1/clusters/delete": "someone", "POST /api/2.1/clusters/permanent-delete": "someone",
 	"GET /api/2.0/sql/warehouses": "everyone", "POST /api/2.0/sql/warehouses": "admins", "GET /api/2.0/sql/warehouses/{id}": "someone", "DELETE /api/2.0/sql/warehouses/{id}": "someone",
 	"POST /api/2.0/sql/warehouses/{id}/edit": "someone", "POST /api/2.0/sql/warehouses/{id}/start": "someone", "POST /api/2.0/sql/warehouses/{id}/stop": "someone",

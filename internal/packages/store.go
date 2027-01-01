@@ -282,7 +282,7 @@ func (s *Store) Give(ctx context.Context, from Source, all []Package, environmen
 	// have the same name by then.
 	folder, err := os.OpenFile(own, syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
-		return "", invalid("there is no such environment")
+		return "", invalid("this environment can't get packages, because it has ended or started before they were turned on")
 	}
 	defer folder.Close()
 	return key, s.alone(ctx, func(work string) error {
