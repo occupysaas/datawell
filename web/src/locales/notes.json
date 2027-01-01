@@ -51,6 +51,7 @@
   "notebooks.dropped": "State of a cell that was waiting when the one before it failed.",
   "notebooks.failed": "State of a cell whose code ended with an error.",
   "notebooks.language": "The programming language of a notebook, such as Python.",
+  "notebooks.leftOut": "{kinds} is a list of technical names, such as script, svg.",
   "notebooks.licence": "Heading of a column: the licence of a software package, such as MIT.",
   "notebooks.moveDown": "An action on a cell of a notebook: it changes places with the one below.",
   "notebooks.moveUp": "An action on a cell of a notebook: it changes places with the one above.",

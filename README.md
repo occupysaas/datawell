@@ -12,7 +12,7 @@ DataWell is an independent project. It is not affiliated with or endorsed by Dat
   <img src="docs/images/notebook-light.png" alt="A notebook about a bike shop's weekly sales: a text, Python code in colors, and a table with orders and revenue by category">
 </picture>
 
-A preview with made-up data. DataWell can't run notebooks yet, so the table came with the example.
+A preview with made-up data.
 
 <details>
 <summary>More screenshots</summary>
@@ -25,7 +25,7 @@ A preview with made-up data. DataWell can't run notebooks yet, so the table came
 
 ## Status
 
-You can sign in, manage people and groups, browse tables, run SQL, see results as charts, save and share queries, and write and share notebooks. Notebooks can't be run yet, and there are no jobs or dashboards. Tables are shared over the API, not in the app yet. The [roadmap](docs/paths/README.md) lists what is planned and what you can build, and you can [vote for what comes next](docs/voting.md).
+You can sign in, manage people and groups, browse tables, run SQL, see results as charts, save and share queries, and write, run and share notebooks in Python and SQL. There are no jobs or dashboards yet. Tables are shared over the API, not in the app yet. The [roadmap](docs/paths/README.md) lists what is planned and what you can build, and you can [vote for what comes next](docs/voting.md).
 
 ## What it is for
 
@@ -49,6 +49,8 @@ SELECT category, sum(quantity * price) AS sales
 FROM main.bike_shop.orders JOIN main.bike_shop.products USING (product_id)
 GROUP BY category
 ```
+
+Or open **Notebooks**, then **Shared**, then **Bike shop sales**, and choose **Run all**.
 
 `./preview.sh stop` stops it and keeps the data. `./preview.sh delete` deletes the preview with everything in it. A computer has one preview, also if you download it twice. Neither command touches a DataWell that you started another way.
 

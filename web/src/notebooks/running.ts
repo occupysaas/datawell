@@ -29,6 +29,8 @@ function check(response: Response) {
 export function useRunning() {
   const person = useSessionStore()
   const mayRun = ref(false)
+  /** Who saved the notebook last. Running it runs their code. */
+  const latest = ref<{ version: number; by?: string; at?: string }>()
   const results = ref(new Map<string, Result>())
   const sessions = ref<Schemas['NotebookSession'][]>([])
   const clusters = ref<Cluster[]>([])
@@ -59,6 +61,7 @@ export function useRunning() {
     if (!data) throw new Error('no answer')
     if (left || mine !== asks) return
     mayRun.value = data.may_run
+    latest.value = data.version ? { version: data.version, by: data.saved_by, at: data.saved_at } : undefined
     sessions.value = data.sessions
     for (const run of data.runs) {
       const now = results.value.get(run.cell)
@@ -246,5 +249,5 @@ export function useRunning() {
     }
     if (!left) void follow()
   }
-  return { mayRun, results, session, clusters, cluster, starting, busy, trouble, silent, stopAsked, open, run, stop, restart }
+  return { mayRun, latest, results, session, clusters, cluster, starting, busy, trouble, silent, stopAsked, open, refresh: follow, run, stop, restart }
 }

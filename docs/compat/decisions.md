@@ -136,6 +136,21 @@ Where the [permitted sources](../../CLEAN_ROOM.md#permitted-sources) leave somet
 | `VARIANT` columns | Without `type_name`, because the client library has none for it. `type_text` says it. |
 | Parameters | Need a `type` that isn't a list, map or struct. Without one they are text. |
 
+## Running notebooks (B2)
+
+| What | DataWell |
+|---|---|
+| Whose cluster | Only one's own. Running needs `CAN_RUN` on the notebook and `CAN_ATTACH_TO` on the cluster. |
+| A session | One Python for each person, notebook and cluster, with one Spark session for Python and SQL. It ends when the cluster stops, and never moves to another one. |
+| Order | One cell after another. If one fails, the rest of the queue is dropped. |
+| The first line | `%sql`, `%python` and `%pip` work. `%md` is text. `%scala`, `%r`, `%sh`, `%run` and `%fs` are refused by name. |
+| `_sqldf` | The result of the last SQL cell, in Python. |
+| `%pip` | Only `install` with names and versions, alone in its cell. Options, addresses and files are refused. It counts for one session. |
+| Python after `%pip` | Isn't restarted by itself. The cell says if it has to be. |
+| Who sees a result | Only the person who ran the cell, until they save the notebook with results. |
+| Limits for one cell | 1 MiB of text, 8 MiB and 500 results in all, 1,000 rows of a table. |
+| How long results stay | 7 days after the session ended, and 50 MiB for one person. |
+
 ## Notifications (N1)
 
 | What | DataWell |

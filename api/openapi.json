@@ -4936,6 +4936,18 @@
           "may_run": {
             "type": "boolean",
             "description": "Whether this person may run the notebook, and the server can run code."
+          },
+          "saved_by": {
+            "type": "string",
+            "description": "The name of whoever saved the notebook last. Only for those who may run it."
+          },
+          "saved_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "version": {
+            "type": "integer",
+            "description": "The notebook's latest version. Only for those who may run it."
           }
         }
       },

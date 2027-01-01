@@ -127,7 +127,9 @@ test('someone who may only read sees no way to change a notebook', async ({ page
   const made = await page.request.post('/datawell/1/people', { data: { name: 'Mei Tanaka', email } })
   const { token } = await made.json()
   const path = `/Shared/Read ${id}`
-  const cells = [{ cell_type: 'code', id: 'a', metadata: {}, execution_count: 1, source: '%sql\nSELECT 1', outputs: [{ output_type: 'display_data', metadata: {}, data: { 'text/html': '<b>bold</b>' } }, { output_type: 'stream', name: 'stdout', text: 'plain' }] }]
+  // Nothing of this may be asked for, whatever the browser does while it reads it.
+  const nasty = '<script src="/x?a"></script><link rel=stylesheet href="/x?b"><link rel=preload as=image href="/x?c"><b>bold</b><img src="/x?d" srcset="/x?e 2x" onerror="document.title=1"><picture><source srcset="/x?f"><img src="/x?g"></picture><iframe src="/x?h"></iframe><video src="/x?i" poster="/x?j"></video><svg><image href="/x?k"/></svg><object data="/x?l"></object><embed src="/x?m"><input type=image src="/x?n"><table background="/x?o"><tr><td style="background:url(/x?p)">cell</td></tr></table>'
+  const cells = [{ cell_type: 'code', id: 'a', metadata: {}, execution_count: 1, source: '%sql\nSELECT 1', outputs: [{ output_type: 'display_data', metadata: {}, data: { 'text/html': nasty } }, { output_type: 'stream', name: 'stdout', text: 'plain' }] }]
   const content = Buffer.from(JSON.stringify({ nbformat: 4, nbformat_minor: 5, metadata: {}, cells })).toString('base64')
   expect((await page.request.post('/api/2.0/workspace/import', { data: { path, format: 'JUPYTER', language: 'PYTHON', content } })).ok()).toBe(true)
 
@@ -143,16 +145,23 @@ test('someone who may only read sees no way to change a notebook', async ({ page
     await reader.getByRole('button', { name: 'Sign in' }).click()
     await expect(reader).not.toHaveURL(/sign-in/)
   }
+  const loaded: string[] = []
+  reader.on('request', (request) => { if (new URL(request.url()).pathname === '/x') loaded.push(request.url()) })
   await open(reader, `/notebooks/open?path=${encodeURIComponent(path)}`)
   const notebook = reader.getByRole('dialog', { name: `Read ${id}` })
   await expect(notebook.getByText('You can read this notebook, but not change it.')).toBeVisible()
-  await expect(notebook.getByText('Output that can’t be shown yet: text/html')).toBeVisible()
+  await expect(notebook.locator('b', { hasText: 'bold' })).toBeVisible()
+  await expect(notebook.getByText('Left out, because it isn’t safe to show')).toContainText('script')
   await expect(notebook.getByText('plain', { exact: true })).toBeVisible()
   await expect(notebook.getByRole('button')).toHaveCount(1) // the X
   await notebook.getByRole('textbox').click()
   await reader.keyboard.type('x')
   await expect(notebook.getByRole('textbox')).not.toContainText('x')
   await checkPage(reader)
+  await reader.waitForLoadState('networkidle')
+  expect(loaded).toEqual([])
+  await reader.evaluate(() => fetch('/x?watched')) // or the line above would prove nothing
+  await expect.poll(() => loaded.length).toBe(1)
   await context.close()
 })
 
@@ -243,6 +252,19 @@ test('cells run, show what came out, and can be stopped', async ({ page }) => {
   await notebook.getByRole('button', { name: 'Restart Python' }).click()
   await expect.poll(() => restarts).toBe(1)
   await checkPage(page)
+
+  // With results, only after a question, and only what belongs to the present text.
+  const stored = async () => JSON.parse(Buffer.from((await (await page.request.get(`/api/2.0/workspace/export?format=JUPYTER&path=${encodeURIComponent(path)}`)).json()).content, 'base64').toString())
+  await expect(notebook.getByRole('button', { name: 'Save', exact: true })).toBeDisabled()
+  await notebook.getByRole('button', { name: 'Save with results' }).click()
+  const question = page.getByRole('dialog', { name: 'Save with results' })
+  await expect(question.getByText('Everyone who can read this notebook')).toBeVisible()
+  await checkPage(page)
+  await question.getByRole('button', { name: 'Save' }).click()
+  await expect(notebook.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible()
+  const file = await stored()
+  expect(file.cells[2].outputs[0].data['text/html']).toContain('<td><i>NULL</i></td>')
+  expect(file.cells[0].outputs).toHaveLength(3)
 
   // The key runs a cell too. What was shown belongs to the text from before.
   await notebook.getByRole('textbox').first().click()

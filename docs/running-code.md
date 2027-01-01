@@ -1,6 +1,6 @@
 # Running people's code
 
-DataWell can start an environment for each person or program that runs code: Spark in a container of its own. It's off until you turn it on. Programs can create clusters and run SQL over the [compatible API](compat/api.md). Running notebooks and jobs isn't there yet.
+DataWell can start an environment for each person or program that runs code: Spark in a container of its own. It's off until you turn it on. Programs can create clusters and run SQL over the [compatible API](compat/api.md), and people can run notebooks in the app. Jobs aren't there yet.
 
 ## Turn it on
 
@@ -16,7 +16,7 @@ cd ../..
 docker compose -f compose.yaml -f compose.runner.yaml up -d
 ```
 
-Administrators can then create clusters. To let others do it, open Administration, then Groups, and give a group the right to create compute environments.
+Administrators can then run notebooks and create clusters. To let others do it, open Administration, then Groups, and give a group the right to create compute environments.
 
 ## SQL
 
@@ -41,9 +41,36 @@ The page can download a result as CSV. If it shows all the rows, the file has ex
 
 Text that a spreadsheet would run as a formula gets an apostrophe in front, because data from outside can hold such text. A program that needs the exact text should use the API.
 
+## Notebooks
+
+Open a notebook and choose **Run all**, or **Run** at a cell (Ctrl+Enter, on a Mac Cmd+Enter). If you have no running cluster, the page starts one or makes one, which can take a minute.
+
+- **Who can run:** you need "can run" on the notebook, and a cluster of your own. Everyone else only reads.
+- **Cells run one after the other and share their variables.** If one fails, those waiting behind it don't run.
+- **Python is the usual language. `%sql` on the first line makes it a SQL cell,** also in a Python notebook. Python finds the result of the last SQL cell in `_sqldf`, and temporary views work in both.
+- **If a cell ends with a value, it is shown,** unless it is `None` or a semicolon follows. And `display()` shows a table or a picture at any place. Tables show at most 1,000 rows. Pictures from matplotlib appear below the cell, if it is installed.
+- **Stop** keeps the variables. **Restart Python** clears them. So does stopping the cluster, or restarting DataWell.
+- **Only whoever ran a cell sees its result,** because it can hold rows that were shared with that person only. Administrators don't see it either. Results stay for 7 days after Python ended, up to 50 MiB for one person.
+- **Save with results** puts them into the notebook. Then everyone who can read it sees them.
+- **Running a notebook runs its code with your rights.** Someone who may change it could use that to read or change what only you may. The page says who changed it last, if that is known, and if someone changed it after you opened it. Let only people you trust edit notebooks that you run.
+
+### Packages for one notebook
+
+If [Python packages](#python-packages) are turned on, `%pip install pandas` installs one. It has to be alone in its cell. It counts only for you and this notebook, until its cluster stops. The cell shows the exact versions and their licences. If code ran already, restart Python afterwards.
+
+The same names give the same versions, also much later. For a newer one, ask for it: `%pip install "pandas>=3"`.
+
+### What doesn't work yet
+
+- Scala, R, `%sh`, `%run`, `%fs` and `dbutils`.
+- Interactive charts, such as those of Plotly, and widgets. Only tables, text and simple formatting are shown from HTML.
+- **A single query that reads or changes tables for more than an hour** may fail, because the key for the tables that it began with ends after an hour. Shorter queries one after the other are fine, also in a cell that runs longer.
+
+**Spark, Python and temporary files share the memory of one cluster.** If it runs out, Python or the whole cluster ends, and variables are gone. Then use a larger size, or load fewer rows with `toPandas()`. Your notebooks in the same cluster share that memory too, and 10 can be in use at once.
+
 ## Python packages
 
-People can install packages in their own environments. It's off until you turn it on. For now, only the [compatible API](compat/api.md) installs them, and nothing uses them yet: notebooks and jobs will, once they run.
+People can install packages in their own environments. It's off until you turn it on. `%pip install` [in a notebook](#packages-for-one-notebook) installs them for that notebook, and the [compatible API](compat/api.md) for a whole cluster.
 
 ```bash
 cd deploy/engines

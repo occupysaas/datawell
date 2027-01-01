@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -22,6 +23,11 @@ import (
 //
 //go:embed sample.sql
 var sampleSQL string
+
+// sampleNotebook shows what a notebook can do with them.
+//
+//go:embed sample.py
+var sampleNotebook []byte
 
 const sampleSchema = "main.bike_shop"
 
@@ -107,6 +113,7 @@ func (s sampler) ask(ctx context.Context, method, path string, body, into any) (
 var sampleTables = []string{"products", "customers", "orders"}
 
 const (
+	samplePath    = "/Shared/Bike shop sales"
 	catalogAPI    = "/api/2.1/unity-catalog/"
 	sampleComment = "A made-up bike shop, to try things out"
 	// The schema's comment until all of it is there.
@@ -171,6 +178,11 @@ func (s sampler) fill(ctx context.Context) error {
 			return err
 		}
 	}
+	// Before the schema counts as finished, so that a failure here is no success next time.
+	added, err := s.addNotebook(ctx)
+	if err != nil {
+		return err
+	}
 	found, err := s.ask(ctx, http.MethodPatch, catalogAPI+"schemas/"+sampleSchema, map[string]string{"comment": sampleComment}, nil)
 	if err == nil && !found {
 		err = fmt.Errorf("%s is gone", sampleSchema)
@@ -179,7 +191,34 @@ func (s sampler) fill(ctx context.Context) error {
 		return err
 	}
 	_, err = fmt.Fprintf(s.out, "Done. Everyone can read the tables in %s.\n", sampleSchema)
+	if err == nil && added {
+		_, err = fmt.Fprintf(s.out, "The example notebook is %s.\n", samplePath)
+	} else if err == nil {
+		_, err = fmt.Fprintf(s.out, "There is something at %s already, so the example notebook wasn't added.\n", samplePath)
+	}
 	return err
+}
+
+// addNotebook leaves what is there as it is, and then says that it added nothing.
+func (s sampler) addNotebook(ctx context.Context) (added bool, err error) {
+	var about struct {
+		ID int64 `json:"object_id"`
+	}
+	where := "/api/2.0/workspace/get-status?path=" + url.QueryEscape(samplePath)
+	if there, err := s.ask(ctx, http.MethodGet, where, nil, &about); err != nil || there {
+		return false, err
+	}
+	if _, err := s.ask(ctx, http.MethodPost, "/api/2.0/workspace/import", map[string]any{"path": samplePath, "format": "SOURCE", "language": "PYTHON", "content": sampleNotebook}, nil); err != nil {
+		return false, err
+	}
+	found, err := s.ask(ctx, http.MethodGet, where, nil, &about)
+	if err == nil && found {
+		found, err = s.ask(ctx, http.MethodPatch, fmt.Sprintf("/api/2.0/permissions/notebooks/%d", about.ID), map[string]any{"access_control_list": []any{map[string]string{"group_name": "users", "permission_level": "CAN_RUN"}}}, nil)
+	}
+	if err == nil && !found {
+		err = fmt.Errorf("%s is gone", samplePath)
+	}
+	return err == nil, err
 }
 
 func (s sampler) share(ctx context.Context, on, right string) error {

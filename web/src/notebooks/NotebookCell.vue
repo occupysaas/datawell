@@ -6,6 +6,7 @@ import ChoiceMenu from '../ui/ChoiceMenu.vue'
 import CodeEditor from '../ui/CodeEditor.vue'
 import MarkdownText from './MarkdownText.vue'
 import { languageOf, outputs, type Cell, type Language } from './notebook'
+import OutputList from './OutputList.vue'
 import RunResult from './RunResult.vue'
 import type { Result } from './running'
 
@@ -53,13 +54,9 @@ async function write() {
     </div>
     <div v-if="kind === 'MARKDOWN' && !writing" class="p-3"><MarkdownText :text="cell.text" /></div>
     <CodeEditor v-else ref="editor" :model-value="cell.text" :label="label" :language="kind" :readonly="readonly" :runs="runs && kind !== 'MARKDOWN'" @update:model-value="change" @run="emit('run')" />
-    <RunResult v-if="result && kind !== 'MARKDOWN'" :result="result" :number="number" :changed="result.run.text !== cell.text" />
-    <div v-else-if="results.length" role="group" :aria-label="t('notebooks.output', { number })" class="grid gap-2 border-t border-hair bg-tag p-3">
-      <template v-for="(result, i) in results" :key="i">
-        <p v-if="result.hidden" class="text-sm text-muted">{{ t('notebooks.outputHidden', { kind: result.text }) }}</p>
-        <!-- Wide tables scroll, also with the keyboard. -->
-        <pre v-else dir="ltr" tabindex="0" :aria-label="t('notebooks.output', { number })" role="region" :class="{ 'text-accent': result.failed }" class="overflow-x-auto text-sm">{{ result.text }}</pre>
-      </template>
+    <RunResult v-if="result && kind !== 'MARKDOWN'" :key="result.run.run_id" :result="result" :number="number" :changed="result.run.text !== cell.text" />
+    <div v-else-if="results.length" role="group" :aria-label="t('notebooks.output', { number })" class="grid grid-cols-1 gap-2 border-t border-hair bg-tag p-3">
+      <OutputList :outputs="results" :label="t('notebooks.output', { number })" />
     </div>
   </li>
 </template>

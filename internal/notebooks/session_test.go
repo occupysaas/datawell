@@ -217,6 +217,16 @@ func TestOnlyWhoeverRanItSeesIt(t *testing.T) {
 			t.Errorf("with %s, may_run is %v", level, got["may_run"])
 		}
 	}
+	// Who saved it last, and nobody from before if that isn't known.
+	b.exec("INSERT INTO workspace_contents (content_hash, content, size_bytes) VALUES ('\\x01', '\\x01', 1)")
+	b.exec("INSERT INTO workspace_versions (object_id, version, language, content_hash, saved_by) VALUES ($1, 1, 'PYTHON', '\\x01', $2)", b.notebook, b.mei.ID)
+	if _, got := b.ask(b.ben, b.list, "", nil); got["saved_by"] != "mei@example.com" || got["version"] != 1.0 {
+		t.Errorf("version %v was saved by %v", got["version"], got["saved_by"])
+	}
+	b.exec("INSERT INTO workspace_versions (object_id, version, language, content_hash) VALUES ($1, 2, 'PYTHON', '\\x01')", b.notebook)
+	if _, got := b.ask(b.ben, b.list, "", nil); got["saved_by"] != nil || got["version"] != 2.0 {
+		t.Errorf("version %v was saved by %v", got["version"], got["saved_by"])
+	}
 	// Nor can Ben run anything in Mei's cluster, even if they may attach to it.
 	b.exec("INSERT INTO object_grants (kind, id, level, user_id) VALUES ('clusters', 'c', 'CAN_MANAGE', $1)", b.ben.ID)
 	if code, got := b.ask(b.ben, b.run, "", map[string]any{"cluster_id": "c", "cells": []map[string]string{{"cell": "a", "language": "PYTHON", "text": "1"}}}); code != 0 || !strings.Contains(got["error"].(string), "someone else") {
