@@ -66,7 +66,7 @@ folders() { # folders <those that should be there>...
 }
 trap finish EXIT
 
-docker compose build -q spark runner asker packages
+docker compose build spark runner asker packages
 docker compose up -d --wait --wait-timeout 200 catalog files
 docker compose up -d runner
 # With the labels that Compose gives it, because the catalog joins it later.
