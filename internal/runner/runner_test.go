@@ -32,6 +32,7 @@ type fakeDocker struct {
 	networks   map[string]*fakeNetwork
 	failStart  bool
 	stall      chan struct{} // if set, answers wait for it
+	notebook   *string       // a notebook is expected, with this folder of packages
 	silent     bool          // the environment accepts connections and says nothing
 	chatty     bool          // it never stops talking
 }
@@ -150,8 +151,12 @@ func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			f.t.Error("ran a command in a container that isn't an environment")
 		}
 		// -I matters: without it, Python loads what code left in a folder.
-		if want := map[string]any{"AttachStdin": true, "AttachStdout": true, "Cmd": []any{"python3", "-I", "-c", relay}}; !reflect.DeepEqual(body, want) {
-			f.t.Errorf("ran %v", body)
+		want := []any{"python3", "-I", "-c", relay}
+		if f.notebook != nil {
+			want = []any{"python3", "-I", "-c", notebook, *f.notebook}
+		}
+		if want := map[string]any{"AttachStdin": true, "AttachStdout": true, "Cmd": want}; !reflect.DeepEqual(body, want) {
+			f.t.Errorf("ran %.200v", body)
 		}
 		say(201, map[string]string{"Id": "x1"})
 	case part[0] == "exec":
@@ -683,6 +688,87 @@ func TestConnectionsEnd(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
+}
+
+func TestNotebooks(t *testing.T) {
+	f, _, client := setup(t, 5)
+	if _, err := client.Start(t.Context(), "ada", "small"); err != nil {
+		t.Fatal(err)
+	}
+	for _, wrong := range []string{"..", "../ben", "/", strings.Repeat("a", 63), strings.Repeat("a", 65), strings.Repeat("A", 64), strings.Repeat("a", 64) + "\n", "-c"} {
+		if conn, err := client.Notebook(t.Context(), "ada", wrong); err == nil {
+			conn.Close()
+			t.Errorf("the folder %q was accepted", wrong)
+		}
+	}
+	if conn, err := client.Notebook(t.Context(), "ben", ""); err == nil {
+		conn.Close()
+		t.Error("it started in an environment that doesn't exist")
+	}
+	for _, folder := range []string{"", strings.Repeat("0a", 32)} {
+		f.notebook = &folder
+		conn, err := client.Notebook(t.Context(), "ada", folder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.WriteString(conn, "hello")
+		_ = conn.(interface{ CloseWrite() error }).CloseWrite()
+		if got, err := io.ReadAll(conn); err != nil || string(got) != "hello" {
+			t.Errorf("%q came back: %v", got, err)
+		}
+		conn.Close()
+	}
+}
+
+func TestConnectionsNeedAPlainRequest(t *testing.T) {
+	f, r, client := setup(t, 5)
+	f.notebook = new(string)
+	if _, err := client.Start(t.Context(), "ada", "small"); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"", "ada/notebook?packages=#", "ada?x=", "../environments/ada", "ada%2f", "Ada"} {
+		for name, open := range map[string]func() (net.Conn, error){
+			"Dial":     func() (net.Conn, error) { return client.Dial(t.Context(), id) },
+			"Notebook": func() (net.Conn, error) { return client.Notebook(t.Context(), id, "") },
+		} {
+			if conn, err := open(); err == nil {
+				conn.Close()
+				t.Errorf("%s took %q", name, id)
+			}
+		}
+	}
+	for _, query := range []string{"", "packages=%zz", "packages=&packages=", "packages=;", "packages=&more=1", "more="} {
+		w := httptest.NewRecorder()
+		r.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/environments/ada/notebook?"+query, nil))
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("%q gave %d", query, w.Code)
+		}
+	}
+}
+
+func TestNotebooksAreLimitedApart(t *testing.T) {
+	f, _, client := setup(t, 5)
+	f.silent, f.notebook = true, new(string)
+	if _, err := client.Start(t.Context(), "ada", "small"); err != nil {
+		t.Fatal(err)
+	}
+	for range notebooks {
+		conn, err := client.Notebook(t.Context(), "ada", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+	}
+	if conn, err := client.Notebook(t.Context(), "ada", ""); err == nil {
+		conn.Close()
+		t.Error("notebooks aren't limited")
+	}
+	f.notebook = nil
+	conn, err := client.Dial(t.Context(), "ada")
+	if err != nil {
+		t.Fatalf("queries have no place left: %v", err)
+	}
+	conn.Close()
 }
 
 // The environment never ends the connection.

@@ -43,6 +43,7 @@ const (
 
 	changeTime = 50 * time.Second // for starting or stopping one
 	perEnv     = 32               // connections to one environment
+	notebooks  = 12               // in one environment; the server allows fewer
 	spark      = "185:185"
 )
 
@@ -56,6 +57,12 @@ var sizes = map[string]size{"small": {3 << 10, 2}, "medium": {6 << 10, 4}, "larg
 
 //go:embed relay.py
 var relay string
+
+//go:embed notebook.py
+var notebook string
+
+// validPackages is how the package service names a folder. Empty means none.
+var validPackages = regexp.MustCompile(`^([0-9a-f]{64})?$`)
 
 var (
 	validID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
@@ -494,6 +501,21 @@ func (r *Runner) tidyFolders(ctx context.Context) error {
 // Dial opens a connection to Spark in an environment. What comes back is written
 // by people's code.
 func (r *Runner) Dial(ctx context.Context, id string) (net.Conn, error) {
+	return r.run(ctx, id, relay)
+}
+
+// Notebook starts a Python for one notebook, and joins its input and output. It ends
+// with the connection. packages names a folder that the package service made in this
+// environment. What comes back is written by people's code.
+func (r *Runner) Notebook(ctx context.Context, id, packages string) (net.Conn, error) {
+	if !validPackages.MatchString(packages) {
+		return nil, errInvalid
+	}
+	return r.run(ctx, id, notebook, packages)
+}
+
+// run starts one of the runner's own programs in an environment.
+func (r *Runner) run(ctx context.Context, id, program string, options ...string) (net.Conn, error) {
 	c, err := r.find(ctx, id)
 	if err != nil {
 		return nil, err
@@ -502,7 +524,7 @@ func (r *Runner) Dial(ctx context.Context, id string) (net.Conn, error) {
 		return nil, errMissing
 	}
 	// -I: nothing that code left in a folder is loaded.
-	return r.docker.exec(ctx, c.ID, []string{"python3", "-I", "-c", relay})
+	return r.docker.exec(ctx, c.ID, append([]string{"python3", "-I", "-c", program}, options...))
 }
 
 // Tidy joins a replaced catalog or gateway to the environments again, and removes

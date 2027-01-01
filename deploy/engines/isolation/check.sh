@@ -137,6 +137,52 @@ expect "200 {'id': 'ada', 'size': 'small', 'state': 'running'}" wait ada
 echo "A notebook"
 python3 isolation/notebook.py "$(container ada)" ../../internal/runner/notebook.py
 
+echo "Notebooks through the runner"
+a=$(printf 'a%.0s' $(seq 64)) b=$(printf 'b%.0s' $(seq 64))
+packages ada "$a" "$b" <<-'PYTHON'
+	import os, sys
+	own, *folders = sys.argv[1:]
+	for folder in folders:
+	    os.mkdir(f"/packages/env/{own}/{folder}")
+	    open(f"/packages/env/{own}/{folder}/lamp.py", "w").write(f"NAME = {folder[0]!r}")
+PYTHON
+ask notebook ada "$a" "$b"
+for wrong in ../ben %2e%2e%2fben "${a}0" -c; do
+	expect 400 POST "/environments/ada/notebook?packages=$wrong"
+done
+echo "ok    nothing but a folder of packages can be named"
+# Nobody hangs up here: the runner just ends.
+sleepers() {
+	docker exec -i "$(container ada)" python3 -I - <<-'PYTHON'
+		import glob
+		n = 0
+		for path in glob.glob("/proc/[0-9]*/cmdline"):
+		    try: n += open(path, "rb").read() == b"sleep\x008881\x00"
+		    except OSError: pass  # it has just ended
+		print(n)
+	PYTHON
+}
+stays=$(mktemp)
+ask stays ada >"$stays" 2>&1 &
+holder=$!
+for _ in $(seq 60); do grep -q alive "$stays" && break; sleep 1; done
+[ "$(sleepers)" = 1 ] || fail "the notebook's program never ran, so this would prove nothing: $(cat "$stays")"
+before=$(grep -c alive "$stays")
+sleep 2
+[ "$(grep -c alive "$stays")" -gt "$before" ] || fail "the notebook doesn't answer, so this would prove nothing: $(cat "$stays")"
+docker compose kill runner
+docker compose up -d --no-deps --wait runner
+for _ in $(seq 30); do ask GET /environments >/dev/null 2>&1 && break; sleep 1; done
+for n in $(seq 30); do
+	[ "$(sleepers)" = 0 ] && break
+	[ "$n" != 30 ] || fail "a notebook goes on after the runner ended"
+	sleep 1
+done
+wait "$holder" || fail "its user ended with: $(cat "$stays")"
+[ "$(tail -n1 "$stays" | tr -d '\r')" = "hung up" ] || fail "its user never noticed: $(cat "$stays")"
+echo "ok    a notebook ends with the runner"
+rm "$stays"
+
 echo "Ada takes all they can get"
 for what in programs memory; do
 	# Only the greedy program is refused or ended (137). In gVisor, the whole
