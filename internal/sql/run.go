@@ -346,8 +346,8 @@ func (s *Service) JobStatements(ctx context.Context, person int64, warehouse, ca
 	working, cancel := context.WithCancelCause(ctx)
 	watched := make(chan struct{})
 	go func() { defer close(watched); s.watch(working, cancel, id) }()
-	var own error // not about SQL
-	silent := false
+	var own error                     // not about SQL
+	silent, stopped := false, ctx.Err // whether the job has stopped it
 	err := s.session(working, id, person, stops, request{Warehouse: warehouse, Catalog: catalog, Schema: schema}, func(ctx context.Context, session *spark.Session) error {
 		for i, text := range texts {
 			if own = before(); own != nil {
@@ -362,7 +362,7 @@ func (s *Service) JobStatements(ctx context.Context, person int64, warehouse, ca
 			result, err := session.Run(ctx, statement)
 			if err != nil {
 				var said *spark.Error
-				silent = !errors.As(err, &said) && !errors.Is(err, spark.ErrTooLarge)
+				silent = !errors.As(err, &said) && !errors.Is(err, spark.ErrTooLarge) && stopped() == nil
 				return err
 			}
 			if own = after(i, result); own != nil {
@@ -376,7 +376,7 @@ func (s *Service) JobStatements(ctx context.Context, person int64, warehouse, ca
 	<-watched
 	state := "SUCCEEDED"
 	switch {
-	case err != nil && ctx.Err() != nil:
+	case err != nil && !silent && ctx.Err() != nil:
 		state, err = "CANCELED", context.Cause(ctx)
 	case own != nil:
 		state, err = "FAILED", own

@@ -673,13 +673,15 @@ func (r *run) execute(ctx context.Context, t step) error {
 		if err = check(); err != nil {
 			return err
 		}
-		tag, err := r.DB.Exec(in, `UPDATE job_steps SET phase='RUNNING',started=coalesce(started,now()),environment=(SELECT cluster_id||'-'||run FROM clusters WHERE cluster_id=$4) WHERE id=$3 AND phase='STARTING'
- AND EXISTS(SELECT FROM job_runs WHERE id=$1 AND holder=$2 AND NOT cancelled AND ended IS NULL FOR UPDATE)`, r.id, r.holder, t.ID, cluster)
+		var environment string
+		err = r.DB.QueryRow(in, `UPDATE job_steps SET phase='RUNNING',started=coalesce(started,now()),environment=(SELECT cluster_id||'-'||run FROM clusters WHERE cluster_id=$4) WHERE id=$3 AND phase='STARTING'
+ AND EXISTS(SELECT FROM job_runs WHERE id=$1 AND holder=$2 AND NOT cancelled AND ended IS NULL FOR UPDATE)
+ RETURNING coalesce(environment,'')`, r.id, r.holder, t.ID, cluster).Scan(&environment)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return context.Canceled
+		}
 		if err != nil {
 			return err
-		}
-		if tag.RowsAffected() != 1 {
-			return context.Canceled
 		}
 		save := func(cell int, out []notebooks.Output) error {
 			// Not with in: what a cancelled step showed is kept too.
@@ -706,13 +708,14 @@ func (r *run) execute(ctx context.Context, t step) error {
 		for _, l := range d.Libraries {
 			packages = append(packages, l.PyPI.Package)
 		}
-		return r.RunStep(in, r.account, cluster, language, content, params, argv, packages, save)
+		return r.RunStep(in, r.account, cluster, environment, language, content, params, argv, packages, save)
 	}
 	err := work()
 	// Nobody knows how far it got, or whether it still runs.
 	var silent sql.Unknown
-	lost := notebooks.Unconfirmed(err) || errors.As(err, &silent)
-	if cause := context.Cause(in); err != nil && cause != nil {
+	var python notebooks.Unconfirmed
+	lost := errors.As(err, &python) || errors.As(err, &silent)
+	if cause := context.Cause(in); err != nil && cause != nil && (!lost || python.Stopped) {
 		err = cause
 	}
 	result, message := "SUCCESS", ""
@@ -747,7 +750,7 @@ func (r *run) execute(ctx context.Context, t step) error {
 			}
 			again := !expired && !refused.Load() && d.retry(v, t.Attempt)
 			// A step that was stopped at its limit, in an environment that can be replaced, wasn't done.
-			replace := lost && d.SQL == nil && d.ExistingCluster == "" && errors.Is(err, errTimeLimit)
+			replace := lost && d.SQL == nil && d.ExistingCluster == "" && python.Stopped && errors.Is(err, errTimeLimit)
 			if lost && !replace {
 				if again {
 					msg = strings.TrimSpace(msg + " It wasn't tried again, because nobody knows how far it got.")

@@ -52,7 +52,8 @@ type held struct {
 	person, notebook int64
 	cluster          string
 
-	unconfirmed bool
+	unconfirmed bool // the last cell didn't say how it ended
+	stopped     bool // and we had begun to stop it by then
 	python      *Python
 	environment string
 	list        string // of the packages that Python has
@@ -386,7 +387,7 @@ func (h *held) do(ctx context.Context, t task, out *show) (state string, err err
 	}
 	// Not with in: Python must have ended, or finished the cell, before the next one.
 	said, err := python.Run(context.WithoutCancel(ctx), Cell{ID: t.id, Number: t.number, Language: w.language, Text: w.text, Settings: settings, Argv: h.argv, Parameters: h.parameters}, each)
-	h.unconfirmed = err != nil
+	h.unconfirmed, h.stopped = err != nil, context.Cause(in) != nil
 	close(finished)
 	helpers.Wait()
 	cause := context.Cause(in)
