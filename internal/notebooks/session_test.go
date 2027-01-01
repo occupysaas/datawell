@@ -210,6 +210,12 @@ func TestOnlyWhoeverRanItSeesIt(t *testing.T) {
 	if _, got := b.ask(b.mei, b.list, "", nil); len(got["runs"].([]any)) != 1 {
 		t.Errorf("Mei's list has %v", got)
 	}
+	for level, want := range map[string]bool{"CAN_READ": false, "CAN_RUN": true} {
+		b.exec("UPDATE object_grants SET level = $1 WHERE kind = 'notebooks' AND user_id = $2", level, b.ben.ID)
+		if _, got := b.ask(b.ben, b.list, "", nil); got["may_run"] != want {
+			t.Errorf("with %s, may_run is %v", level, got["may_run"])
+		}
+	}
 	// Nor can Ben run anything in Mei's cluster, even if they may attach to it.
 	b.exec("INSERT INTO object_grants (kind, id, level, user_id) VALUES ('clusters', 'c', 'CAN_MANAGE', $1)", b.ben.ID)
 	if code, got := b.ask(b.ben, b.run, "", map[string]any{"cluster_id": "c", "cells": []map[string]string{{"cell": "a", "language": "PYTHON", "text": "1"}}}); code != 0 || !strings.Contains(got["error"].(string), "someone else") {

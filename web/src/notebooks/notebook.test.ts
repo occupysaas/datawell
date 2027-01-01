@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { readMarkdown } from './markdown'
-import { fromBase64, languageOf, newCell, outputs, readNotebook, toBase64, writeNotebook } from './notebook'
+import { cellIds, fromBase64, languageOf, newCell, outputs, plain, readNotebook, toBase64, writeNotebook } from './notebook'
 
 const file = {
   nbformat: 4, nbformat_minor: 5, metadata: { custom: { kept: true } },
@@ -24,11 +24,27 @@ test('changing, moving and adding cells keeps everything else', () => {
   notebook.cells.reverse()
   notebook.cells.push(newCell('code', notebook))
   const now = JSON.parse(writeNotebook(notebook))
-  expect(now.cells.slice(0, 2)).toEqual([{ ...file.cells[1], source: '%sql\nSELECT 2' }, file.cells[0]])
+  expect(now.cells.slice(0, 2)).toEqual([{ ...file.cells[1], source: '%sql\nSELECT 2', outputs: [], execution_count: null }, file.cells[0]])
+  expect(outputs(notebook.cells[0]!)).toEqual([])
   expect(now.cells[2]).toMatchObject({ cell_type: 'code', source: '', outputs: [], execution_count: null, id: expect.stringMatching(/^[0-9a-f]{16}$/) })
   expect(now.metadata).toEqual(file.metadata)
   notebook.file.nbformat_minor = 4
   expect(newCell('markdown', notebook).file).not.toHaveProperty('id')
+})
+
+test('a cell keeps its name only if the file gives it one of its own', () => {
+  const cells = ['a', 'b', 'b', undefined].map((id) => ({ cell_type: 'code', id, source: '' }))
+  const notebook = readNotebook(JSON.stringify({ cells }))
+  const ids = cellIds(notebook)
+  expect(ids[0]).toBe('a')
+  expect(ids.slice(1).every((id) => id.startsWith('page.'))).toBe(true)
+  expect(new Set(ids).size).toBe(4)
+  notebook.cells.reverse()
+  expect(cellIds(notebook)).toEqual(ids.reverse())
+})
+
+test('the colours of a terminal are left out', () => {
+  expect(plain('\u001b[1;31mred\u001b[0m [1m')).toBe('red [1m')
 })
 
 test('text survives base64', () => {

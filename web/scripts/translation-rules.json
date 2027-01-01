@@ -1,19 +1,19 @@
 {
   "sharedWords": {
-    "de": [
+    "de": ["Cluster", 
       "Jobs",
       "Name",
       "Notebooks",
       "Person",
       "Text"
     ],
-    "fr": [
+    "fr": ["Cluster", 
       "Administration",
       "Jobs",
       "Notebooks",
       "Notifications"
     ],
-    "pt-BR": [
+    "pt-BR": ["Cluster", 
       "Jobs",
       "Notebooks"
     ],

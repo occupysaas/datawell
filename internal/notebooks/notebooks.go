@@ -265,7 +265,13 @@ func (s *Service) list(w http.ResponseWriter, r *http.Request, u auth.User) erro
 	if err != nil {
 		return err
 	}
-	httpapi.JSON(w, http.StatusOK, map[string]any{"sessions": sessions, "runs": runs})
+	// Only for what the page offers. Running checks it again.
+	var refused *httpapi.Error
+	err = access.Check(r.Context(), s.DB, u.ID, "notebooks", strconv.FormatInt(id, 10), compatible.IamPermissionLevelCANRUN)
+	if err != nil && !errors.As(err, &refused) {
+		return err
+	}
+	httpapi.JSON(w, http.StatusOK, map[string]any{"sessions": sessions, "runs": runs, "may_run": err == nil && s.Dial != nil})
 	return nil
 }
 
