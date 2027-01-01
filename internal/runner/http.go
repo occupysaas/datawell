@@ -11,39 +11,19 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"time"
 )
 
-const upgrade = "datawell-spark"
+const (
+	upgrade         = "datawell-spark"
+	upgradeNotebook = "datawell-notebook"
+)
 
 // Handler answers the server, over a socket file that only the two share.
 func (r *Runner) Handler() http.Handler {
 	mux := http.NewServeMux()
-	answer := func(w http.ResponseWriter, body any, err error) {
-		status, message := http.StatusOK, ""
-		switch {
-		case err == nil:
-		case errors.Is(err, errMissing):
-			status, message = http.StatusNotFound, err.Error()
-		case errors.Is(err, errInvalid):
-			status, message = http.StatusBadRequest, err.Error()
-		case errors.Is(err, errBusy):
-			status, message = http.StatusTooManyRequests, err.Error()
-		case errors.Is(err, errLarge):
-			status, message = http.StatusUnprocessableEntity, err.Error()
-		case errors.Is(err, errFull):
-			status, message = http.StatusConflict, err.Error()
-		default:
-			slog.Error("the runner failed", "error", err)
-			status, message = http.StatusBadGateway, "the runner failed; its log says why"
-		}
-		if err != nil {
-			body = map[string]string{"message": message}
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-		_ = json.NewEncoder(w).Encode(body)
-	}
+
 	mux.HandleFunc("GET /sizes", func(w http.ResponseWriter, _ *http.Request) { answer(w, r.Sizes(), nil) })
 	mux.HandleFunc("GET /environments", func(w http.ResponseWriter, q *http.Request) {
 		all, err := r.List(q.Context())
@@ -69,46 +49,91 @@ func (r *Runner) Handler() http.Handler {
 	})
 	mux.HandleFunc("POST /environments/{id}/connection", func(w http.ResponseWriter, q *http.Request) {
 		id := q.PathValue("id")
-		if !r.enter(id) {
-			answer(w, nil, errBusy)
+		r.connect(w, q, upgrade, id, perEnv, func() (net.Conn, error) { return r.Dial(q.Context(), id) })
+	})
+	mux.HandleFunc("POST /environments/{id}/notebook", func(w http.ResponseWriter, q *http.Request) {
+		id := q.PathValue("id")
+		// What can't be read must not count as "no packages".
+		asked, err := url.ParseQuery(q.URL.RawQuery)
+		if packages := asked["packages"]; err != nil || len(asked) != 1 || len(packages) != 1 {
+			answer(w, nil, errInvalid)
 			return
 		}
-		defer r.leave(id)
-		inside, err := r.Dial(q.Context(), id)
-		if err != nil {
-			answer(w, nil, err)
-			return
-		}
-		defer inside.Close()
-		outside, buffered, err := http.NewResponseController(w).Hijack()
-		if err != nil {
-			answer(w, nil, err)
-			return
-		}
-		defer outside.Close()
-		if _, err := io.WriteString(outside, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: "+upgrade+"\r\n\r\n"); err != nil {
-			return
-		}
-		r.carry(outside, buffered, inside)
+		// Counted apart, so that notebooks don't take the places of queries.
+		r.connect(w, q, upgradeNotebook, id+"/notebook", notebooks, func() (net.Conn, error) {
+			return r.Notebook(q.Context(), id, asked.Get("packages"))
+		})
 	})
 	return mux
 }
 
-func (r *Runner) enter(id string) bool {
+func answer(w http.ResponseWriter, body any, err error) {
+	status, message := http.StatusOK, ""
+	switch {
+	case err == nil:
+	case errors.Is(err, errMissing):
+		status, message = http.StatusNotFound, err.Error()
+	case errors.Is(err, errInvalid):
+		status, message = http.StatusBadRequest, err.Error()
+	case errors.Is(err, errBusy):
+		status, message = http.StatusTooManyRequests, err.Error()
+	case errors.Is(err, errLarge):
+		status, message = http.StatusUnprocessableEntity, err.Error()
+	case errors.Is(err, errFull):
+		status, message = http.StatusConflict, err.Error()
+	default:
+		slog.Error("the runner failed", "error", err)
+		status, message = http.StatusBadGateway, "the runner failed; its log says why"
+	}
+	if err != nil {
+		body = map[string]string{"message": message}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}
+
+// connect turns a request into a connection with what open starts. At most most of them
+// with the same key are open at once.
+func (r *Runner) connect(w http.ResponseWriter, q *http.Request, kind, key string, most int, open func() (net.Conn, error)) {
+	if !r.enter(key, most) {
+		answer(w, nil, errBusy)
+		return
+	}
+	defer r.leave(key)
+	inside, err := open()
+	if err != nil {
+		answer(w, nil, err)
+		return
+	}
+	defer inside.Close()
+	outside, buffered, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		answer(w, nil, err)
+		return
+	}
+	defer outside.Close()
+	if _, err := io.WriteString(outside, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: "+kind+"\r\n\r\n"); err != nil {
+		return
+	}
+	r.carry(outside, buffered, inside)
+}
+
+func (r *Runner) enter(key string, most int) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.open[id] >= perEnv {
+	if r.open[key] >= most {
 		return false
 	}
-	r.open[id]++
+	r.open[key]++
 	return true
 }
 
-func (r *Runner) leave(id string) {
+func (r *Runner) leave(key string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.open[id]--; r.open[id] == 0 {
-		delete(r.open, id)
+	if r.open[key]--; r.open[key] == 0 {
+		delete(r.open, key)
 	}
 }
 
@@ -222,18 +247,31 @@ func (c Client) Stop(ctx context.Context, id string) error {
 
 // Dial opens a connection to Spark in an environment. Trust nothing that it sends.
 func (c Client) Dial(ctx context.Context, id string) (net.Conn, error) {
+	return c.join(ctx, id, "connection", upgrade)
+}
+
+// Notebook starts a Python for one notebook, which ends with the connection. packages
+// is the folder that libraries.Give returned, or empty. Trust nothing that it sends.
+func (c Client) Notebook(ctx context.Context, id, packages string) (net.Conn, error) {
+	return c.join(ctx, id, "notebook?packages="+url.QueryEscape(packages), upgradeNotebook)
+}
+
+func (c Client) join(ctx context.Context, id, operation, kind string) (net.Conn, error) {
+	if !validID.MatchString(id) { // or it could name another operation
+		return nil, errInvalid
+	}
 	conn, err := c.dial(ctx)
 	if err != nil {
 		return nil, err
 	}
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
-	r, err := http.NewRequest(http.MethodPost, "http://runner/environments/"+id+"/connection", nil)
+	r, err := http.NewRequest(http.MethodPost, "http://runner/environments/"+id+"/"+operation, nil)
 	if err != nil {
 		conn.Close()
 		return nil, err
 	}
 	r.Header.Set("Connection", "Upgrade")
-	r.Header.Set("Upgrade", upgrade)
+	r.Header.Set("Upgrade", kind)
 	reader := bufio.NewReader(conn)
 	err = r.Write(conn)
 	var reply *http.Response
