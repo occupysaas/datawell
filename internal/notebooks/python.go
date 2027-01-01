@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/occupysaas/datawell/internal/packages"
 )
@@ -297,7 +298,8 @@ func (p *Python) split(s string) (ready, held string) {
 	defer p.mu.Unlock()
 	first := ""
 	for key := range p.hidden {
-		first += key[:1]
+		_, size := utf8.DecodeRuneInString(key)
+		first += key[:size]
 	}
 	for at := 0; at < len(s); {
 		next := strings.IndexAny(s[at:], first)

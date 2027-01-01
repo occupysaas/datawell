@@ -256,15 +256,15 @@ func TestWhatNobodyWaitsFor(t *testing.T) {
 
 func TestKeysThatEndAsTheyBegin(t *testing.T) {
 	t.Parallel()
-	p := lines(t, map[string]string{"a.token": "abcXab", "b.token": "abcXabLonger"},
+	p := lines(t, map[string]string{"a.token": "abcXab", "b.token": "abcXabLonger", "c.token": "éab"},
 		object{"id": 1, "kind": "text", "text": "1 abcXab"}, object{"id": 1, "kind": "text", "text": " 2 abc"},
-		object{"id": 1, "kind": "text", "text": "Xab 3 abcXab"}, object{"id": 1, "kind": "text", "text": "Longer 4 abcXabLonger ab"})
+		object{"id": 1, "kind": "text", "text": "Xab 3 abcXab"}, object{"id": 1, "kind": "text", "text": "Longer 4 abcXabLonger é"}, object{"id": 1, "kind": "text", "text": "ab ab"})
 	all, _ := run(t, p, 1, "")
 	text := ""
 	for _, o := range all {
 		text += o.Text
 	}
-	if want := "1 " + blacked + " 2 " + blacked + " 3 " + blacked + " 4 " + blacked + " ab"; text != want {
+	if want := "1 " + blacked + " 2 " + blacked + " 3 " + blacked + " 4 " + blacked + " " + blacked + " ab"; text != want {
 		t.Errorf("the text is %q, not %q", text, want)
 	}
 }
