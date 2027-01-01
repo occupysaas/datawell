@@ -1,6 +1,6 @@
 # J1: Jobs and runs
 
-Status: proposed, waiting for the maintainer. This page is both spec and plan, as for K1, K3 and B2. Item: [J1](../../paths/j1-jobs-runs.md). Issue: [#26](https://github.com/occupysaas/datawell/issues/26).
+Status: approved by the maintainer in conversation (2027-01-01). This page is both spec and plan, as for K1, K3 and B2. Item: [J1](../../paths/j1-jobs-runs.md). Issue: [#26](https://github.com/occupysaas/datawell/issues/26).
 
 ## Intent
 
