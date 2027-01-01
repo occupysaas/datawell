@@ -210,7 +210,8 @@ func TestOnlyWhoeverRanItSeesIt(t *testing.T) {
 	if _, got := b.ask(b.mei, b.list, "", nil); len(got["runs"].([]any)) != 1 {
 		t.Errorf("Mei's list has %v", got)
 	}
-	for level, want := range map[string]bool{"CAN_READ": false, "CAN_RUN": true} {
+	for _, level := range []string{"CAN_READ", "CAN_RUN"} { // the second one stays
+		want := level == "CAN_RUN"
 		b.exec("UPDATE object_grants SET level = $1 WHERE kind = 'notebooks' AND user_id = $2", level, b.ben.ID)
 		if _, got := b.ask(b.ben, b.list, "", nil); got["may_run"] != want {
 			t.Errorf("with %s, may_run is %v", level, got["may_run"])
