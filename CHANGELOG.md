@@ -2,7 +2,10 @@
 
 ## Unreleased
 
-- Install Python packages from PyPI or a source of your own over the compatible API, each environment with its own versions. Administrators decide where they come from and which are allowed. Off until it is turned on. Notebooks and jobs, which will use them, can't be run yet.
+- Run notebooks in Python and SQL: one cell or all, stop, and restart Python. Tables, text, errors and pictures appear below each cell, and only you see them until you save the notebook with results. The preview has an example notebook.
+- Install packages for one notebook with `%pip install`, and see their exact versions and licences.
+- When a cell's text changes, its saved output goes, because it no longer belongs to it.
+- Install Python packages from PyPI or a source of your own over the compatible API, each environment with its own versions. Administrators decide where they come from and which are allowed. Off until it is turned on.
 - Environments have Python 3.13 instead of 3.10, which no longer gets fixes and which Spark 4.3 doesn't support. Python functions work in Spark.
 - Get suggestions while writing SQL: the names of catalogs, schemas, tables and columns that you may see.
 - Stop sharing a query, take people out of a group or delete tokens of a service account quickly, one after the other. A click during another removal did nothing. Dialogs now stay open until their action has ended, for the same reason.

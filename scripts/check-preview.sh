@@ -111,6 +111,15 @@ print(humanize.intcomma(x))')" '["SUCCEEDED","5,000\n"]'
 same "its variables stay, and it reads tables" "$(cell 'print(spark.table("main.bike_shop.orders").count() == x)')" '["SUCCEEDED","True\n"]'
 same "SQL runs too" "$(cell '%sql SELECT count(*) AS n FROM main.bike_shop.orders')" '["SUCCEEDED",[["5000"]]]'
 same "Ben can't read what it showed" "$(curl -sS -o /dev/null -w '%{http_code}' -b "$work/ben" "$notebook/runs/$(cat "$work/run")/outputs")" 404
+sample=$(api ada '2.0/workspace/export?path=/Shared/Bike%20shop%20sales&format=JUPYTER' | jq -r .content | base64 -d |
+	jq -c --arg c "$id" '{cluster_id: $c, cells: [.cells[] | select(.cell_type == "code") | {cell: .id, language: "PYTHON", text: (.source | if type == "array" then join("") else . end)}]}')
+example=$site/datawell/1/notebooks/$(api ben '2.0/workspace/get-status?path=/Shared/Bike%20shop%20sales' | jq -r .object_id)
+curl -sS --fail -o /dev/null -b "$work/ada" -H 'Content-Type: application/json' --data "$sample" "$example/runs"
+for _ in $(seq 180); do
+	states=$(curl -sS --fail -b "$work/ada" "$example/runs" | jq -c '[.runs[].state] | sort')
+	case $states in *QUEUED* | *RUNNING*) sleep 1 ;; *) break ;; esac
+done
+same "all of the example notebook runs" "$states" '["SUCCEEDED","SUCCEEDED","SUCCEEDED"]'
 same "a package comes for this notebook" "$(cell '%pip install six==1.17.0')" '["SUCCEEDED",["humanize","six"]]'
 curl -sS --fail -b "$work/ada" -H 'Content-Type: application/json' --data "{\"cluster_id\":\"$id\"}" "$notebook/restart"
 same "after a restart it has both" "$(cell 'import humanize, six

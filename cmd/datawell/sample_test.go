@@ -20,6 +20,7 @@ type shop struct {
 	did    int
 	fails  string // the statement that starts with this doesn't work
 	gone   bool   // statements are forgotten
+	note   string // the notebook
 }
 
 func (s *shop) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -36,10 +37,22 @@ func (s *shop) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		answer(map[string]string{"comment": s.schema})
 	case strings.Contains(r.URL.Path, "/tables/") && s.tables[last] != "":
 		answer(struct{}{})
+	case r.URL.Path == "/api/2.0/permissions/notebooks/7" && r.Method == http.MethodPatch:
+		data, _ := io.ReadAll(r.Body)
+		s.shared["notebook"] = string(data)
 	case strings.Contains(r.URL.Path, "/permissions/") && r.Method == http.MethodPatch:
 		var sent struct{ Changes []struct{ Add []string } }
 		_ = json.NewDecoder(r.Body).Decode(&sent)
 		s.shared[last] = sent.Changes[0].Add[0]
+	case last == "get-status" && s.note != "":
+		answer(map[string]int{"object_id": 7})
+	case last == "import":
+		var sent struct {
+			Path    string
+			Content []byte
+		}
+		_ = json.NewDecoder(r.Body).Decode(&sent)
+		s.note = sent.Path + "\n" + string(sent.Content)
 	case strings.HasSuffix(r.URL.Path, "/warehouses"):
 		_, _ = io.WriteString(w, `{"warehouses": [{"id": "w"}]}`)
 	case r.Method == http.MethodPost:
@@ -98,13 +111,23 @@ func TestSampleData(t *testing.T) {
 	if len(s.tables) != 3 || s.tables["main.bike_shop.products"] != "9" || s.tables["main.bike_shop.customers"] != "9" || s.tables["main.bike_shop.orders"] != "9" {
 		t.Errorf("the tables have %v", s.tables)
 	}
-	if len(s.shared) != 4 || s.shared["main.bike_shop"] != "USE_SCHEMA" || s.shared["main.bike_shop.orders"] != "SELECT" {
+	if !strings.HasPrefix(s.note, "/Shared/Bike shop sales\n# Databricks notebook source\n") || !strings.Contains(s.shared["notebook"], `"CAN_RUN"`) {
+		t.Errorf("the notebook is %q, and everyone has %q", s.note, s.shared["notebook"])
+	}
+	if len(s.shared) != 5 || s.shared["main.bike_shop"] != "USE_SCHEMA" || s.shared["main.bike_shop.orders"] != "SELECT" {
 		t.Errorf("everyone has %v", s.shared)
 	}
 	delete(s.shared, "main.bike_shop.orders") // an administrator took it back
 	again("there already")
 	s.schema = "Our real shop"
 	again("There is another")
+
+	empty() // someone has one of that name
+	s.note = "theirs"
+	fill("Done.")
+	if s.note != "theirs" || s.shared["notebook"] != "" {
+		t.Error("it changed or shared someone else's notebook")
+	}
 
 	empty()
 	s.fails = "INSERT INTO main.bike_shop.customers"
