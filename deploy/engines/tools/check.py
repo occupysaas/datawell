@@ -11,6 +11,7 @@ import os
 import sys
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -130,6 +131,19 @@ def spark_of(host, token):
             .config("spark.sql.catalog.main.token", token).create())
 
 
+def give_key(spark, token):
+    """Replaces the key that a session's catalog reads, as a notebook's program does."""
+    from pyspark.sql.functions import lit, udf
+
+    def write(key):
+        import os
+        with open("/tmp/key-of-later.new", "w") as f:
+            f.write(key)
+        os.replace("/tmp/key-of-later.new", "/tmp/key-of-later")
+
+    spark.range(1).select(udf(write, "string")(lit(token))).collect()
+
+
 def refused(run, what):
     try:
         result = run()
@@ -222,6 +236,31 @@ def main():
     print("Permissions through Spark")
     read = "SELECT sum(amount) FROM main.sales.orders"
     refused(lambda: spark_of("spark-ben", ben).sql(read).collect(), "Ben can't read it before being allowed to")
+    # A notebook's session outlives the token that it began with.
+    later = spark_of("spark-ben", ben)
+    later.conf.unset("spark.sql.catalog.main.token")
+    later.conf.set("spark.sql.catalog.main.auth.type", "org.datawell.KeyFile")
+    later.conf.set("spark.sql.catalog.main.auth.file", "/tmp/key-of-later")
+    give_key(later, ben)
+    later.range(5).createOrReplaceTempView("mine")
+    refused(lambda: later.sql(read).collect(), "a session with Ben's token can't read it either")
+    give_key(later, ada)
+    rows = later.sql(f"SELECT (SELECT count(*) FROM mine), ({read})").collect()
+    expect(tuple(rows[0]) == (5, 40), "with Ada's token the same session can, and keeps its views", rows)
+    # This can't show that a query which runs for over an hour goes on with the new key.
+    came, began = [], threading.Event()
+    later.registerProgressHandler(lambda stages, inflight_tasks, operation_id, done: inflight_tasks and began.set())
+    long = "SELECT sum(amount + r.id % 7) FROM main.sales.orders CROSS JOIN range(0, 1000000000) r"
+    query = threading.Thread(target=lambda: came.append(later.sql(long).collect()[0][0]), daemon=True)
+    query.start()
+    expect(began.wait(60), "a long query of the table begins")
+    later.clearProgressHandlers()
+    give_key(later, token_of(ADA))
+    expect(query.is_alive(), "the key changes while a query runs")
+    query.join(240)
+    expect(came and later.table("mine").count() == 5, "and that doesn't disturb the query", came)
+    give_key(later, ben)
+    refused(lambda: later.sql(read).collect(), "with Ben's again it can't")
     change("catalog", "main", BEN, ["USE CATALOG"])
     change("schema", "main.sales", BEN, ["USE SCHEMA"])
     refused(lambda: spark_of("spark-ben", ben).sql(read).collect(), "seeing the schema isn't enough")
@@ -315,5 +354,10 @@ def main():
 
 
 threading.Thread(target=HTTPServer(("0.0.0.0", 8000), Issuer).serve_forever, daemon=True).start()
-after_restart() if sys.argv[1:] == ["again"] else main()
+try:
+    after_restart() if sys.argv[1:] == ["again"] else main()
+except BaseException as error:  # a query that still runs would hold up the end
+    traceback.print_exception(error)
+    sys.stdout.flush(), sys.stderr.flush()
+    os._exit(1)
 print(f"{passed} checks passed")

@@ -11,6 +11,9 @@ RUN for try in 1 2 3 4; do \
         -DexcludeArtifactIds=hadoop-client-api,hadoop-client-runtime,hadoop-common,javax.annotation-api && exit 0; \
       echo "Try $try failed"; sleep $((try * 15)); \
     done; exit 1
+COPY KeyFile.java ./
+RUN mkdir classes && javac --release 17 -Xlint:all -Werror -cp "$(echo /jars/unitycatalog-client-*.jar)" -d classes KeyFile.java && \
+    jar cf /jars/datawell-keyfile.jar -C classes .
 
 FROM docker.io/library/spark:4.3.0@sha256:69133d4a49a58b1e2738b24788ee885f6b9b6dd2388ff1b613ad1edde6a9b6d5 AS spark
 

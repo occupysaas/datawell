@@ -133,6 +133,10 @@ docker compose restart runner
 for _ in $(seq 30); do ask GET /environments >/dev/null 2>&1 && break; sleep 1; done
 expect "200 {'id': 'ada', 'size': 'small', 'state': 'running'}" wait ada
 
+# After the attempts to get out: those fill the temporary files, which count as memory.
+echo "A notebook"
+python3 isolation/notebook.py "$(container ada)" ../../internal/runner/notebook.py
+
 echo "Ada takes all they can get"
 for what in programs memory; do
 	# Only the greedy program is refused or ended (137). In gVisor, the whole
