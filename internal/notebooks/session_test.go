@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/occupysaas/datawell/internal/auth"
 	"github.com/occupysaas/datawell/internal/compute"
@@ -336,7 +337,7 @@ func TestLimits(t *testing.T) {
 	// Ten in one cluster.
 	b.exec("UPDATE notebook_sessions SET ended_at = now()")
 	for i := range mostSessions {
-		b.exec("WITH u AS (INSERT INTO users (email, display_name, password_hash) VALUES ($1, '', '') RETURNING user_id) INSERT INTO notebook_sessions (person, notebook, cluster_id) SELECT user_id, $2, 'c' FROM u", strconv.Itoa(i)+"@example.com", b.notebook)
+		b.exec("WITH u AS (INSERT INTO users (email, display_name, password_hash) VALUES ($1, '', '') RETURNING user_id) INSERT INTO notebook_sessions (person, notebook, cluster_id, environment) SELECT user_id, $2, 'c', 'c-1' FROM u", strconv.Itoa(i)+"@example.com", b.notebook)
 	}
 	if code, got := b.ask(b.mei, b.run, "", map[string]any{"cluster_id": "c", "cells": []map[string]string{{"cell": "a", "language": "PYTHON", "text": "1"}}}); code != 0 || !strings.Contains(got["error"].(string), "10 notebooks") {
 		t.Errorf("one more gave %v", got)
@@ -346,10 +347,10 @@ func TestLimits(t *testing.T) {
 func TestTidy(t *testing.T) {
 	t.Parallel()
 	b := newBench(t)
-	b.exec("INSERT INTO notebook_sessions (person, notebook, cluster_id, seen_at) VALUES ($1, $2, 'c', now() - interval '2 minutes')", b.mei.ID, b.notebook)
-	b.exec("INSERT INTO notebook_sessions (person, notebook, cluster_id) VALUES ($1, $2, 'c')", b.ben.ID, b.notebook)
+	b.exec("INSERT INTO notebook_sessions (person, notebook, cluster_id, environment, seen_at) VALUES ($1, $2, 'c', 'c-1', now() - interval '2 minutes')", b.mei.ID, b.notebook)
+	b.exec("INSERT INTO notebook_sessions (person, notebook, cluster_id, environment) VALUES ($1, $2, 'c', 'c-1')", b.ben.ID, b.notebook)
 	b.exec("INSERT INTO notebook_runs (session_id, cell, language, source, state) SELECT session_id, 'a', 'PYTHON', '', 'RUNNING' FROM notebook_sessions")
-	b.exec("INSERT INTO notebook_sessions (person, notebook, cluster_id, ended_at) VALUES ($1, $2, 'c', now() - interval '8 days')", b.mei.ID, b.notebook)
+	b.exec("INSERT INTO notebook_sessions (person, notebook, cluster_id, environment, ended_at) VALUES ($1, $2, 'c', 'c-1', now() - interval '8 days')", b.mei.ID, b.notebook)
 	if err := b.Tidy(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -436,5 +437,83 @@ func TestReadingACell(t *testing.T) {
 		if _, err := read("PYTHON", text); !errors.As(err, &said) {
 			t.Errorf("%q gave %v", text, err)
 		}
+	}
+}
+
+func TestACellWhoseClaimWasNotAnswered(t *testing.T) {
+	t.Parallel()
+	b := newBench(t)
+	b.said(b.put("x = 1")[0])
+	var run int64
+	if err := b.db.QueryRow(t.Context(), "INSERT INTO notebook_runs (session_id, cell, language, source, state) SELECT session_id, 'a', 'PYTHON', 'x', 'RUNNING' FROM notebook_sessions RETURNING run_id").Scan(&run); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.said(run); got != "SUCCEEDED 1" {
+		t.Errorf("it says %q", got)
+	}
+}
+
+func TestResultsThatCannotBeStored(t *testing.T) {
+	t.Parallel()
+	b := newBench(t)
+	b.exec("ALTER TABLE notebook_outputs ADD CHECK (data::text NOT LIKE '%poison%')")
+	if got := b.said(b.put("print('poi' + 'son')")[0]); !strings.HasPrefix(got, "FAILED") || !strings.Contains(got, "couldn't be stored") {
+		t.Errorf("it says %q", got)
+	}
+	// A cell that goes on meanwhile must not stay behind in a Python that is used again.
+	run := b.put("import time\nwhile True: print('poi' + 'son', flush=True); time.sleep(0.01)")[0]
+	if got := b.said(run); !strings.HasPrefix(got, "FAILED") {
+		t.Errorf("it says %q", got)
+	}
+	b.until("the session ends", func() bool { return b.reason() == "lost" })
+}
+
+func TestASessionNeverMoves(t *testing.T) {
+	t.Parallel()
+	b := newBench(t)
+	var id string
+	if err := pgx.BeginFunc(t.Context(), b.db, func(tx pgx.Tx) (err error) {
+		id, err = open(t.Context(), tx, b.mei.ID, b.notebook, "c", "c-1", nil)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	b.exec("INSERT INTO notebook_runs (session_id, cell, language, source) VALUES ($1, 'a', 'PYTHON', '1')", id)
+	b.exec("UPDATE clusters SET run = 2") // before its first cell
+	b.hold(t.Context(), id)
+	if len(b.pythons()) != 0 || b.reason() != "stopped" {
+		t.Errorf("it started %q and ended as %q", b.pythons(), b.reason())
+	}
+}
+
+func TestALateInterruptLeavesTheNextCell(t *testing.T) {
+	t.Parallel()
+	h, stopped := &held{}, 0
+	h.stoppable(2, func() { stopped++ })
+	h.interruptRun(1)
+	if stopped != 0 {
+		t.Error("it stopped the wrong cell")
+	}
+	h.interruptRun(2)
+	h.interruptRun(2)
+	if stopped != 1 {
+		t.Errorf("it was stopped %d times", stopped)
+	}
+}
+
+func TestAnInterruptBeforeItsCell(t *testing.T) {
+	t.Parallel()
+	p, err := Start(t.Context(), program(t), "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	if err := p.Interrupt(7); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithTimeout(t.Context(), second)
+	defer stop()
+	if state, err := p.Run(ctx, Cell{ID: 7, Language: "python", Text: "while True: pass"}, func(Output) error { return nil }); err != nil || state != "interrupted" {
+		t.Errorf("it ended as %q, %v", state, err)
 	}
 }

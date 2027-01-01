@@ -4,7 +4,7 @@ CREATE TABLE notebook_sessions (
     person      bigint NOT NULL REFERENCES users,
     notebook    bigint NOT NULL REFERENCES workspace_objects ON DELETE CASCADE,
     cluster_id  text NOT NULL REFERENCES clusters ON DELETE CASCADE,
-    environment text NOT NULL DEFAULT '', -- where its Python runs. It never moves to another one.
+    environment text NOT NULL, -- where its Python runs. It never moves to another one.
     packages    text[] NOT NULL DEFAULT '{}', -- what %pip asked for
     stale       boolean NOT NULL DEFAULT false, -- its Python has to restart to get them
     runs        integer NOT NULL DEFAULT 0, -- how many cells began, which numbers them

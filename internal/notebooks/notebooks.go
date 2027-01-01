@@ -164,14 +164,14 @@ func (s *Service) run(w http.ResponseWriter, r *http.Request, u auth.User) error
 		if now == "" {
 			return &httpapi.Error{Status: http.StatusBadRequest, Code: "INVALID_STATE", Message: "The cluster doesn't run. Start it first."}
 		}
-		if session != "" && environment != "" && environment != now { // the cluster started again meanwhile
+		if session != "" && environment != now { // the cluster started again meanwhile
 			if err := end(ctx, tx, session, "stopped"); err != nil {
 				return err
 			}
 			session = ""
 		}
 		if session == "" {
-			if session, err = open(ctx, tx, u.ID, id, in.Cluster, nil); err != nil {
+			if session, err = open(ctx, tx, u.ID, id, in.Cluster, now, nil); err != nil {
 				return err
 			}
 			fresh = session
@@ -201,7 +201,7 @@ func (s *Service) run(w http.ResponseWriter, r *http.Request, u auth.User) error
 	return nil
 }
 
-func open(ctx context.Context, tx pgx.Tx, person, notebook int64, cluster string, packages []string) (id string, err error) {
+func open(ctx context.Context, tx pgx.Tx, person, notebook int64, cluster, environment string, packages []string) (id string, err error) {
 	var n int
 	if err := tx.QueryRow(ctx, "SELECT count(*) FROM notebook_sessions WHERE cluster_id = $1 AND ended_at IS NULL", cluster).Scan(&n); err != nil {
 		return "", err
@@ -212,7 +212,7 @@ func open(ctx context.Context, tx pgx.Tx, person, notebook int64, cluster string
 	if packages == nil {
 		packages = []string{}
 	}
-	return id, tx.QueryRow(ctx, "INSERT INTO notebook_sessions (person, notebook, cluster_id, packages) VALUES ($1, $2, $3, $4) RETURNING session_id::text", person, notebook, cluster, packages).Scan(&id)
+	return id, tx.QueryRow(ctx, "INSERT INTO notebook_sessions (person, notebook, cluster_id, environment, packages) VALUES ($1, $2, $3, $4, $5) RETURNING session_id::text", person, notebook, cluster, environment, packages).Scan(&id)
 }
 
 type session struct {
@@ -292,16 +292,24 @@ func (s *Service) outputs(w http.ResponseWriter, r *http.Request, u auth.User) e
 	if err != nil {
 		return err
 	}
-	rows, err := s.DB.Query(r.Context(), `SELECT data FROM (SELECT n, data, sum(length(data::text)) OVER (ORDER BY n) AS total FROM notebook_outputs WHERE run_id = $1 AND n >= $2) x
+	rows, err := s.DB.Query(r.Context(), `SELECT n, data FROM (SELECT n, data, sum(length(data::text)) OVER (ORDER BY n) AS total FROM notebook_outputs WHERE run_id = $1 AND n >= $2) x
 		WHERE total <= $3 OR n = (SELECT min(n) FROM notebook_outputs WHERE run_id = $1 AND n >= $2) ORDER BY n`, run, from, mostAtOnce)
 	if err != nil {
 		return err
 	}
-	all, err := pgx.CollectRows(rows, pgx.RowTo[json.RawMessage])
-	if err != nil {
+	all, next := []json.RawMessage{}, from
+	for rows.Next() {
+		var n int
+		var data json.RawMessage
+		if err := rows.Scan(&n, &data); err != nil {
+			return err
+		}
+		all, next = append(all, data), n+1 // some can be missing, if they couldn't be stored
+	}
+	if err := rows.Err(); err != nil {
 		return err
 	}
-	httpapi.JSON(w, http.StatusOK, map[string]any{"state": state, "outputs": all, "next": from + len(all)})
+	httpapi.JSON(w, http.StatusOK, map[string]any{"state": state, "outputs": all, "next": next})
 	return nil
 }
 
@@ -357,7 +365,11 @@ func (s *Service) restart(w http.ResponseWriter, r *http.Request, u auth.User) e
 		if err := end(ctx, tx, old, "restarted"); err != nil || len(packages) == 0 {
 			return err
 		}
-		fresh, err = open(ctx, tx, u.ID, id, in.Cluster, packages)
+		now, err := compute.Environment(ctx, tx, in.Cluster)
+		if err != nil || now == "" {
+			return err
+		}
+		fresh, err = open(ctx, tx, u.ID, id, in.Cluster, now, packages)
 		return err
 	}); err != nil {
 		return err

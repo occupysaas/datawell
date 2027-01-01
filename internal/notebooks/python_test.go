@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/png"
 	"io"
 	"net"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -81,7 +83,10 @@ func lines(t *testing.T, settings map[string]string, all ...any) *Python {
 	t.Cleanup(func() { ours.Close(); its.Close() })
 	go func() {
 		read := json.NewDecoder(its)
-		var order struct{ Do string }
+		var order struct {
+			Do string
+			ID int64
+		}
 		for read.Decode(&order) == nil {
 			if order.Do == "start" {
 				_, _ = io.WriteString(its, `{"id":null,"kind":"ready"}`+"\n")
@@ -89,14 +94,15 @@ func lines(t *testing.T, settings map[string]string, all ...any) *Python {
 			if order.Do != "run" {
 				continue
 			}
-			for _, one := range all {
-				if s, ok := one.(string); ok {
-					_, _ = io.WriteString(its, s+"\n")
-				} else {
-					_ = json.NewEncoder(its).Encode(one)
+			for _, one := range slices.Concat(all, []any{object{"id": 1, "kind": "done", "state": "ok"}}) {
+				s, ok := one.(string)
+				if !ok {
+					data, _ := json.Marshal(one)
+					s = string(data)
 				}
+				// What is said about cell 1 is about the one that runs.
+				_, _ = io.WriteString(its, strings.ReplaceAll(s, `"id":1,`, fmt.Sprintf(`"id":%d,`, order.ID))+"\n")
 			}
-			_, _ = io.WriteString(its, `{"id":1,"kind":"done","state":"ok"}`+"\n")
 		}
 	}()
 	p, err := Start(t.Context(), ours, "", settings)
@@ -243,7 +249,7 @@ func TestWhatNobodyWaitsFor(t *testing.T) {
 		t.Errorf("it gave %v", err)
 	}
 	// What was left of it doesn't block the next one.
-	if all, state := run(t, p, 1, ""); state != "ok" || len(all) == 0 {
+	if all, state := run(t, p, 2, ""); state != "ok" || len(all) == 0 {
 		t.Errorf("the next one gave %+v, %s", all, state)
 	}
 }

@@ -69,7 +69,9 @@ func (s *Service) hold(ctx context.Context, id string) {
 	if h.look == 0 {
 		h.pace = usual
 	}
-	err := s.DB.QueryRow(ctx, "SELECT person, notebook, cluster_id FROM notebook_sessions WHERE session_id = $1", id).Scan(&h.person, &h.notebook, &h.cluster)
+	first, done := context.WithTimeout(ctx, h.patience)
+	err := s.DB.QueryRow(first, "SELECT person, notebook, cluster_id, environment FROM notebook_sessions WHERE session_id = $1", id).Scan(&h.person, &h.notebook, &h.cluster, &h.environment)
+	done()
 	if err != nil {
 		slog.Error("could not begin a notebook's session", "session", id, "error", err) // Tidy ends it
 		return
@@ -87,7 +89,7 @@ func (s *Service) hold(ctx context.Context, id string) {
 	if !errors.As(why, &reason) || reason == "" {
 		return
 	}
-	ctx, done := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	ctx, done = context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer done()
 	if err := pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error { return end(ctx, tx, id, string(reason)) }); err != nil {
 		slog.Error("could not note that a notebook's session ended", "session", id, "error", err)
@@ -145,15 +147,11 @@ func (h *held) check(ctx context.Context, whole bool) error {
 	} else if err != nil {
 		return err
 	}
-	var environment string
-	if err := h.DB.QueryRow(ctx, "UPDATE notebook_sessions SET seen_at = now() WHERE session_id = $1 RETURNING environment", h.id).Scan(&environment); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return over("")
-		}
+	if _, err := h.DB.Exec(ctx, "UPDATE notebook_sessions SET seen_at = now() WHERE session_id = $1", h.id); err != nil {
 		return err
 	}
 	now, err := compute.Environment(ctx, h.DB, h.cluster)
-	if err == nil && (now == "" || environment != "" && now != environment) {
+	if err == nil && now != h.environment {
 		return over("stopped")
 	}
 	return err
@@ -161,11 +159,10 @@ func (h *held) check(ctx context.Context, whole bool) error {
 
 func (h *held) interruptRun(run int64) {
 	h.mu.Lock()
-	stop := h.stop
-	if h.run != run {
-		stop = nil
+	var stop func()
+	if h.run == run { // or the next cell runs already
+		stop, h.stop = h.stop, nil // once is enough
 	}
-	h.stop = nil // once is enough
 	h.mu.Unlock()
 	if stop != nil {
 		stop()
@@ -206,11 +203,12 @@ func (h *held) work(ctx context.Context) error {
 	}
 }
 
-// next takes a cell from the queue, or nil.
+// next takes a cell from the queue, or nil. Nothing runs now, so one that is marked as
+// running was taken before, but the database's answer never came.
 func (h *held) next(ctx context.Context) (t *task, err error) {
 	err = pgx.BeginFunc(ctx, h.DB, func(tx pgx.Tx) error {
 		var id int64
-		err := tx.QueryRow(ctx, "SELECT run_id FROM notebook_runs WHERE session_id = $1 AND state = 'QUEUED' ORDER BY run_id LIMIT 1", h.id).Scan(&id)
+		err := tx.QueryRow(ctx, "SELECT run_id FROM notebook_runs WHERE session_id = $1 AND finished_at IS NULL ORDER BY run_id LIMIT 1", h.id).Scan(&id)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -220,7 +218,7 @@ func (h *held) next(ctx context.Context) (t *task, err error) {
 		one := task{id: id}
 		err = tx.QueryRow(ctx, "UPDATE notebook_sessions SET runs = runs + 1 WHERE session_id = $1 AND ended_at IS NULL RETURNING runs", h.id).Scan(&one.number)
 		if err == nil {
-			err = tx.QueryRow(ctx, "UPDATE notebook_runs SET state = 'RUNNING', started_at = now(), number = $2 WHERE run_id = $1 AND state = 'QUEUED' RETURNING language, source", id, one.number).Scan(&one.language, &one.source)
+			err = tx.QueryRow(ctx, "UPDATE notebook_runs SET state = 'RUNNING', started_at = now(), number = $2 WHERE run_id = $1 AND finished_at IS NULL RETURNING language, source", id, one.number).Scan(&one.language, &one.source)
 		}
 		if errors.Is(err, pgx.ErrNoRows) { // somebody dropped it just now
 			return errDropped
@@ -254,12 +252,21 @@ func (h *held) cell(ctx context.Context, t task) error {
 			_ = show.add(Output{Kind: "error", Message: text})
 		}
 	}
-	stop()
+	unstored := stop()
+	if unstored != nil {
+		slog.Error("could not store what a notebook's cell showed", "run", t.id, "error", unstored)
+		state = "FAILED"
+	}
 	ctx, done := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer done()
 	if err := pgx.BeginFunc(ctx, h.DB, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "UPDATE notebook_runs SET state = CASE WHEN finished_at IS NULL THEN $2 ELSE state END, finished_at = coalesce(finished_at, now()), bytes = $3 WHERE run_id = $1", t.id, state, show.bytes); err != nil {
 			return err
+		}
+		if unstored != nil {
+			if _, err := tx.Exec(ctx, "INSERT INTO notebook_outputs (run_id, n, data) VALUES ($1, $2, $3)", t.id, show.n, Output{Kind: "error", Message: "It ran, but some of its results couldn't be stored."}); err != nil {
+				return err
+			}
 		}
 		if state != "SUCCEEDED" {
 			if _, err := tx.Exec(ctx, "UPDATE notebook_runs SET state = 'DROPPED', finished_at = now() WHERE session_id = $1 AND state = 'QUEUED'", h.id); err != nil {
@@ -318,16 +325,6 @@ func (h *held) do(ctx context.Context, t task, out *show) (state string, err err
 		return "", because(ctx, err)
 	}
 	defer done()
-	if h.environment == "" {
-		noted, err := h.DB.Exec(in, "UPDATE notebook_sessions SET environment = $2 WHERE session_id = $1 AND ended_at IS NULL", h.id, environment)
-		if err != nil {
-			return "", because(in, err)
-		}
-		if noted.RowsAffected() == 0 {
-			return "", over("")
-		}
-		h.environment = environment
-	}
 	if h.environment != environment {
 		return "", over("stopped")
 	}
@@ -379,8 +376,8 @@ func (h *held) do(ctx context.Context, t task, out *show) (state string, err err
 		return "", cause
 	case errors.Is(err, ErrEnded):
 		return "", over("crashed")
-	case err != nil:
-		return "", err
+	case err != nil: // its output had nowhere to go, and it may still run
+		return "", over("lost")
 	}
 	return map[string]string{"ok": "SUCCEEDED", "failed": "FAILED", "interrupted": "INTERRUPTED"}[said], nil
 }
@@ -536,8 +533,9 @@ func (s *show) add(o Output) error {
 	return s.err
 }
 
-// keep writes at this pace until the function that it returns is called.
-func (s *show) keep(every time.Duration) (stop func()) {
+// keep writes at this pace until the function that it returns is called. That one says
+// whether everything was stored.
+func (s *show) keep(every time.Duration) (stop func() error) {
 	over, ended := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(ended)
@@ -551,7 +549,7 @@ func (s *show) keep(every time.Duration) (stop func()) {
 			}
 		}
 	}()
-	return func() { close(over); <-ended }
+	return func() error { close(over); <-ended; return s.err }
 }
 
 func (s *show) write() {
@@ -577,7 +575,9 @@ func (s *show) write() {
 	err := s.db.SendBatch(ctx, batch).Close()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.bytes += int64(size); err != nil {
+	if err != nil {
 		s.err = err
+		return
 	}
+	s.bytes += int64(size)
 }
