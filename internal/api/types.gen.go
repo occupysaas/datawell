@@ -697,12 +697,12 @@ type QueryChartKind string
 
 // RunMessage defines model for RunMessage.
 type RunMessage struct {
-	Address      string           `json:"address"`
-	Destinations []string         `json:"destinations"`
-	Event        string           `json:"event"`
-	Status       RunMessageStatus `json:"status"`
-	Step         string           `json:"step"`
-	When         time.Time        `json:"when"`
+	Address     string           `json:"address"`
+	Destination string           `json:"destination"`
+	Event       string           `json:"event"`
+	Status      RunMessageStatus `json:"status"`
+	Step        string           `json:"step"`
+	When        time.Time        `json:"when"`
 }
 
 // RunMessageStatus defines model for RunMessage.Status.

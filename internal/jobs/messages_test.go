@@ -55,4 +55,9 @@ func TestRunMessages(t *testing.T) {
 			}
 		}
 	}
+	// The older setting is only about email.
+	old := settings{EmailNotifications: &emails{OnFailure: []string{"failure"}, NoSkipped: true}, WebhookNotifications: w}
+	if _, to := old.recipients("", "MAXIMUM_CONCURRENT_RUNS_REACHED", 0, false); len(to.Emails) != 0 || len(to.Destinations) != 1 {
+		t.Error(to)
+	}
 }

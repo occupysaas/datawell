@@ -30,7 +30,8 @@ finish() {
 		for c in $(left ps -a | sort -u); do docker inspect -f '== {{.Name}}' "$c"; docker logs --tail 30 "$c"; done 2>&1 || true
 		./preview.sh delete --yes </dev/null || true
 	fi
-	kill "$mail" 2>/dev/null || true
+	kill "$mail" ${library:-} 2>/dev/null || true
+	wait "$mail" ${library:-} 2>/dev/null || true
 	rm -rf "$work"
 	exit "$status"
 }
@@ -170,8 +171,9 @@ task=$(jq -r '.tasks[] | select(.task_key == "read") | .run_id' <<<"$said")
 same "the last notebook saw the requested rows" "$(api ada "2.2/jobs/runs/get-output?run_id=$task" | jq -r .notebook_output.result)" 13
 echo "The client library for Go makes a job, starts it and waits for it, beside the next check"
 token=$(api ada 2.0/token/create '{"comment":"check","lifetime_seconds":3600}' | jq -er .token_value)
+go -C api/tools test -c -o "$work/check" ./mock
 DATAWELL_LIVE_URL=$site DATAWELL_LIVE_TOKEN=$token DATAWELL_LIVE_USER=ada@example.com \
-	go -C api/tools test -count=1 -v -run TestDatabricksSDKGoJobs ./mock >"$work/library" 2>&1 &
+	"$work/check" -test.v -test.run TestDatabricksSDKGoJobs >"$work/library" 2>&1 &
 library=$!
 echo "Mend a failed notebook and repair the same run"
 job_notebook mend 'raise ValueError("before repair")'
@@ -190,12 +192,14 @@ for expected in FAILED SUCCESS; do
 	same "notebook should end as $expected" "$(jq -r .state.result_state <<<"$said")" "$expected"
 done
 for _ in $(seq 60); do
-	if grep -q mended@ "$work/mail"; then break; fi
+	said=$(curl -sS --fail -b "$work/ada" "$site/datawell/1/jobs/runs/$run/messages" | jq -c '[.messages[] | .event + " " + .status] | sort')
+	if [[ $said != *waiting* ]]; then break; fi
 	sleep 1
 done
-same "one email says that it failed, and one that it worked" "$(sort "$work/mail" | tr '\n' ' ')" "broke@example.com mended@example.com "
+same "both messages were sent" "$said" '["jobs.on_failure sent","jobs.on_success sent"]'
 wait "$library" || { cat "$work/library"; exit 1; }
 same "the library saw the job succeed" "$(grep -c '^--- PASS: TestDatabricksSDKGoJobs' "$work/library")" 1
+same "one email said that it failed, and one that it worked" "$(sort "$work/mail" | tr '\n' ' ')" "broke@example.com mended@example.com "
 
 echo "Stopping keeps the data"
 ./preview.sh stop </dev/null

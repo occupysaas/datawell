@@ -669,8 +669,8 @@ func TestRunMessageHistory(t *testing.T) {
 	s, _, _, mei, noam := newComputeSite(t)
 	const path = "/Users/mei@example.com/load"
 	mei.notebook(path)
-	id := s.one(`INSERT INTO notification_destinations(name,type,addresses) VALUES ('Team','EMAIL','{hidden@example.com}') RETURNING destination_id::text`)
-	job := mei.job(`{"max_concurrent_runs":0,"webhook_notifications":{"on_failure":[{"id":"` + id + `"}]},"email_notifications":{"on_failure":["direct@example.com"]},` + steps(path) + `}`)
+	id := s.one(`INSERT INTO notification_destinations(name,type,addresses) VALUES ('Team','EMAIL','{hidden@example.com,other@example.com}') RETURNING destination_id::text`)
+	job := mei.job(`{"max_concurrent_runs":0,"webhook_notifications":{"on_failure":[{"id":"` + id + `"}]},"email_notifications":{"on_failure":["direct@example.com","hidden@example.com"]},` + steps(path) + `}`)
 	start := func() string {
 		run := number(mei.want(200, "POST", jobPath+"run-now", `{"job_id":`+job+`}`).at("run_id"))
 		return "/datawell/1/jobs/runs/" + run + "/messages"
@@ -678,18 +678,22 @@ func TestRunMessageHistory(t *testing.T) {
 	url := start()
 	noam.want(404, "GET", url, "")
 	mei.want(404, "GET", "/datawell/1/jobs/runs/999999/messages", "")
-	got := mei.want(200, "GET", url, "")
-	equal(t, "destination", got.at("messages", 0, "destinations", 0), "Team")
-	equal(t, "private address", got.at("messages", 0, "address"), "")
-	equal(t, "direct", got.at("messages", 1, "address"), "direct@example.com")
-	equal(t, "pending", got.at("messages", 1, "status"), "waiting")
-	s.exec("UPDATE notifications SET done_at=now(),problem=CASE WHEN direct THEN '' ELSE 'failed' END")
-	got = mei.want(200, "GET", url, "")
-	equal(t, "destination failed", got.at("messages", 0, "status"), "failed")
-	equal(t, "direct sent", got.at("messages", 1, "status"), "sent")
+	// Naming an address mustn't show whether it is in a destination.
+	look := func(when, want string) {
+		t.Helper()
+		var got []string
+		for _, m := range mei.want(200, "GET", url, "").at("messages").([]any) {
+			m := m.(map[string]any)
+			got = append(got, fmt.Sprint(m["address"], "/", m["destination"], " ", m["status"]))
+		}
+		equal(t, when, strings.Join(got, ", "), want)
+	}
+	look("new", "/Team waiting, direct@example.com/ waiting, hidden@example.com/ waiting")
+	s.exec("UPDATE notifications SET done_at=now(),problem=CASE WHEN address LIKE 'other%' THEN 'failed' ELSE '' END")
+	look("one failed", "/Team failed, direct@example.com/ sent, hidden@example.com/ sent")
 	s.exec("DELETE FROM notification_destinations")
-	got = mei.want(200, "GET", start(), "")
-	equal(t, "gone", len(got.at("messages").([]any)), 1)
+	got := mei.want(200, "GET", start(), "")
+	equal(t, "gone", len(got.at("messages").([]any)), 2)
 	s.exec("ALTER TABLE notifications ADD CONSTRAINT reject_messages CHECK (false) NOT VALID")
 	got = mei.want(200, "GET", start(), "")
 	equal(t, "queue error", got.at("messages", 0, "status"), "unqueued")

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -606,6 +607,9 @@ func TestStepIsNamed(t *testing.T) {
 	m := message{Run: Run{Event: Failed, JobName: "Nightly"}}
 	if got := s.chat(m); !strings.HasPrefix(got, "Nightly failed") || s.payload(m)["task"] != nil {
 		t.Error(got)
+	}
+	if got := fmt.Sprint(s.payload(m)["job"]); got != "map[name:Nightly]" {
+		t.Error("a run without a job", got)
 	}
 	m.Step = "load"
 	if got := s.chat(m); !strings.HasPrefix(got, "Nightly › load failed") || fmt.Sprint(s.payload(m)["task"]) != "map[task_key:load]" {

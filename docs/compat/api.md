@@ -45,7 +45,7 @@ DataWell stores notebooks as raw UTF-8 Jupyter nbformat v4 JSON bytes (never Pos
 
 ## Messages about jobs (N1, J1)
 
-See [Jobs and runs](../jobs.md) for recipients and events. DataWell adds `GET /datawell/1/jobs/runs/{id}/messages` for viewers. Each entry gives the event, task key (empty for the run), time, direct address, destination names and status (`waiting`, `sent`, `failed` or `unqueued`).
+See [Jobs and runs](../jobs.md) for recipients and events. DataWell adds `GET /datawell/1/jobs/runs/{id}/messages` for viewers. Each entry gives the event, task key (empty for the run), time, status and either an address that the job names or the name of a destination. An entry for a destination covers all its addresses. Status is `waiting`, `sent`, `failed` or `unqueued`.
 
 A `WEBHOOK` destination gets this as JSON when something happens to a run. The shape comes from Databricks' public documentation page *Add notifications on a job* (`https://docs.databricks.com/aws/en/jobs/notifications`, found by web search on 2026-12-30):
 

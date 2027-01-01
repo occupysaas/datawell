@@ -40,7 +40,7 @@ const trial Event = "datawell.test"
 // because those can hold data from tables.
 type Run struct {
 	Event         Event
-	JobID, RunID  int64
+	JobID, RunID  int64 // JobID is 0 for a run without a job
 	JobName, Step string
 	At            time.Time
 	JobPath, Path string // pages on this site, such as /jobs/7
@@ -413,6 +413,9 @@ func (s *Service) payload(m message) map[string]any {
 		"run":          map[string]string{"run_id": strconv.FormatInt(m.RunID, 10)},
 		"job":          map[string]string{"job_id": strconv.FormatInt(m.JobID, 10), "name": m.JobName},
 		"links":        links,
+	}
+	if m.JobID == 0 { // a run without a job
+		out["job"] = map[string]string{"name": m.JobName}
 	}
 	if m.Step != "" {
 		out["task"] = map[string]string{"task_key": m.Step}

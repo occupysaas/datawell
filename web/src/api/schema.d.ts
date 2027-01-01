@@ -1127,7 +1127,7 @@ export interface components {
             /** @enum {string} */
             status: "waiting" | "sent" | "failed" | "unqueued";
             address: string;
-            destinations: string[];
+            destination: string;
         };
         RunMessages: {
             messages: components["schemas"]["RunMessage"][];

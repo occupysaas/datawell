@@ -71,6 +71,6 @@ You can also choose `on_start` and `on_success`. For a saved destination use `"w
 
 A queued run sends its start when it begins. A run that cannot start sends only a failure. Timeouts, partial failures, cancellations and skips count as failures. This includes a step excluded by its condition. In `notification_settings`, set `no_alert_for_skipped_runs` or `no_alert_for_canceled_runs` to true to silence those events. Each try sends messages. Set `alert_on_last_attempt` on a task to hear only its first start and final outcome. A repair begins a new round.
 
-Anyone who can view run 12 can read `GET /datawell/1/jobs/runs/12/messages`. Check there for delivery failures. Sent and failed messages stay for seven days.
+Anyone who can view run 12 can read `GET /datawell/1/jobs/runs/12/messages`. Check there for delivery failures. They are listed for seven days. Those to a destination go earlier if it is deleted.
 
 There are no schedules, duration alerts or job pages yet.

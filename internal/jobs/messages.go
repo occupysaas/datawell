@@ -48,8 +48,11 @@ func (s settings) recipients(key, result string, attempt int, again bool) (notif
 			return notifications.Failed, none
 		}
 	case "EXCLUDED", "UPSTREAM_FAILED", "UPSTREAM_CANCELED", "MAXIMUM_CONCURRENT_RUNS_REACHED":
-		if q.NoSkipped || e.NoSkipped {
+		if q.NoSkipped {
 			return notifications.Failed, none
+		}
+		if e.NoSkipped { // only about email
+			return notifications.Failed, recipients(nil, w.OnFailure)
 		}
 	}
 	if again && q.LastOnly {
@@ -70,8 +73,9 @@ func notify(ctx context.Context, tx pgx.Tx, id, step int64, result string, again
 	m := notifications.Run{RunID: id, At: time.Now()}
 	var s settings
 	var attempt int
-	err := tx.QueryRow(ctx, `SELECT j.job_id,j.name,j.settings,coalesce(t.key,''),coalesce(t.attempt,0)
- FROM job_runs r JOIN jobs j USING(job_id) LEFT JOIN job_steps t ON t.id=$2 AND t.run_id=r.id WHERE r.id=$1`, id, step).Scan(&m.JobID, &m.JobName, &s, &m.Step, &attempt)
+	var submitted bool
+	err := tx.QueryRow(ctx, `SELECT j.job_id,j.submitted,j.name,j.settings,coalesce(t.key,''),coalesce(t.attempt,0)
+ FROM job_runs r JOIN jobs j USING(job_id) LEFT JOIN job_steps t ON t.id=$2 AND t.run_id=r.id WHERE r.id=$1`, id, step).Scan(&m.JobID, &submitted, &m.JobName, &s, &m.Step, &attempt)
 	if err != nil {
 		return err
 	}
@@ -82,6 +86,9 @@ func notify(ctx context.Context, tx pgx.Tx, id, step int64, result string, again
 	m.Event = event
 	m.JobPath = fmt.Sprintf("/jobs/%d", m.JobID)
 	m.Path = fmt.Sprintf("%s/runs/%d", m.JobPath, id)
+	if submitted { // its job is only ours
+		m.JobID, m.JobPath, m.Path = 0, "", ""
+	}
 	err = pgx.BeginFunc(ctx, tx, func(inner pgx.Tx) error { return notifications.Queue(ctx, inner, m, to) })
 	if err == nil || transactionFailed(ctx, tx, err) {
 		return err
@@ -100,6 +107,9 @@ func notify(ctx context.Context, tx pgx.Tx, id, step int64, result string, again
 	if transactionFailed(ctx, tx, err) {
 		return err
 	}
+	if err != nil {
+		slog.Error("could not note that job messages weren't queued", "run", id, "event", event)
+	}
 	return nil
 }
 
@@ -108,16 +118,22 @@ func transactionFailed(ctx context.Context, tx pgx.Tx, err error) bool {
 	return ctx.Err() != nil || tx.Conn().IsClosed() || tx.Conn().PgConn().TxStatus() != 'T' || errors.As(err, &pg) && (strings.HasPrefix(pg.Code, "40") || strings.HasPrefix(pg.Code, "08"))
 }
 
+// messages tells how sending went. An address of a destination is never told, nor that
+// someone who is named directly is in one.
 func messages(ctx context.Context, tx pgx.Tx, id int64) (map[string]any, error) {
 	rows, err := tx.Query(ctx, `SELECT event,step,happened_at AS "when",
  CASE WHEN done_at IS NULL THEN 'waiting' WHEN problem='' THEN 'sent' ELSE 'failed' END AS status,
- CASE WHEN direct THEN address ELSE '' END AS address,
- ARRAY(SELECT name FROM notification_destinations d WHERE d.destination_id=n.destination_id OR d.destination_id=ANY(n.through) ORDER BY name) AS destinations
- FROM notifications n WHERE run_id=$1
+ address,'' AS destination
+ FROM notifications WHERE run_id=$1 AND direct
+ UNION ALL SELECT event,step,happened_at,
+ CASE WHEN bool_or(done_at IS NULL) THEN 'waiting' WHEN bool_or(problem<>'') THEN 'failed' ELSE 'sent' END,
+ '',d.name
+ FROM notifications n JOIN notification_destinations d ON d.destination_id=n.destination_id OR d.destination_id=ANY(n.through)
+ WHERE run_id=$1 GROUP BY event,step,happened_at,d.destination_id,d.name
  UNION ALL SELECT event,step,happened_at,'unqueued',address,
- ARRAY(SELECT name FROM notification_destinations d WHERE d.destination_id=f.destination_id)
+ coalesce((SELECT name FROM notification_destinations d WHERE d.destination_id=f.destination_id),'')
  FROM job_message_failures f WHERE run_id=$1
- ORDER BY 3,2,5,6`, id)
+ ORDER BY 3,2,1,5,6`, id)
 	if err != nil {
 		return nil, err
 	}

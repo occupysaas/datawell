@@ -5139,7 +5139,7 @@
           "when",
           "status",
           "address",
-          "destinations"
+          "destination"
         ],
         "properties": {
           "event": {
@@ -5164,11 +5164,8 @@
           "address": {
             "type": "string"
           },
-          "destinations": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
+          "destination": {
+            "type": "string"
           }
         }
       },
