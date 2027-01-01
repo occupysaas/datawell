@@ -19,7 +19,9 @@ for name, want in {"Privileged": False, "ReadonlyRootfs": True, "CapDrop": ["ALL
     check(name, host[name], want)
 for name in ("CapAdd", "Devices", "DeviceRequests", "Binds", "VolumesFrom", "PortBindings"):
     check(name, host.get(name) or None, None)
-check("mounts", c["Mounts"], [])
+own = c["Config"]["Labels"]["com.occupysaas.datawell.environment"]
+check("mounts", [(m["Type"], m["Destination"], m["RW"]) for m in c["Mounts"]], [("volume", "/packages", False)])
+check("the part of the volume", [(m["Target"], m.get("ReadOnly"), m["VolumeOptions"]["Subpath"]) for m in host["Mounts"]], [("/packages", True, "env/" + own)])
 check("temporary folders", host["Tmpfs"], {"/tmp": "rw,exec,nosuid,nodev,mode=1777,size=1024m"})
 check("the number of networks", len(c["NetworkSettings"]["Networks"]), 1)
 check("no-new-privileges", any("no-new-privileges" in o for o in host["SecurityOpt"]), True)

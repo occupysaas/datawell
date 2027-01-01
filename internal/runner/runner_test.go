@@ -250,6 +250,105 @@ func setup(t *testing.T, most int) (*fakeDocker, *Runner, Client) {
 	return f, r, Client{Socket: serve("r", r.Handler())}
 }
 
+// withPackages gives a runner a volume for packages.
+func withPackages(t *testing.T, r *Runner) string {
+	t.Helper()
+	folder := t.TempDir()
+	root, err := os.OpenRoot(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { root.Close() })
+	r.Packages, r.PackagesFolder, r.packages = "main_packages", folder, root
+	return folder
+}
+
+func TestAnEnvironmentSeesOnlyItsOwnPackages(t *testing.T) {
+	f, r, client := setup(t, 5)
+	folder := withPackages(t, r)
+	start := func(id string) {
+		t.Helper()
+		if _, err := client.Start(t.Context(), id, "small"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start("ada")
+	start("ben")
+	_, ada := f.environment("ada")
+	want := []any{map[string]any{"Type": "volume", "Source": "main_packages", "Target": "/packages", "ReadOnly": true,
+		"VolumeOptions": map[string]any{"NoCopy": true, "Subpath": "env/ada"}}}
+	if got := ada.made["HostConfig"].(map[string]any)["Mounts"]; !reflect.DeepEqual(got, want) {
+		t.Errorf("it gets %v", got)
+	}
+	own := func(id string) string { return filepath.Join(folder, "env", id) }
+	if at, err := os.Stat(own("ada")); err != nil || at.Mode().Perm() != 0o777 {
+		t.Errorf("the package service can't fill it: %v %v", at, err)
+	}
+	outside := filepath.Join(t.TempDir(), "outside")
+	if err := errors.Join(os.Mkdir(outside, 0o755), os.WriteFile(filepath.Join(outside, "kept"), nil, 0o600),
+		os.Mkdir(filepath.Join(own("ada"), "set"), 0o755), os.WriteFile(filepath.Join(own("ada"), "set", "lamp.py"), nil, 0o600),
+		os.Symlink(outside, filepath.Join(own("ada"), "out")), os.WriteFile(filepath.Join(own("ben"), "lamp.py"), nil, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+
+	// One that runs keeps its packages, and a new one of the same name has none.
+	start("ada")
+	if _, err := os.Stat(filepath.Join(own("ada"), "set", "lamp.py")); err != nil {
+		t.Error("asking again for one that runs took its packages:", err)
+	}
+	ada.state = "exited"
+	start("ada")
+	if left, err := os.ReadDir(own("ada")); err != nil || len(left) != 0 {
+		t.Errorf("a new environment begins with %v, %v", left, err)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "kept")); err != nil {
+		t.Error("removing followed a link:", err)
+	}
+
+	if err := client.Stop(t.Context(), "ada"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(own("ada")); !errors.Is(err, os.ErrNotExist) {
+		t.Error("its packages stay after it has gone:", err)
+	}
+	// Left by a runner that ended in between, also as a link.
+	if err := errors.Join(os.Mkdir(own("gone"), 0o777), os.Symlink(outside, own("link"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Tidy(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	left, _ := os.ReadDir(filepath.Join(folder, "env"))
+	if len(left) != 1 || left[0].Name() != "ben" {
+		t.Errorf("tidying leaves %v", left)
+	}
+	if _, err := os.Stat(filepath.Join(own("ben"), "lamp.py")); err != nil {
+		t.Error("tidying took the packages of one that runs:", err)
+	}
+	if old, _ := os.ReadDir(filepath.Join(folder, "trash")); len(old) != 4 { // two of ada's
+		t.Errorf("moved aside: %v", old)
+	}
+	for range 2 {
+		if err := r.Empty(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if old, _ := os.ReadDir(filepath.Join(folder, "trash")); len(old) != 0 {
+		t.Errorf("emptying leaves %v", old)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "kept")); err != nil {
+		t.Error("tidying followed a link:", err)
+	}
+
+	f.failStart = true
+	if _, err := client.Start(t.Context(), "cleo", "small"); err == nil {
+		t.Error("a failed start gave no error")
+	}
+	if _, err := os.Lstat(own("cleo")); !errors.Is(err, os.ErrNotExist) {
+		t.Error("a failed start leaves its folder:", err)
+	}
+}
+
 func (f *fakeDocker) environment(id string) (string, *fakeContainer) {
 	for key, c := range f.containers {
 		if c.labels[environmentLabel] == id {

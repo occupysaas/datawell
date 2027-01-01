@@ -50,13 +50,15 @@ func run() error {
 		return fmt.Errorf("DATAWELL_RUNNER_MEMORY, in MB: %w", err)
 	}
 	r, err := runner.New(ctx, runner.Config{
-		Docker:  setting("DOCKER", "/var/run/docker.sock"),
-		Install: setting("INSTALL", "main"),
-		Image:   setting("IMAGE", ""),
-		Runtime: setting("RUNTIME", ""),
-		Range:   addresses,
-		Max:     most,
-		Memory:  memory,
+		Docker:         setting("DOCKER", "/var/run/docker.sock"),
+		Install:        setting("INSTALL", "main"),
+		Image:          setting("IMAGE", ""),
+		Runtime:        setting("RUNTIME", ""),
+		Range:          addresses,
+		Max:            most,
+		Memory:         memory,
+		Packages:       setting("PACKAGES", ""),
+		PackagesFolder: setting("PACKAGES_FOLDER", ""),
 	})
 	if err != nil {
 		return err
@@ -88,6 +90,17 @@ func run() error {
 				// Environments go on. The next runner finds them again.
 				_ = server.Close()
 				return
+			case <-time.After(5 * time.Second):
+			}
+		}
+	}()
+	go func() {
+		for ctx.Err() == nil {
+			if err := r.Empty(); err != nil {
+				slog.Error("removing old packages failed", "error", err)
+			}
+			select {
+			case <-ctx.Done():
 			case <-time.After(5 * time.Second):
 			}
 		}
