@@ -183,13 +183,18 @@ The [design](../superpowers/specs/2027-01-01-j1-jobs-runs-design.md) says why.
 | `jobs/update` | `tasks` and `job_clusters` are merged by their keys, and every other field is replaced. `fields_to_remove` is applied first. |
 | `CAN_EDIT` | Refused. It would be the same as `CAN_MANAGE`. |
 | `max_concurrent_runs` | 1 if it's left out. |
-| `max_retries` | 0 to 20. There are no endless retries. |
+| `max_retries` | Settings accept 0 to 20. Starting a run with retries is still refused. |
 | `new_cluster`, `job_clusters` | All tasks of a run share one environment, so the sizes must be the same. |
 | `{{...}}` in parameters | `job.id`, `job.run_id`, `job.parameters.NAME` and `task.name`. Others are refused. |
 | Any other field | Refused by name, so that nobody believes that it works. A field that comes twice is refused too. |
-| Starting a notebook job | A caller can reuse an `idempotency_token` for the same job, even after deleting the run. A full job skips the run or queues it for up to 48 hours. |
+| Starting a job | A caller can reuse an `idempotency_token` for the same job, even after deleting the run. A full job skips the run or queues it for up to 48 hours. |
 | Parameters | `notebook_params` replace matching base values. Job parameters take precedence. Substitute references once. |
 | `run_if` | Roots always run. Ignore skipped predecessors unless all were skipped, in which case skip the task. A cancellation or timeout counts as failure. Up to four tasks run at once. |
 | Unknown outcome | After loss of a holder, end its private environment before continuing. Fail tasks that had started and avoid their existing clusters for the rest of this run. |
 | `jobs/delete` while a run is active | Deletes the run too. What it does stops within about 15 seconds, and its environment ends. |
 | Results | `run_page_url` is empty. Notebook exit text is limited to 1 MiB. A failed task with only successful final tasks gives `SUCCESS_WITH_FAILURES`. |
+| Confirmed sources | A later save by the account counts only for the same object. Files and notebooks also match by content hash on that object. Saved queries match by version. |
+| Python files | Execute as `__main__` in a separate Python with the basename first in `sys.argv`. An empty or zero exit succeeds. Task packages need exact versions. |
+| SQL tasks | All statements of a file share one session, so a temporary view stays for the next. The warehouse and copied text appear in `sql_output`. A successful file also shows its last table in `file_output.query_result`. Null cells omit `string_value`. No statement links or lookup keys are issued. |
+| `runs/export` | `CODE` and `ALL` give the same self-contained HTML up to 50 MiB. HTML results appear as text. Choose a single notebook task. |
+| `runs/submit` | The caller, administrators and accounts granted access at submission see a `SUBMIT_RUN`. It has no public job ID. Its access and definition are fixed. The token belongs to the caller and lasts 60 days after the run ends. |

@@ -125,7 +125,7 @@ curl -sS --fail -b "$work/ada" -H 'Content-Type: application/json' --data "{\"cl
 same "after a restart it has both" "$(cell 'import humanize, six
 print(six.__version__, "x" in globals())')" '["SUCCEEDED","1.17.0 False\n"]'
 api ada 2.1/clusters/permanent-delete "{\"cluster_id\":\"$id\"}" >/dev/null
-echo "One job writes a table and reads it in another Python"
+echo "One job checks a table in a notebook, a Python file and SQL"
 job_notebook() {
 	api ada 2.0/workspace/import "$(jq -nc --arg name "$1" --arg code "$2" \
 		'{path: ("/Users/ada@example.com/" + $name), format:"SOURCE", language:"PYTHON", content:($code | @base64)}')" >/dev/null
@@ -133,18 +133,34 @@ job_notebook() {
 job_notebook write 'n = int(dbutils.widgets.get("count"))
 spark.range(n).write.saveAsTable("main.bike_shop.job_rows")'
 job_notebook read 'dbutils.notebook.exit(spark.table("main.bike_shop.job_rows").count())'
+job_file() {
+	api ada 2.0/workspace/import "$(jq -nc --arg name "$1" --arg code "$2" \
+		'{path: ("/Users/ada@example.com/" + $name), format:"RAW", content:($code | @base64)}')" >/dev/null
+}
+job_file check.py 'import sys
+assert spark.table("main.bike_shop.job_rows").count() == int(sys.argv[1])
+print("checked")
+sys.exit(0)'
+job_file count.sql 'CREATE TEMPORARY VIEW few AS SELECT * FROM main.bike_shop.job_rows; SELECT count(*) FROM few WHERE id < CAST(:count AS BIGINT)'
+warehouse=$(api ada 2.0/sql/warehouses | jq -er '.warehouses[0].id')
 job=$(api ada 2.2/jobs/create '{"parameters":[{"name":"count","default":"1"}],"tasks":[
 	{"task_key":"write","notebook_task":{"notebook_path":"/Users/ada@example.com/write"}},
-	{"task_key":"read","depends_on":[{"task_key":"write"}],"notebook_task":{"notebook_path":"/Users/ada@example.com/read"}}]}' | jq -r .job_id)
+	{"task_key":"python","depends_on":[{"task_key":"write"}],"spark_python_task":{"python_file":"/Users/ada@example.com/check.py","parameters":["{{job.parameters.count}}"]}},
+	{"task_key":"sql","depends_on":[{"task_key":"python"}],"sql_task":{"warehouse_id":"'"$warehouse"'","file":{"path":"/Users/ada@example.com/count.sql"}}},
+	{"task_key":"read","depends_on":[{"task_key":"sql"}],"notebook_task":{"notebook_path":"/Users/ada@example.com/read"}}]}' | jq -r .job_id)
 run=$(api ada 2.2/jobs/run-now "{\"job_id\":$job,\"job_parameters\":{\"count\":\"13\"}}" | jq -r .run_id)
 for _ in $(seq 240); do
 	said=$(api ada "2.2/jobs/runs/get?run_id=$run")
 	if jq -e '.state.result_state' <<<"$said" >/dev/null; then break; fi
 	sleep 1
 done
-same "both tasks succeeded" "$(jq -r .state.result_state <<<"$said")" SUCCESS
+same "all four tasks succeeded" "$(jq -r .state.result_state <<<"$said")" SUCCESS
+task=$(jq -r '.tasks[] | select(.task_key == "python") | .run_id' <<<"$said")
+same "Python checked the rows" "$(api ada "2.2/jobs/runs/get-output?run_id=$task" | jq -r .logs)" checked
+task=$(jq -r '.tasks[] | select(.task_key == "sql") | .run_id' <<<"$said")
+same "SQL counted the rows" "$(api ada "2.2/jobs/runs/get-output?run_id=$task" | jq -r '.sql_output.file_output.query_result.rows[0].values[0].string_value')" 13
 task=$(jq -r '.tasks[] | select(.task_key == "read") | .run_id' <<<"$said")
-same "the second saw the requested rows" "$(api ada "2.2/jobs/runs/get-output?run_id=$task" | jq -r .notebook_output.result)" 13
+same "the last notebook saw the requested rows" "$(api ada "2.2/jobs/runs/get-output?run_id=$task" | jq -r .notebook_output.result)" 13
 
 
 echo "Stopping keeps the data"

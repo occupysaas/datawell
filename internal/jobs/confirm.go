@@ -45,7 +45,7 @@ func confirm(ctx context.Context, tx pgx.Tx, job, account int64, s settings, mus
 		keys = append(keys, t.Key)
 		if _, err := tx.Exec(ctx, `INSERT INTO job_sources (job_id, task_key, kind, object_id, version, content_hash)
 			VALUES ($1, $2, $3, $4, $5, (SELECT content_hash FROM workspace_versions
-				WHERE object_id = (CASE WHEN $3::text = 'notebooks' THEN $4::text END)::bigint AND version = $5))
+				WHERE object_id = (CASE WHEN $3::text IN ('notebooks','files') THEN $4::text END)::bigint AND version = $5))
 			ON CONFLICT (job_id, task_key) DO UPDATE SET kind = excluded.kind, object_id = excluded.object_id, version = excluded.version, content_hash = excluded.content_hash`,
 			job, t.Key, found.Kind, found.ID, found.Version); err != nil {
 			return err

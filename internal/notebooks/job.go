@@ -10,20 +10,23 @@ import (
 // Patience is how long a holder can go without its database.
 const Patience = 45 * time.Second
 
-// RunNotebook gives a step its own Python. Store a cell before starting the next.
-func (s *Service) RunNotebook(ctx context.Context, person int64, cluster, language string, content []byte, parameters map[string]string, save func(int, []Output) error) error {
-	var doc struct {
-		Cells []struct {
-			Kind   string `json:"cell_type"`
-			Source []string
-		}
+// RunStep gives a step its own Python and runs a notebook in it or, when argv is set, one
+// Python file. A cell's results are saved before the next one starts.
+func (s *Service) RunStep(ctx context.Context, person int64, cluster, language string, content []byte, parameters map[string]string, argv, packages []string, save func(int, []Output) error) error {
+	type cell struct {
+		Kind   string `json:"cell_type"`
+		Source []string
 	}
-	if err := json.Unmarshal(content, &doc); err != nil {
+	var doc struct{ Cells []cell }
+	if len(argv) > 0 {
+		language = "FILE"
+		doc.Cells = []cell{{Kind: "code", Source: []string{string(content)}}}
+	} else if err := json.Unmarshal(content, &doc); err != nil {
 		return problem("The notebook could not be read.")
 	}
 	quick := usual
 	quick.grace = 3 * time.Second // a job that is cancelled ends within about 10 seconds
-	h := &held{Service: s, pace: quick, person: person, cluster: cluster, job: true, parameters: parameters}
+	h := &held{Service: s, pace: quick, person: person, cluster: cluster, job: true, argv: argv, own: packages, parameters: parameters}
 	defer func() {
 		if h.python != nil {
 			h.python.Close()
@@ -48,7 +51,7 @@ func (s *Service) RunNotebook(ctx context.Context, person int64, cluster, langua
 			}
 			continue
 		}
-		if strings.TrimSpace(w.text) == "" {
+		if len(argv) == 0 && strings.TrimSpace(w.text) == "" {
 			continue
 		}
 		if h.environment == "" {
@@ -66,6 +69,14 @@ func (s *Service) RunNotebook(ctx context.Context, person int64, cluster, langua
 			return problem(explain(err))
 		}
 		if state != "SUCCEEDED" {
+			if len(argv) > 0 {
+				for _, o := range out.wait {
+					if o.Kind == "error" {
+						return problem(o.Name + ": " + o.Message)
+					}
+				}
+				return problem("The Python file failed.")
+			}
 			return problem("A notebook cell failed.")
 		}
 		for _, o := range out.wait {
@@ -83,4 +94,14 @@ func JobError(err error) string {
 		return string(e)
 	}
 	return ""
+}
+
+// JobTable applies the same limits and hides the same keys as a notebook cell.
+func JobTable(table Output, settings map[string]string) ([]Output, error) {
+	p := &Python{hidden: map[string]time.Time{}}
+	p.hide(settings)
+	var out []Output
+	filter := sieve{p: p, each: func(o Output) error { out = append(out, o); return nil }}
+	err := filter.take(message{Output: table})
+	return out, err
 }

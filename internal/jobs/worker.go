@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"maps"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,6 +35,8 @@ type run struct {
 func Tidy(ctx context.Context, s *notebooks.Service) error {
 	_, err := s.DB.Exec(ctx, `DELETE FROM job_tokens t WHERE ended<now()-interval '60 days' OR ended IS NULL AND NOT EXISTS(SELECT FROM job_runs WHERE id=t.run_id);
  DELETE FROM job_runs WHERE ended<now()-interval '60 days';
+ WITH gone AS (DELETE FROM jobs j WHERE submitted AND NOT EXISTS(SELECT FROM job_runs WHERE job_id=j.job_id) RETURNING job_id)
+ DELETE FROM objects USING gone WHERE kind='jobs' AND id=gone.job_id::text;
  WITH oldest AS (SELECT step,cell,sum(octet_length(data::text)) OVER(PARTITION BY job_id ORDER BY o.created DESC,step DESC,cell DESC) AS bytes
  FROM job_results o JOIN job_steps t ON t.id=o.step JOIN job_runs r ON r.id=t.run_id)
  DELETE FROM job_results o USING oldest a WHERE a.step=o.step AND a.cell=o.cell AND a.bytes>524288000`)
@@ -117,7 +120,7 @@ func (r *run) claim(ctx context.Context) (bool, error) {
 				return finish(ctx, tx, r.id, r.holder, 0, "MAXIMUM_CONCURRENT_RUNS_REACHED", "The run waited for 48 hours.")
 			}
 			r.config = j.Settings
-			// The savepoint discards partial copies if a later notebook isn't confirmed.
+			// The savepoint discards partial copies if a later source isn't confirmed.
 			err = pgx.BeginFunc(ctx, tx, func(inner pgx.Tx) error { return r.copySources(ctx, inner) })
 			var known *httpapi.Error
 			if errors.As(err, &known) {
@@ -172,39 +175,73 @@ func (r *run) copySources(ctx context.Context, tx pgx.Tx) error {
 		return err
 	}
 	for _, t := range r.config.Tasks {
-		src, err := workspace.Source(ctx, tx, r.account, t.Notebook.Path)
-		if err != nil {
-			return err
-		}
-		if src.Kind != "notebooks" || (src.Language != "PYTHON" && src.Language != "SQL") {
-			return bad("Can't run %s as a notebook.", t.Notebook.Path)
-		}
-		var confirmed bool
-		var by string
-		err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM job_sources s
- WHERE s.job_id=$1 AND s.task_key=$2 AND s.object_id=$3::bigint::text AND (s.version=$4 OR s.content_hash=(SELECT content_hash FROM workspace_versions WHERE object_id=$3 AND version=$4))),
- coalesce((SELECT coalesce(email::text,application_id::text,display_name) FROM users WHERE user_id=$5),'an unknown author')`, r.Job, t.Key, src.ID, src.Version, src.SavedBy).Scan(&confirmed, &by)
-		if err != nil {
-			return err
-		}
-		if !confirmed {
-			// Another notebook may have been moved there, with an older version by this account.
-			var same bool
-			if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM job_sources WHERE job_id=$1 AND task_key=$2 AND kind='notebooks' AND object_id=$3::bigint::text)", r.Job, t.Key, src.ID).Scan(&same); err != nil {
+		var src workspace.SourceVersion
+		var object, label string
+		var base, hash []byte
+		if t.SQL != nil && t.SQL.Query != nil {
+			found, err := t.find(ctx, tx, r.account)
+			if err != nil {
 				return err
 			}
-			if !same {
-				return bad("%s isn't the notebook that was there when the job was saved. Save the job again to confirm it.", t.Notebook.Path)
+			object, label = found.ID, found.ID
+			src.Kind, src.Version = found.Kind, found.Version
+			var statement string
+			if err := tx.QueryRow(ctx, `SELECT sql,modifier,json_build_object('catalog',catalog,'schema',schema,'parameters',parameters) FROM queries WHERE query_id=$1`, object).Scan(&statement, &src.SavedBy, &base); err != nil {
+				return err
 			}
+			src.Content = []byte(statement)
+		} else {
+			switch {
+			case t.Notebook != nil:
+				label = t.Notebook.Path
+			case t.Python != nil:
+				label = t.Python.File
+			default:
+				label = t.SQL.File.Path
+			}
+			var err error
+			src, err = workspace.Source(ctx, tx, r.account, label)
+			if err != nil {
+				return err
+			}
+			object = strconv.FormatInt(src.ID, 10)
+			if t.Notebook != nil && (src.Kind != "notebooks" || src.Language != "PYTHON" && src.Language != "SQL") {
+				return bad("Can't run %s as a notebook.", label)
+			}
+			if t.Notebook == nil && src.Kind != "files" {
+				return bad("Can't run %s as a file.", label)
+			}
+			if err = tx.QueryRow(ctx, "SELECT content_hash FROM workspace_versions WHERE object_id=$1 AND version=$2", src.ID, src.Version).Scan(&hash); err != nil {
+				return err
+			}
+		}
+		if err := r.allowed(ctx, tx, t, object); err != nil {
+			return err
+		}
+		var same, confirmed bool
+		var by string
+		err := tx.QueryRow(ctx, `SELECT coalesce(s.kind=$3 AND s.object_id=$4,false),
+ coalesce(s.version=$5 OR s.content_hash=$6,false),
+ coalesce(u.email::text,u.application_id::text,u.display_name,'an unknown author')
+ FROM (SELECT 1) x LEFT JOIN job_sources s ON s.job_id=$1 AND s.task_key=$2
+ LEFT JOIN users u ON u.user_id=$7`, r.Job, t.Key, src.Kind, object, src.Version, hash, src.SavedBy).Scan(&same, &confirmed, &by)
+		if err != nil {
+			return err
+		}
+		// A replacement at the same path may also have been saved by this account.
+		if !same {
+			return bad("%s isn't the same object the job confirmed. Save the job again to confirm it.", label)
+		}
+		if !confirmed {
 			allowed, err := decides(ctx, tx, src.SavedBy, r.account)
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
 			if !allowed {
-				return bad("%s was changed by %s. Save the job again to confirm it.", t.Notebook.Path, by)
+				return bad("%s was changed by %s. Save the job again to confirm it.", label, by)
 			}
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO job_steps(run_id,key,object_id,version,language,content) SELECT id,$3,$4,$5,$6,$7 FROM job_runs WHERE id=$1 AND holder=$2`, r.id, r.holder, t.Key, strconv.FormatInt(src.ID, 10), src.Version, src.Language, src.Content)
+		_, err = tx.Exec(ctx, `INSERT INTO job_steps(run_id,key,object_id,version,language,content,kind,content_hash,query_defaults) SELECT id,$3,$4,$5,$6,$7,$8,$9,$10 FROM job_runs WHERE id=$1 AND holder=$2`, r.id, r.holder, t.Key, object, src.Version, src.Language, src.Content, src.Kind, hash, base)
 		if err != nil {
 			return err
 		}
@@ -213,8 +250,24 @@ func (r *run) copySources(ctx context.Context, tx pgx.Tx) error {
 }
 
 func (r *run) allowed(ctx context.Context, db access.Querier, t task, object string) error {
-	if err := access.Check(ctx, db, r.account, "notebooks", object, compatible.IamPermissionLevelCANRUN); err != nil {
+	kind := "files"
+	if t.Notebook != nil {
+		kind = "notebooks"
+	} else if t.SQL != nil && t.SQL.Query != nil {
+		kind = "queries"
+		var live bool
+		if err := db.QueryRow(ctx, "SELECT EXISTS(SELECT FROM queries WHERE query_id=$1 AND trashed_at IS NULL)", object).Scan(&live); err != nil {
+			return err
+		}
+		if !live {
+			return bad("The saved query is no longer available.")
+		}
+	}
+	if err := access.Check(ctx, db, r.account, kind, object, compatible.IamPermissionLevelCANRUN); err != nil {
 		return err
+	}
+	if t.SQL != nil {
+		return compute.MayQuery(ctx, db, r.account, t.SQL.Warehouse)
 	}
 	if t.ExistingCluster != "" {
 		return compute.MayRunCode(ctx, db, r.account, t.ExistingCluster)
@@ -229,24 +282,33 @@ func (r *run) parameters(t task) map[string]string {
 	}
 	maps.Copy(values, r.Parameters)
 	out := map[string]string{}
-	maps.Copy(out, t.Notebook.Parameters)
-	maps.Copy(out, r.Notebook)
+	if t.SQL != nil {
+		maps.Copy(out, t.SQL.Parameters)
+	}
+	if t.Notebook != nil {
+		maps.Copy(out, t.Notebook.Parameters)
+		maps.Copy(out, r.Notebook)
+	}
 	for k, v := range out {
-		out[k] = filledIn.ReplaceAllStringFunc(v, func(m string) string {
-			key := m[2 : len(m)-2]
-			switch key {
-			case "job.id":
-				return strconv.FormatInt(r.Job, 10)
-			case "job.run_id":
-				return strconv.FormatInt(r.id, 10)
-			case "task.name":
-				return t.Key
-			}
-			return values[strings.TrimPrefix(key, "job.parameters.")]
-		})
+		out[k] = r.fill(t, v, values)
 	}
 	maps.Copy(out, values)
 	return out
+}
+
+func (r *run) fill(t task, v string, values map[string]string) string {
+	return filledIn.ReplaceAllStringFunc(v, func(m string) string {
+		key := m[2 : len(m)-2]
+		switch key {
+		case "job.id":
+			return strconv.FormatInt(r.Job, 10)
+		case "job.run_id":
+			return strconv.FormatInt(r.id, 10)
+		case "task.name":
+			return t.Key
+		}
+		return values[strings.TrimPrefix(key, "job.parameters.")]
+	})
 }
 
 // Hold takes one available run and waits for its tasks.
@@ -304,7 +366,7 @@ func Hold(parent context.Context, s *notebooks.Service, id int64) error {
 				}
 				if again {
 					for i, t := range items {
-						// No code could have reached Python before RUNNING.
+						// A task starts executing only after RUNNING.
 						if t.Phase == "STARTING" {
 							if _, err = tx.Exec(ctx, "UPDATE job_steps SET phase='PENDING' WHERE id=$3 AND EXISTS(SELECT FROM job_runs WHERE id=$1 AND holder=$2)", r.id, r.holder, t.ID); err != nil {
 								return err
@@ -498,14 +560,16 @@ func (r *run) execute(ctx context.Context, t step) error {
 	defer cancel(nil)
 	check := func() error {
 		return patiently(in, func(ctx context.Context) error {
-			var cancelled bool
-			if err := r.DB.QueryRow(ctx, "SELECT cancelled FROM job_runs WHERE id=$1 AND holder=$2 AND ended IS NULL", r.id, r.holder).Scan(&cancelled); err != nil {
-				return err
-			}
-			if cancelled {
-				return context.Canceled
-			}
-			return r.allowed(ctx, r.DB, d, t.Object)
+			return pgx.BeginTxFunc(ctx, r.DB, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+				var cancelled bool
+				if err := tx.QueryRow(ctx, "SELECT cancelled FROM job_runs WHERE id=$1 AND holder=$2 AND ended IS NULL", r.id, r.holder).Scan(&cancelled); err != nil {
+					return err
+				}
+				if cancelled {
+					return context.Canceled
+				}
+				return r.allowed(ctx, tx, d, t.Object)
+			})
 		})
 	}
 	go func() {
@@ -525,13 +589,18 @@ func (r *run) execute(ctx context.Context, t step) error {
 		if err := check(); err != nil {
 			return err
 		}
-		cluster, err := r.Compute.JobCluster(in, r.account, r.id, r.holder, d.ExistingCluster, r.size)
-		if err != nil {
-			return err
+		var cluster string
+		var err error
+		if d.SQL == nil {
+			cluster, err = r.Compute.JobCluster(in, r.account, r.id, r.holder, d.ExistingCluster, r.size)
+			if err != nil {
+				return err
+			}
 		}
+		var base defaults
 		var content []byte
 		var language string
-		if err = r.DB.QueryRow(in, "SELECT content,language FROM job_steps WHERE id=$1", t.ID).Scan(&content, &language); err != nil {
+		if err = r.DB.QueryRow(in, "SELECT content,language,coalesce(query_defaults,'{}'::json) FROM job_steps WHERE id=$1", t.ID).Scan(&content, &language, &base); err != nil {
 			return err
 		}
 		if err = check(); err != nil {
@@ -545,7 +614,7 @@ func (r *run) execute(ctx context.Context, t step) error {
 		if tag.RowsAffected() != 1 {
 			return context.Canceled
 		}
-		return r.RunNotebook(in, r.account, cluster, language, content, r.parameters(d), func(cell int, out []notebooks.Output) error {
+		save := func(cell int, out []notebooks.Output) error {
 			// Not with in: what a cancelled step showed is kept too.
 			return patiently(ctx, func(ctx context.Context) error {
 				tag, err := r.DB.Exec(ctx, `INSERT INTO job_results(step,cell,data) SELECT $3,$4,$5 FROM job_runs WHERE id=$1 AND holder=$2 AND ended IS NULL FOR SHARE
@@ -555,7 +624,22 @@ func (r *run) execute(ctx context.Context, t step) error {
 				}
 				return err
 			})
-		})
+		}
+		if d.SQL != nil {
+			return r.runSQL(in, d, string(content), base, check, save)
+		}
+		params := r.parameters(d)
+		var argv, packages []string
+		if d.Python != nil {
+			argv = []string{path.Base(d.Python.File)}
+			for _, v := range d.Python.Parameters {
+				argv = append(argv, r.fill(d, v, params))
+			}
+		}
+		for _, l := range d.Libraries {
+			packages = append(packages, l.PyPI.Package)
+		}
+		return r.RunStep(in, r.account, cluster, language, content, params, argv, packages, save)
 	}
 	err := work()
 	if cause := context.Cause(in); cause != nil {

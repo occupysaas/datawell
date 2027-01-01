@@ -112,7 +112,7 @@ func (s *Service) get(w http.ResponseWriter, r *http.Request, u auth.User) error
 		IsoLevel:   pgx.RepeatableRead,
 		AccessMode: pgx.ReadOnly,
 	}, func(tx pgx.Tx) error {
-		if err := Check(r.Context(), tx, u.ID, kind, id, manage); err != nil {
+		if err := permissionObject(r.Context(), tx, u.ID, kind, id); err != nil {
 			return err
 		}
 		var err error
@@ -306,7 +306,7 @@ func (s *Service) change(ctx context.Context, u auth.User, kind, id string, edit
 		if _, err := tx.Exec(ctx, "SELECT FROM objects WHERE kind = $1 AND id = $2 FOR UPDATE", kind, id); err != nil {
 			return err
 		}
-		if err := Check(ctx, tx, u.ID, kind, id, manage); err != nil {
+		if err := permissionObject(ctx, tx, u.ID, kind, id); err != nil {
 			return err
 		}
 		// /Shared permissions may only be changed by administrators, and everyone
@@ -469,7 +469,7 @@ func (s *Service) levels(w http.ResponseWriter, r *http.Request, u auth.User) er
 		IsoLevel:   pgx.RepeatableRead,
 		AccessMode: pgx.ReadOnly,
 	}, func(tx pgx.Tx) error {
-		if err := Check(r.Context(), tx, u.ID, kind, id, manage); err != nil {
+		if err := permissionObject(r.Context(), tx, u.ID, kind, id); err != nil {
 			return err
 		}
 		rows, err := tx.Query(r.Context(), "SELECT level FROM object_levels WHERE kind = $1 ORDER BY rank", kind)
@@ -488,4 +488,17 @@ func (s *Service) levels(w http.ResponseWriter, r *http.Request, u auth.User) er
 	}
 	httpapi.JSON(w, http.StatusOK, compatible.IamGetPermissionLevelsResponse{PermissionLevels: &list})
 	return nil
+}
+
+func permissionObject(ctx context.Context, tx pgx.Tx, person int64, kind, id string) error {
+	if kind == "jobs" {
+		var hidden bool
+		if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM jobs WHERE submitted AND job_id::text=$1)", id).Scan(&hidden); err != nil {
+			return err
+		}
+		if hidden {
+			return missing
+		}
+	}
+	return Check(ctx, tx, person, kind, id, manage)
 }

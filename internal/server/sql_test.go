@@ -38,6 +38,7 @@ const sqlPath = "/api/2.0/sql/"
 type pretendSpark struct {
 	connect.UnimplementedSparkConnectServiceServer
 	environment string
+	hanging     chan struct{}
 	mu          sync.Mutex
 	stops       map[string]chan struct{}
 }
@@ -52,7 +53,7 @@ func (p *pretendRunner) Dial(ctx context.Context, id string) (net.Conn, error) {
 	}
 	listener := bufconn.Listen(1 << 20)
 	server := grpc.NewServer()
-	connect.RegisterSparkConnectServiceServer(server, &pretendSpark{environment: id, stops: map[string]chan struct{}{}})
+	connect.RegisterSparkConnectServiceServer(server, &pretendSpark{environment: id, hanging: p.hanging, stops: map[string]chan struct{}{}})
 	go func() { _ = server.Serve(listener) }()
 	return listener.DialContext(ctx)
 }
@@ -107,6 +108,9 @@ func (p *pretendSpark) ExecutePlan(in *connect.ExecutePlanRequest, out connect.S
 	}
 	switch what, n, _ := strings.Cut(query, " "); what {
 	case "hang":
+		if p.hanging != nil {
+			p.hanging <- struct{}{}
+		}
 		select {
 		case <-p.stop(in.GetOperationId()):
 		case <-out.Context().Done():

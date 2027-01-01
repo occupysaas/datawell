@@ -293,3 +293,19 @@ func TestNothingStaysOfANotebook(t *testing.T) {
 		t.Error("a program that a cell started goes on")
 	}
 }
+
+func TestFileArgumentsAndExit(t *testing.T) {
+	p := newPython(t)
+	for _, code := range []string{"", "0", "7"} {
+		p.number++
+		p.send(map[string]any{"do": "run", "id": p.number, "argv": []string{"demo.py", "two words"}, "text": "import sys\nassert __name__=='__main__' and sys.argv==['demo.py','two words']\nsys.exit(" + code + ")"})
+		out, state := p.end()
+		if code == "7" {
+			if state != "failed" || len(out) != 1 || !strings.Contains(out[0].Trace, "demo.py\", line 3") || !strings.Contains(out[0].Message, "7") {
+				t.Fatalf("%s %+v", state, out)
+			}
+		} else if state != "ok" {
+			t.Fatalf("%s %+v", state, out)
+		}
+	}
+}

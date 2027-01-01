@@ -34,6 +34,7 @@ const (
 
 // Service runs notebooks.
 type Service struct {
+	DialSQL   func(context.Context, string) (net.Conn, error)
 	DB        *pgxpool.Pool
 	Auth      *auth.Service
 	Compute   *compute.Service

@@ -558,7 +558,7 @@ func TestNotebookStep(t *testing.T) {
 		content := fmt.Sprintf(`{"cells":[{"cell_type":"markdown","source":["ignored"]},{"cell_type":"code","source":["x = dbutils.widgets.get('a')"]},{"cell_type":"code","source":[%q]},{"cell_type":"code","source":["raise Exception()"]}]}`, tc.second)
 		count := 0
 		var result string
-		err := b.RunNotebook(t.Context(), b.mei.ID, "c", "PYTHON", []byte(content), map[string]string{"a": "yes"}, func(i int, outputs []Output) error {
+		err := b.RunStep(t.Context(), b.mei.ID, "c", "PYTHON", []byte(content), map[string]string{"a": "yes"}, nil, nil, func(i int, outputs []Output) error {
 			count++
 			for _, o := range outputs {
 				if o.Kind == "exit" {

@@ -21,6 +21,8 @@ import (
 
 // pretendRunner remembers what runs, and what it was asked for.
 type pretendRunner struct {
+	hanging chan struct{}
+
 	mu    sync.Mutex
 	env   map[string]runner.Environment
 	asked []string
