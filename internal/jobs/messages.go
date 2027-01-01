@@ -131,8 +131,9 @@ func messages(ctx context.Context, tx pgx.Tx, id int64) (map[string]any, error) 
  FROM notifications n JOIN notification_destinations d ON d.destination_id=n.destination_id OR d.destination_id=ANY(n.through)
  WHERE run_id=$1 GROUP BY event,step,happened_at,d.destination_id,d.name
  UNION ALL SELECT event,step,happened_at,'unqueued',address,
- coalesce((SELECT name FROM notification_destinations d WHERE d.destination_id=f.destination_id),'')
- FROM job_message_failures f WHERE run_id=$1
+ coalesce(d.name,'')
+ FROM job_message_failures f LEFT JOIN notification_destinations d USING(destination_id)
+ WHERE run_id=$1 AND (f.destination_id IS NULL OR d.name IS NOT NULL)
  ORDER BY 3,2,1,5,6`, id)
 	if err != nil {
 		return nil, err

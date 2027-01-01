@@ -681,16 +681,23 @@ func (r *run) execute(ctx context.Context, t step) error {
 		tried := false
 		err = patiently(in, func(ctx context.Context) error {
 			return pgx.BeginFunc(ctx, r.DB, func(tx pgx.Tx) error {
+				// First the run, so that an earlier commit whose answer was lost is over.
+				var cancelled bool
+				if err := tx.QueryRow(ctx, "SELECT cancelled FROM job_runs WHERE id=$1 AND holder=$2 AND ended IS NULL FOR UPDATE", r.id, r.holder).Scan(&cancelled); err != nil {
+					return err
+				}
+				if cancelled {
+					return context.Canceled
+				}
 				if tried { // only the answer may have been lost, and nobody else begins this step
-					err := tx.QueryRow(ctx, "SELECT coalesce(environment,'') FROM job_steps WHERE id=$3 AND phase='RUNNING' AND EXISTS(SELECT FROM job_runs WHERE id=$1 AND holder=$2 AND ended IS NULL FOR UPDATE)", r.id, r.holder, t.ID).Scan(&environment)
+					err := tx.QueryRow(ctx, "SELECT coalesce(environment,'') FROM job_steps WHERE id=$1 AND phase='RUNNING'", t.ID).Scan(&environment)
 					if !errors.Is(err, pgx.ErrNoRows) {
 						return err
 					}
 				}
 				tried = true
-				err := tx.QueryRow(ctx, `UPDATE job_steps SET phase='RUNNING',started=coalesce(started,now()),environment=(SELECT cluster_id||'-'||run FROM clusters WHERE cluster_id=$4) WHERE id=$3 AND phase='STARTING'
- AND EXISTS(SELECT FROM job_runs WHERE id=$1 AND holder=$2 AND NOT cancelled AND ended IS NULL FOR UPDATE)
- RETURNING coalesce(environment,'')`, r.id, r.holder, t.ID, cluster).Scan(&environment)
+				err := tx.QueryRow(ctx, `UPDATE job_steps SET phase='RUNNING',started=coalesce(started,now()),environment=(SELECT cluster_id||'-'||run FROM clusters WHERE cluster_id=$2)
+ WHERE id=$1 AND phase='STARTING' RETURNING coalesce(environment,'')`, t.ID, cluster).Scan(&environment)
 				if err != nil {
 					return err
 				}
