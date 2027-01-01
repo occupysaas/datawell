@@ -229,11 +229,13 @@ def main():
     later.conf.set("spark.sql.catalog.main.token", ada)
     rows = later.sql(f"SELECT (SELECT count(*) FROM mine), ({read})").collect()
     expect(tuple(rows[0]) == (5, 40), "with Ada's token the same session can, and keeps its views", rows)
-    came = []
-    long = "SELECT sum(amount + r.id % 7) FROM main.sales.orders CROSS JOIN range(0, 3000000000) r"
+    came, began = [], threading.Event()
+    later.registerProgressHandler(lambda stages, inflight_tasks, operation_id, done: inflight_tasks and began.set())
+    long = "SELECT sum(amount + r.id % 7) FROM main.sales.orders CROSS JOIN range(0, 1000000000) r"
     query = threading.Thread(target=lambda: came.append(later.sql(long).collect()[0][0]), daemon=True)
     query.start()
-    time.sleep(3)
+    expect(began.wait(60), "a long query of the table begins")
+    later.clearProgressHandlers()
     later.conf.set("spark.sql.catalog.main.token", token_of(ADA))
     expect(query.is_alive(), "the token changes while a query runs")
     query.join(240)
