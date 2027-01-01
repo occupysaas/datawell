@@ -210,12 +210,8 @@ func (s *Service) setTo(w http.ResponseWriter, r *http.Request, u auth.User, lis
 	kind, id := object(r)
 	out, err := s.change(ctx, u, kind, id, func(tx pgx.Tx) error {
 		if list != nil {
-			// First everyone who is named. Removing an account takes the account and then what
-			// it may do, and the other way around the two would wait for each other.
-			for _, entry := range *list {
-				if _, _, err := named(ctx, tx, entry); err != nil {
-					return err
-				}
+			if err := know(ctx, tx, *list); err != nil {
+				return err
 			}
 		}
 		if replace {
@@ -224,11 +220,7 @@ func (s *Service) setTo(w http.ResponseWriter, r *http.Request, u auth.User, lis
 			}
 		}
 		if list != nil {
-			for _, entry := range *list {
-				if err := grant(ctx, tx, kind, id, entry); err != nil {
-					return err
-				}
-			}
+			return give(ctx, tx, kind, id, *list)
 		}
 		return nil
 	})
@@ -237,6 +229,42 @@ func (s *Service) setTo(w http.ResponseWriter, r *http.Request, u auth.User, lis
 	}
 	httpapi.JSON(w, http.StatusOK, out)
 	return nil
+}
+
+// know locks everyone who is named. That comes first: removing an account takes the account
+// and then what it may do, and the other way around the two would wait for each other.
+func know(ctx context.Context, tx pgx.Tx, list []compatible.IamAccessControlRequest) error {
+	for _, entry := range list {
+		if _, _, err := named(ctx, tx, entry); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func give(ctx context.Context, tx pgx.Tx, kind, id string, list []compatible.IamAccessControlRequest) error {
+	for _, entry := range list {
+		if err := grant(ctx, tx, kind, id, entry); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// New records an object that tx makes: who owns it, with the best level that its kind has,
+// and who else may use it from the start.
+func New(ctx context.Context, tx pgx.Tx, kind, id string, person int64, list []compatible.IamAccessControlRequest) error {
+	if err := know(ctx, tx, list); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, "INSERT INTO objects (kind, id) VALUES ($1, $2)", kind, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO object_grants (kind, id, level, user_id)
+		SELECT $1, $2, level, $3 FROM object_levels WHERE kind = $1 ORDER BY rank DESC LIMIT 1`, kind, id, person); err != nil {
+		return err
+	}
+	return give(ctx, tx, kind, id, list)
 }
 
 // remove takes away what one person or group has, and leaves everyone else as they are.

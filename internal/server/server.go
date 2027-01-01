@@ -17,6 +17,7 @@ import (
 	"github.com/occupysaas/datawell/internal/catalog"
 	"github.com/occupysaas/datawell/internal/compute"
 	"github.com/occupysaas/datawell/internal/httpapi"
+	"github.com/occupysaas/datawell/internal/jobs"
 	"github.com/occupysaas/datawell/internal/libraries"
 	"github.com/occupysaas/datawell/internal/mail"
 	"github.com/occupysaas/datawell/internal/notebooks"
@@ -126,6 +127,7 @@ func New(c Config) (http.Handler, error) {
 	}
 	cells.Routes(mux)
 	(&workspace.Service{DB: c.DB, Auth: accounts}).Routes(mux)
+	(&jobs.Service{DB: c.DB, Auth: accounts}).Routes(mux)
 	(&catalog.Service{DB: c.DB, Auth: accounts, Client: c.Catalog}).Routes(mux)
 	if c.Catalog != nil && c.Catalog.Keys != nil {
 		c.Catalog.Keys.DiscoveryRoutes(mux, c.Catalog.Issuer)

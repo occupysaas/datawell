@@ -169,3 +169,21 @@ Where the [permitted sources](../../CLEAN_ROOM.md#permitted-sources) leave somet
 | Test messages | DataWell's own operation, for administrators. They wait in line like the others, but are tried only once. |
 | Someone named twice | One email. |
 | An address of an account that is turned off | No email. |
+
+## Jobs (J1)
+
+The [design](../superpowers/specs/2027-01-01-j1-jobs-runs-design.md) says why.
+
+| What | DataWell |
+|---|---|
+| Versions of the API | 2.1 and 2.2 give the same answers. A job has up to 100 tasks, so tasks never need pages. |
+| `run_as` | Always shown. Yourself, or a service account if you are an administrator. Never another person, for administrators too. |
+| Who changes what a job does | The person it runs as, or only an administrator if it runs as a service account. So a program that makes jobs as a service account needs one that is an administrator. This covers everything except name, description, tags, messages and access. Whoever else may manage the job takes it over with `jobs/reset`, all settings, and themselves as `run_as`. |
+| Notebooks, files and queries of a job | Each save by that account confirms the versions that they have then. What is missing, or what the account may not run, is refused for a new job, for a change of what it does, and when someone takes it over. Another save takes its confirmation away. |
+| `jobs/update` | `tasks` and `job_clusters` are merged by their keys, and every other field is replaced. `fields_to_remove` is applied first. |
+| `CAN_EDIT` | Refused. It would be the same as `CAN_MANAGE`. |
+| `max_concurrent_runs` | 1 if it's left out. |
+| `max_retries` | 0 to 20. There are no endless retries. |
+| `new_cluster`, `job_clusters` | All tasks of a run share one environment, so the sizes must be the same. |
+| `{{...}}` in parameters | `job.id`, `job.run_id`, `job.parameters.NAME` and `task.name`. Others are refused. |
+| Any other field | Refused by name, so that nobody believes that it works. A field that comes twice is refused too. |
