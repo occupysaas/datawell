@@ -19,6 +19,8 @@ interface File {
 export interface Cell {
   /** Only for the page: the file's own IDs can be missing. */
   key: number
+  /** Its name for the server: the file's own, or one that only this page knows. */
+  id: string
   text: string
   file: FileCell
 }
@@ -40,30 +42,32 @@ export function toBase64(text: string) {
   return btoa(bytes)
 }
 
+function cellOf(file: FileCell, id: string): Cell {
+  const key = ++keys
+  return { key, id: id || `${page}.${key}`, text: join(file.source), file }
+}
+
 export function readNotebook(json: string): Notebook {
   const file = JSON.parse(json) as File
-  return { file, cells: file.cells.map((cell) => ({ key: ++keys, text: join(cell.source), file: cell })) }
+  const ids = file.cells.map(({ id }) => (typeof id === 'string' && /^[\w-]{1,64}$/.test(id) ? id : ''))
+  const times = new Map<string, number>()
+  for (const id of ids) times.set(id, (times.get(id) ?? 0) + 1)
+  // An ID that is there twice never counts, also after one of the two is deleted.
+  return { file, cells: file.cells.map((cell, i) => cellOf(cell, times.get(ids[i]!) === 1 ? ids[i]! : '')) }
 }
 
 const touched = (cell: Cell) => cell.text !== join(cell.file.source)
 
-/** The file with the cells as they are now. A cell that wasn't touched stays exactly as it
- * was. The output of one that was goes, because another text made it. */
-export function writeNotebook({ file, cells }: Notebook) {
-  return JSON.stringify({ ...file, cells: cells.map((cell) => {
-    if (!touched(cell)) return cell.file
-    return { ...cell.file, source: cell.text, ...(cell.file.cell_type === 'code' && { outputs: [], execution_count: null }) }
-  }) })
+/** A cell as the file has it now. One that wasn't touched stays exactly as it was. The
+ * output of one that was goes, because another text made it. */
+export function writeCell(cell: Cell): FileCell {
+  if (!touched(cell)) return cell.file
+  return { ...cell.file, source: cell.text, ...(cell.file.cell_type === 'code' && { outputs: [], execution_count: null }) }
 }
+export const writeNotebook = ({ file, cells }: Notebook) => JSON.stringify({ ...file, cells: cells.map(writeCell) })
 
-/** The name of each cell for the server. Those of the file stay the same when it is opened
- * again. Without one, or if it is there twice, results are only known to this page. */
-export function cellIds({ cells }: Notebook) {
-  const ids = cells.map(({ file }) => (typeof file.id === 'string' && /^[\w-]{1,64}$/.test(file.id) ? file.id : ''))
-  const times = new Map<string, number>()
-  for (const id of ids) times.set(id, (times.get(id) ?? 0) + 1)
-  return cells.map(({ key }, i) => (ids[i] && times.get(ids[i]!) === 1 ? ids[i]! : `${page}.${key}`))
-}
+/** Whether the server can find this cell's results after the notebook was opened again. */
+export const lasting = (cell: Cell) => !cell.id.startsWith('page.')
 
 // The escape sign is what begins a colour in a terminal.
 const colours = new RegExp(`${String.fromCharCode(27)}\\[[0-9;?]*[ -/]*[@-~]`, 'g')
@@ -76,7 +80,7 @@ export function newCell(kind: 'code' | 'markdown', notebook: Notebook): Cell {
   // This works without HTTPS too, unlike randomUUID.
   if ((notebook.file.nbformat_minor ?? 0) >= 5) file.id = [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, '0')).join('')
   if (kind === 'code') Object.assign(file, { execution_count: null, outputs: [] })
-  return { key: ++keys, text: '', file }
+  return cellOf(file, typeof file.id === 'string' ? file.id : '')
 }
 
 const markers: Record<string, CellLanguage> = { '%python': 'PYTHON', '%sql': 'SQL', '%scala': 'SCALA', '%r': 'R', '%md': 'MARKDOWN', '%sh': 'SHELL' }

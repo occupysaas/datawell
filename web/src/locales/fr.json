@@ -255,6 +255,7 @@
   "notebooks.moveDown": "Descendre",
   "notebooks.moveUp": "Monter",
   "notebooks.nameWrong": "Saisissez un nom de 1 à 255 caractères, sans barre oblique (/).",
+  "notebooks.nameless": "Le fichier de ce notebook ne distingue pas toutes ses cellules. Leurs résultats sont perdus quand vous le fermez.",
   "notebooks.needsRestart": "Redémarrez Python pour utiliser ces paquets. Ses variables seront perdues.",
   "notebooks.noCluster": "Il vous faut un cluster pour l’exécuter. Un administrateur peut vous autoriser à en créer un.",
   "notebooks.noStart": "Le cluster n’a pas démarré. Réessayez plus tard ou demandez à un administrateur.",

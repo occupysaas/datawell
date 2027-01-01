@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { readMarkdown } from './markdown'
-import { cellIds, fromBase64, languageOf, newCell, outputs, plain, readNotebook, toBase64, writeNotebook } from './notebook'
+import { fromBase64, languageOf, lasting, newCell, outputs, plain, readNotebook, toBase64, writeCell, writeNotebook } from './notebook'
 
 const file = {
   nbformat: 4, nbformat_minor: 5, metadata: { custom: { kept: true } },
@@ -35,12 +35,12 @@ test('changing, moving and adding cells keeps everything else', () => {
 test('a cell keeps its name only if the file gives it one of its own', () => {
   const cells = ['a', 'b', 'b', undefined].map((id) => ({ cell_type: 'code', id, source: '' }))
   const notebook = readNotebook(JSON.stringify({ cells }))
-  const ids = cellIds(notebook)
-  expect(ids[0]).toBe('a')
-  expect(ids.slice(1).every((id) => id.startsWith('page.'))).toBe(true)
+  const ids = notebook.cells.map((cell) => cell.id)
+  expect(notebook.cells.map(lasting)).toEqual([true, false, false, false])
   expect(new Set(ids).size).toBe(4)
-  notebook.cells.reverse()
-  expect(cellIds(notebook)).toEqual(ids.reverse())
+  // The one that stays doesn't take over the results of the other.
+  notebook.cells.splice(1, 1)
+  expect(notebook.cells.map((cell) => cell.id)).toEqual([ids[0], ids[2], ids[3]])
 })
 
 test('the colours of a terminal are left out', () => {
@@ -71,4 +71,14 @@ test('Markdown becomes text in known elements, never HTML', () => {
     { as: 'pre', text: '# no heading' },
     { as: 'p', parts: [{ text: '<img src=x>' }] },
   ])
+})
+
+test('old output does not come back with an old text', () => {
+  const cell = readNotebook(JSON.stringify(file)).cells[1]!
+  const before = cell.text
+  cell.text = 'x'
+  cell.file = writeCell(cell) // as after saving
+  cell.text = before
+  expect(writeCell(cell)).toMatchObject({ source: before, outputs: [], execution_count: null })
+  expect(outputs(cell)).toEqual([])
 })

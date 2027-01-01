@@ -162,7 +162,7 @@ test('cells run, show what came out, and can be stopped', async ({ page }) => {
   const refused: string[] = []
   page.on('console', (message) => { if (/Content.Security.Policy/i.test(message.text())) refused.push(message.text()) })
   const path = `/Shared/Run ${unique()}`
-  const cells = ['print(1)', '# Words', '%sql SELECT 1', 'while True: pass'].map((source, i) => ({ cell_type: i === 1 ? 'markdown' : 'code', id: `c${i}`, metadata: {}, source, ...(i !== 1 && { execution_count: 1, outputs: i ? [] : [{ output_type: 'stream', name: 'stdout', text: 'from the file' }] }) }))
+  const cells = ['print(1)', '# Words', '%sql SELECT 1', 'while True: pass'].map((source, i) => ({ cell_type: i === 1 ? 'markdown' : 'code', id: i === 3 ? 'constructor' : `c${i}`, metadata: {}, source, ...(i !== 1 && { execution_count: 1, outputs: i ? [] : [{ output_type: 'stream', name: 'stdout', text: 'from the file' }] }) }))
   await open(page, '/')
   const email = (await (await page.request.get('/datawell/1/session')).json()).user.emailAddress
   expect((await page.request.post('/api/2.0/workspace/import', { data: { path, format: 'JUPYTER', language: 'PYTHON', content: Buffer.from(JSON.stringify({ nbformat: 4, nbformat_minor: 5, metadata: {}, cells })).toString('base64') } })).ok()).toBe(true)
@@ -172,11 +172,12 @@ test('cells run, show what came out, and can be stopped', async ({ page }) => {
   const made: string[] = []
   let cluster = ''
   let restarts = 0
+  let slow: Promise<void> | undefined
   const picture = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
   const shows: Record<string, { state: string; outputs: object[] }> = {
     c0: { state: 'SUCCEEDED', outputs: [{ kind: 'text', text: '\u001b[31m<b>one</b>\u001b[0m\n' }, { kind: 'picture', type: 'image/png', data: picture }, { kind: 'packages', packages: [{ name: 'six', version: '1.17.0', licence: 'MIT', kind: 'open' }], restart: true }] },
     c2: { state: 'SUCCEEDED', outputs: [{ kind: 'table', columns: [{ name: 'n', type: 'int' }], rows: Array.from({ length: 150 }, (_, i) => [i ? String(i) : null]), more: true }] },
-    c3: { state: 'RUNNING', outputs: [{ kind: 'text', text: 'begun' }] },
+    constructor: { state: 'RUNNING', outputs: [{ kind: 'text', text: 'begun' }] },
   }
   await page.route('**/api/2.1/clusters/*', async (route) => {
     const what = new URL(route.request().url()).pathname.split('/').pop()!
@@ -210,6 +211,7 @@ test('cells run, show what came out, and can be stopped', async ({ page }) => {
       expect(body.cluster_id).toBe('mine')
       const added = body.cells.map(({ cell, text }, i) => ({ run_id: runs.length + i + 1, cell, text, ...structuredClone(shows[cell]!) }))
       runs.push(...added)
+      await slow
       return route.fulfill({ json: { runs: added.map((one) => one.run_id) } })
     }
     const latest = new Map(runs.map((run) => [run.cell, run]))
@@ -234,7 +236,7 @@ test('cells run, show what came out, and can be stopped', async ({ page }) => {
   await expect(table.getByRole('row')).toHaveCount(101)
   await expect(notebook.getByRole('group', { name: 'Output of cell 4' }).getByText('begun')).toBeVisible()
   expect(made.filter((what) => what === 'create')).toHaveLength(1)
-  expect(runs.map((run) => run.cell)).toEqual(['c0', 'c2', 'c3']) // no text
+  expect(runs.map((run) => run.cell)).toEqual(['c0', 'c2', 'constructor']) // no text
 
   await notebook.getByRole('button', { name: 'Stop' }).click()
   await expect(notebook.getByRole('group', { name: 'Output of cell 4' }).getByText('Stopped')).toBeVisible()
@@ -250,6 +252,18 @@ test('cells run, show what came out, and can be stopped', async ({ page }) => {
   await page.keyboard.press('Control+Enter')
   await expect(first.getByText('the cell was changed since')).toHaveCount(0)
   expect(runs.at(-1)).toMatchObject({ cell: 'c0', text: 'print(1) # new' })
+
+  // Stopping also reaches a cell that is still on its way to the server.
+  let arrive = () => {}
+  slow = new Promise<void>((resolve) => (arrive = resolve))
+  const before = runs.length
+  await notebook.getByRole('button', { name: 'Run: Cell 4' }).click()
+  await expect.poll(() => runs.length).toBe(before + 1)
+  await notebook.getByRole('button', { name: 'Stop' }).click()
+  expect(runs.at(-1)!.state).toBe('RUNNING')
+  arrive()
+  await expect.poll(() => runs.at(-1)!.state).toBe('INTERRUPTED')
+  await expect(notebook.getByRole('group', { name: 'Output of cell 4' }).getByText('Stopped')).toBeVisible()
 
   // After opening it again, the results are still there.
   await notebook.getByRole('button', { name: 'Close' }).click()

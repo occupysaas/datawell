@@ -255,6 +255,7 @@
   "notebooks.moveDown": "Mover para baixo",
   "notebooks.moveUp": "Mover para cima",
   "notebooks.nameWrong": "Digite um nome de 1 a 255 caracteres, sem barra (/).",
+  "notebooks.nameless": "O arquivo deste notebook não diferencia todas as células. Os resultados delas são perdidos quando você o fecha.",
   "notebooks.needsRestart": "Reinicie o Python para usar estes pacotes. As variáveis serão perdidas.",
   "notebooks.noCluster": "Você precisa de um cluster para executar isto. Um administrador pode permitir que você crie um.",
   "notebooks.noStart": "O cluster não foi iniciado. Tente novamente mais tarde ou fale com um administrador.",

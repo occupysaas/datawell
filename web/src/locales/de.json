@@ -255,6 +255,7 @@
   "notebooks.moveDown": "Nach unten",
   "notebooks.moveUp": "Nach oben",
   "notebooks.nameWrong": "Geben Sie einen Namen mit 1 bis 255 Zeichen ohne Schrägstrich (/) ein.",
+  "notebooks.nameless": "Die Datei dieses Notebooks unterscheidet nicht alle Zellen. Deren Ergebnisse sind weg, wenn Sie es schließen.",
   "notebooks.needsRestart": "Starten Sie Python neu, um diese Pakete zu verwenden. Die Variablen gehen dabei verloren.",
   "notebooks.noCluster": "Zum Ausführen brauchen Sie einen Cluster. Ein Administrator kann Ihnen erlauben, einen zu erstellen.",
   "notebooks.noStart": "Der Cluster ist nicht gestartet. Versuchen Sie es später erneut oder fragen Sie einen Administrator.",

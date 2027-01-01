@@ -255,6 +255,7 @@
   "notebooks.moveDown": "Move down",
   "notebooks.moveUp": "Move up",
   "notebooks.nameWrong": "Enter a name of 1 to 255 characters, without a slash (/).",
+  "notebooks.nameless": "This notebook’s file doesn’t tell all its cells apart. Their results are gone when you close it.",
   "notebooks.needsRestart": "Restart Python to use these packages. Its variables will be gone.",
   "notebooks.noCluster": "You need a cluster to run this. An administrator can allow you to create one.",
   "notebooks.noStart": "The cluster didn’t start. Try again later, or ask an administrator.",
