@@ -304,3 +304,19 @@ test('cells run, show what came out, and can be stopped', async ({ page }) => {
   await expect(notebook.getByRole('group', { name: 'Output of cell 3' }).getByText('There are more.')).toBeVisible()
   expect(refused).toEqual([])
 })
+
+test('a workspace file opens read-only', async ({ page }) => {
+  await open(page, '/')
+  const name = `report-${unique()}.sql`
+  const path = `/Shared/${name}`
+  const content = Buffer.from('select 42\r\n').toString('base64')
+  expect((await page.request.post('/api/2.0/workspace/import', { data: { path, format: 'RAW', content } })).ok()).toBe(true)
+  await open(page, '/notebooks?path=/Shared')
+  const row = page.getByRole('listitem').filter({ hasText: name })
+  await expect(row).toContainText('File')
+  await row.getByRole('link', { name }).click()
+  const dialog = page.getByRole('dialog', { name })
+  await expect(dialog.getByRole('textbox')).toHaveAttribute('aria-readonly', 'true')
+  await expect(dialog.getByRole('textbox')).toContainText('select 42')
+  await expect(dialog.getByRole('button', { name: 'Run all' })).toHaveCount(0)
+})

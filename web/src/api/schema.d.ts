@@ -810,7 +810,7 @@ export interface components {
         /** @enum {string} */
         WorkspaceLanguage: "PYTHON" | "SQL" | "SCALA" | "R";
         /** @enum {string} */
-        WorkspaceObjectKind: "directories" | "notebooks";
+        WorkspaceObjectKind: "directories" | "notebooks" | "files";
         WorkspaceObject: {
             /** Format: int64 */
             objectId: number;

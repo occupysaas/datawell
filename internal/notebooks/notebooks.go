@@ -141,14 +141,14 @@ func (s *Service) run(w http.ResponseWriter, r *http.Request, u auth.User) error
 	if err := in.check(); err != nil {
 		return err
 	}
-	if s.Dial == nil {
-		return bad("Running code isn't set up on this server.")
-	}
 	ctx, fresh, runs := r.Context(), "", []int64{}
 	var id int64
 	if err := pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
 		if id, err = notebook(r, tx, u, compatible.IamPermissionLevelCANRUN); err != nil {
 			return err
+		}
+		if s.Dial == nil {
+			return bad("Running code isn't set up on this server.")
 		}
 		if err := may(ctx, tx, u.ID, id, in.Cluster); err != nil {
 			return err
@@ -364,14 +364,14 @@ func (s *Service) restart(w http.ResponseWriter, r *http.Request, u auth.User) e
 	if err != nil {
 		return err
 	}
-	if s.Dial == nil {
-		return bad("Running code isn't set up on this server.")
-	}
 	ctx, fresh := r.Context(), ""
 	if err := pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
 		id, err := notebook(r, tx, u, compatible.IamPermissionLevelCANRUN)
 		if err != nil {
 			return err
+		}
+		if s.Dial == nil {
+			return bad("Running code isn't set up on this server.")
 		}
 		if err := may(ctx, tx, u.ID, id, in.Cluster); err != nil {
 			return err

@@ -18,10 +18,11 @@ import PageHeader from '../ui/PageHeader.vue'
 import SelectInput from '../ui/SelectInput.vue'
 import TextInput from '../ui/TextInput.vue'
 import type { Language } from './notebook'
+import FileDialog from './FileDialog.vue'
 import NotebookDialog from './NotebookDialog.vue'
 
-// Folders and notebooks. The folder is in the address, and so is an open notebook.
-interface Entry { id: number; path: string; name: string; folder: boolean; language?: string; modified?: string }
+// The address includes the folder and any open notebook or file.
+interface Entry { id: number; path: string; name: string; folder: boolean; file: boolean; language?: string; modified?: string }
 const { t } = useI18n()
 const { formatTime } = useDates()
 const route = useRoute()
@@ -33,7 +34,7 @@ const inside = (folder: string, name: string) => `${folder === '/' ? '' : folder
 const asked = computed(() => (typeof route.query.path === 'string' && route.query.path.startsWith('/') ? route.query.path : '/'))
 const opened = computed(() => (route.params.open ? asked.value : ''))
 const folder = computed(() => (opened.value ? parentOf(opened.value) : asked.value))
-const to = (path: string, isFolder = true) => ({ path: isFolder ? '/notebooks' : '/notebooks/open', query: path === '/' ? {} : { path } })
+const to = (path: string, isFolder = true, file = false) => ({ path: isFolder ? '/notebooks' : file ? '/notebooks/file' : '/notebooks/open', query: path === '/' ? {} : { path } })
 const crumbs = computed(() => folder.value.split('/').filter(Boolean).map((name, i, all) => ({ name, path: `/${all.slice(0, i + 1).join('/')}` })))
 // These are always there.
 const fixed = (entry: Entry) => folder.value === '/' || parentOf(entry.path) === '/Users'
@@ -45,7 +46,7 @@ const problem = ref<'missing' | 'failed'>()
 const start = ref(0)
 const languages = { PYTHON: 'Python', SQL: 'SQL', SCALA: 'Scala', R: 'R' }
 const fromList = (o: CompatibleSchemas['WorkspaceObjectInfo']): Entry => ({
-  id: Number(o.object_id), path: o.path ?? '', name: nameOf(o.path ?? ''), folder: o.object_type === 'DIRECTORY',
+  id: Number(o.object_id), path: o.path ?? '', name: nameOf(o.path ?? ''), folder: o.object_type === 'DIRECTORY', file: o.object_type === 'FILE',
   language: o.language && languages[o.language], modified: o.modified_at ? new Date(Number(o.modified_at)).toISOString() : undefined,
 })
 let latest = 0
@@ -60,7 +61,7 @@ async function load() {
     if (mine !== latest) return
     problem.value = found.data ? undefined : found.response.status === 404 ? 'missing' : 'failed'
     entries.value = (found.data?.objects ?? []).map(fromList).sort((a, b) => Number(b.folder) - Number(a.folder) || collator.value.compare(a.name, b.name))
-    shared.value = (others?.data?.objects ?? []).map((o) => ({ id: o.objectId, path: o.path, name: o.name, folder: o.kind === 'directories', language: o.language && languages[o.language], modified: o.modifiedAt }))
+    shared.value = (others?.data?.objects ?? []).map((o) => ({ id: o.objectId, path: o.path, name: o.name, folder: o.kind === 'directories', file: o.kind === 'files', language: o.language && languages[o.language], modified: o.modifiedAt }))
     start.value = Math.min(start.value, Math.max(0, Math.ceil(entries.value.length / size) - 1) * size)
   } catch {
     if (mine === latest) problem.value = 'failed'
@@ -181,10 +182,10 @@ async function close() {
         <h2 v-if="list.title" class="mb-2 text-lg">{{ list.title }}</h2>
         <ul>
           <li v-for="entry in list.entries" :key="entry.path" class="flex items-center gap-3 border-t border-hair py-2 wrap-anywhere">
-            <AppIcon :name="entry.folder ? 'folder' : 'notebook'" class="text-muted" />
+            <AppIcon :name="entry.folder ? 'folder' : entry.file ? 'file' : 'notebook'" class="text-muted" />
             <div class="min-w-0 grow">
-              <RouterLink :to="to(entry.path, entry.folder)" class="inline-block py-1 font-bold underline-offset-4 hover:underline"><bdi>{{ list.title ? entry.path : entry.name }}</bdi></RouterLink>
-              <p v-if="!entry.folder" class="text-sm text-muted">{{ entry.language }}<template v-if="entry.modified"> · {{ t('notebooks.changed', { date: formatTime(entry.modified) }) }}</template></p>
+              <RouterLink :to="to(entry.path, entry.folder, entry.file)" class="inline-block py-1 font-bold underline-offset-4 hover:underline"><bdi>{{ list.title ? entry.path : entry.name }}</bdi></RouterLink>
+              <p v-if="!entry.folder" class="text-sm text-muted">{{ entry.file ? t('notebooks.file') : entry.language }}<template v-if="entry.modified"> · {{ t('notebooks.changed', { date: formatTime(entry.modified) }) }}</template></p>
             </div>
             <ChoiceMenu v-if="list.title || !fixed(entry)" icon="more" :label="t('notebooks.actions', { name: entry.name })" :options="menu" @choose="begin($event as Task, entry)" />
           </li>
@@ -210,5 +211,6 @@ async function close() {
       <AppButton type="submit" form="workspace" :busy="busy" :variant="task === 'delete' ? 'danger' : 'primary'">{{ t(task === 'delete' ? 'action.delete' : 'action.save') }}</AppButton>
     </template>
   </AppDialog>
-  <NotebookDialog v-if="opened" :key="opened" :path="opened" @close="close" />
+  <FileDialog v-if="opened && route.params.open === 'file'" :key="opened" :path="opened" @close="close" />
+  <NotebookDialog v-else-if="opened" :key="opened" :path="opened" @close="close" />
 </template>

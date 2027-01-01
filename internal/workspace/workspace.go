@@ -1,4 +1,4 @@
-// Package workspace implements DataWell's workspace folders, notebooks,
+// Package workspace implements DataWell's workspace folders, files, notebooks,
 // full-copy version history, and hierarchical permissions (B1).
 package workspace
 
@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -29,6 +30,7 @@ import (
 
 const (
 	kindDirectory = "directories"
+	kindFile      = "files"
 	kindNotebook  = "notebooks"
 
 	canRead   = compatible.IamPermissionLevelCANREAD
@@ -331,6 +333,8 @@ func objectInfo(o wsObject) compatible.WorkspaceObjectInfo {
 	objType := compatible.WorkspaceObjectTypeDIRECTORY
 	if o.Kind == kindNotebook {
 		objType = compatible.WorkspaceObjectTypeNOTEBOOK
+	} else if o.Kind == kindFile {
+		objType = compatible.WorkspaceObjectTypeFILE
 	}
 	id := o.ID
 	resID := strconv.FormatInt(o.ID, 10)
@@ -726,7 +730,27 @@ func refuseUnsupportedFormat(format string) error {
 	}
 }
 
-func decodeImportContent(format compatible.WorkspaceImportFormat, lang compatible.WorkspaceLanguage, raw []byte) (outLang string, storedBytes []byte, err error) {
+func checkFileName(name string) error {
+	if !strings.HasSuffix(name, ".py") && !strings.HasSuffix(name, ".sql") {
+		return bad("DataWell keeps only files whose names end in .py or .sql, with the format RAW or AUTO.")
+	}
+	return nil
+}
+
+func decodeFile(name string, raw []byte) (string, []byte, error) {
+	if name == "" {
+		return "", nil, bad("A notebook save requires SOURCE or JUPYTER content.")
+	}
+	if err := checkFileName(name); err != nil {
+		return "", nil, err
+	}
+	if !utf8.Valid(raw) {
+		return "", nil, bad("Files must contain UTF-8 text.")
+	}
+	return "", raw, nil
+}
+
+func decodeImportContent(format compatible.WorkspaceImportFormat, lang compatible.WorkspaceLanguage, raw []byte, name string) (outLang string, storedBytes []byte, err error) {
 	if len(raw) > maxContentBytes {
 		return "", nil, &httpapi.Error{Status: http.StatusRequestEntityTooLarge, Code: "MAX_REQUEST_SIZE_EXCEEDED", Message: "Content exceeds the 10 MiB limit."}
 	}
@@ -734,6 +758,8 @@ func decodeImportContent(format compatible.WorkspaceImportFormat, lang compatibl
 		format = compatible.WorkspaceImportFormatSOURCE
 	}
 	switch format {
+	case compatible.WorkspaceImportFormatRAW:
+		return decodeFile(name, raw)
 	case compatible.WorkspaceImportFormatSOURCE:
 		nbLang := notebook.Language(lang)
 		if !nbLang.Valid() {
@@ -768,7 +794,7 @@ func decodeImportContent(format compatible.WorkspaceImportFormat, lang compatibl
 		}
 		detectedLang, isNb := notebook.DetectSourceHeader(raw)
 		if !isNb {
-			return "", nil, bad("AUTO import requires a Jupyter nbformat 4 notebook or a Databricks SOURCE header (ordinary files are not supported).")
+			return decodeFile(name, raw)
 		}
 		nbLang := detectedLang
 		if lang != "" {
@@ -818,9 +844,13 @@ func (s *Service) importObject(w http.ResponseWriter, r *http.Request, u auth.Us
 	if in.Language != nil {
 		lang = *in.Language
 	}
-	outLang, storedBytes, err := decodeImportContent(format, lang, raw)
+	outLang, storedBytes, err := decodeImportContent(format, lang, raw, segments[len(segments)-1])
 	if err != nil {
 		return err
+	}
+	kind := kindNotebook
+	if outLang == "" {
+		kind = kindFile
 	}
 	overwrite := in.Overwrite != nil && *in.Overwrite
 
@@ -884,25 +914,25 @@ func (s *Service) importObject(w http.ResponseWriter, r *http.Request, u auth.Us
 			var newID int64
 			if err := tx.QueryRow(ctx, `
 				INSERT INTO workspace_objects (kind, parent_id, name, creator_id, current_version)
-				VALUES ('notebooks', $1, $2, $3, 1)
-				RETURNING object_id`, parent.ID, name, u.ID).Scan(&newID); err != nil {
+				VALUES ($4, $1, $2, $3, 1)
+				RETURNING object_id`, parent.ID, name, u.ID, kind).Scan(&newID); err != nil {
 				return mapUniqueConflict(err)
 			}
 			newIDStr := strconv.FormatInt(newID, 10)
 			pKind, pID := roots.objectParent(parent.ID)
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO objects (kind, id, parent_kind, parent_id)
-				VALUES ('notebooks', $1, $2, $3)`, newIDStr, pKind, pID); err != nil {
+				VALUES ($4, $1, $2, $3)`, newIDStr, pKind, pID, kind); err != nil {
 				return err
 			}
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO object_grants (kind, id, level, user_id)
-				VALUES ('notebooks', $1, 'CAN_MANAGE', $2)`, newIDStr, u.ID); err != nil {
+				VALUES ($3, $1, 'CAN_MANAGE', $2)`, newIDStr, u.ID, kind); err != nil {
 				return err
 			}
 			_, err = tx.Exec(ctx, `
 				INSERT INTO workspace_versions (object_id, version, language, content_hash, saved_by)
-				VALUES ($1, 1, $2, $3, $4)`, newID, outLang, hashBytes, u.ID)
+				VALUES ($1, 1, nullif($2, ''), $3, $4)`, newID, outLang, hashBytes, u.ID)
 			return err
 		}
 		if err != nil {
@@ -937,6 +967,9 @@ func (s *Service) importObject(w http.ResponseWriter, r *http.Request, u auth.Us
 		if refreshed.Kind == kindDirectory {
 			return alreadyExists("Cannot overwrite a folder.")
 		}
+		if refreshed.Kind != kind {
+			return bad("Cannot replace a notebook with a file or a file with a notebook.")
+		}
 		if !overwrite {
 			return alreadyExists("An object already exists at this path. Set overwrite to replace it.")
 		}
@@ -964,7 +997,7 @@ func appendVersionTx(
 ) (newVer int, changed bool, err error) {
 	var curHash []byte
 	var curLang string
-	err = tx.QueryRow(ctx, "SELECT content_hash, language FROM workspace_versions WHERE object_id = $1 AND version = $2", objectID, currentVer).Scan(&curHash, &curLang)
+	err = tx.QueryRow(ctx, "SELECT content_hash, coalesce(language, '') FROM workspace_versions WHERE object_id = $1 AND version = $2", objectID, currentVer).Scan(&curHash, &curLang)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return 0, false, err
 	}
@@ -981,7 +1014,7 @@ func appendVersionTx(
 	newVer = currentVer + 1
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO workspace_versions (object_id, version, language, content_hash, saved_by)
-		VALUES ($1, $2, $3, $4, $5)`, objectID, newVer, newLang, hashBytes, userID); err != nil {
+		VALUES ($1, $2, nullif($3, ''), $4, $5)`, objectID, newVer, newLang, hashBytes, userID); err != nil {
 		return 0, false, err
 	}
 	if _, err := tx.Exec(ctx, `
@@ -1063,18 +1096,12 @@ func (s *Service) exportObject(w http.ResponseWriter, r *http.Request, u auth.Us
 	if format == "" {
 		format = compatible.WorkspaceExportFormatSOURCE
 	}
-	switch format {
-	case compatible.WorkspaceExportFormatSOURCE, compatible.WorkspaceExportFormatJUPYTER, compatible.WorkspaceExportFormatAUTO:
-	default:
-		return refuseUnsupportedFormat(string(format))
-	}
-
 	if err := s.ensureHomeFolder(r.Context(), u); err != nil {
 		return err
 	}
 	ctx := r.Context()
 	var stored []byte
-	var verLang string
+	var verLang, fileType string
 	err = readTx(ctx, s.DB, func(tx pgx.Tx) error {
 		roots, err := loadRoots(ctx, tx)
 		if err != nil {
@@ -1095,8 +1122,16 @@ func (s *Service) exportObject(w http.ResponseWriter, r *http.Request, u auth.Us
 		if obj.Kind == kindDirectory {
 			return bad("Folders cannot be exported.")
 		}
+		if obj.Kind == kindFile {
+			switch format {
+			case compatible.WorkspaceExportFormatSOURCE, compatible.WorkspaceExportFormatAUTO, compatible.WorkspaceExportFormatRAW:
+				fileType = path.Ext(obj.Name)[1:]
+			default:
+				return bad(fmt.Sprintf("Format %s is not supported for files. Use RAW, SOURCE or AUTO.", format))
+			}
+		}
 		return tx.QueryRow(ctx, `
-			SELECT c.content, v.language
+			SELECT c.content, coalesce(v.language, '')
 			FROM workspace_versions v JOIN workspace_contents c USING (content_hash)
 			WHERE v.object_id = $1 AND v.version = $2`, obj.ID, obj.CurrentVersion).Scan(&stored, &verLang)
 	})
@@ -1104,7 +1139,10 @@ func (s *Service) exportObject(w http.ResponseWriter, r *http.Request, u auth.Us
 		return err
 	}
 
-	outBytes, fileType, err := formatExportContent(verLang, format, stored)
+	outBytes := stored
+	if fileType == "" {
+		outBytes, fileType, err = formatExportContent(verLang, format, stored)
+	}
 	if err != nil {
 		return err
 	}

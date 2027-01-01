@@ -246,6 +246,7 @@
   "notebooks.endedRights": "Python ended, because you may no longer run this notebook or use this cluster.",
   "notebooks.endedStopped": "The cluster stopped, so Python’s variables are gone.",
   "notebooks.failed": "Failed",
+  "notebooks.file": "File",
   "notebooks.folder": "Folder",
   "notebooks.full": "Too much runs or waits in this cluster already. Try again later.",
   "notebooks.language": "Language",

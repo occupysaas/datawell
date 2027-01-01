@@ -59,7 +59,7 @@ Where the [permitted sources](../../CLEAN_ROOM.md#permitted-sources) leave somet
 | A cluster that doesn't run | Its libraries are `PENDING`, and come with the next start. |
 | Removing one | `UNINSTALL_ON_RESTART` while the cluster runs, and gone at once if it doesn't. A name counts, whatever its version. |
 
-## Folders and notebooks (B1)
+## Folders, notebooks and files (B1, J1)
 
 | What | DataWell |
 |---|---|
@@ -69,15 +69,16 @@ Where the [permitted sources](../../CLEAN_ROOM.md#permitted-sources) leave somet
 | New items in `/` | Administrators only. |
 | `/Workspace/...` prefix | Normalized identically to `/...`. Nothing directly in `/` can be named `Workspace`. |
 | Segment names & paths | Up to 255 characters; non-empty; case-sensitive; no `/`, control characters, bidirectional overrides, `.`, or `..`. A single trailing `/` is ignored; two slashes in a row (`//`) are refused. |
-| Hidden folders | A notebook shared without its folder still opens by its path (`GET /datawell/1/workspace/shared` lists such items). Everything else below a hidden folder returns 404 before revealing what exists there (including `list`, `mkdirs`, and new imports). When someone manages a shared notebook, `GET /api/2.0/permissions/...` still shows who has inherited access from above while omitting `inherited_from_object` for hidden ancestors. |
-| Formats | `SOURCE`, `JUPYTER` (nbformat v4), and `AUTO` (imports Jupyter when JSON has `nbformat` 4, imports `SOURCE` when the first line is the Databricks header, refuses other input; exports as `SOURCE`). Ordinary files are not in B1; `RAW`, `DBC`, `HTML`, and `R_MARKDOWN` are refused by name. |
+| Hidden folders | A notebook or file shared without its folder still opens by its path (`GET /datawell/1/workspace/shared` lists such items). Everything else below a hidden folder returns 404 before revealing what exists there (including `list`, `mkdirs`, and new imports). When someone manages a shared notebook, `GET /api/2.0/permissions/...` still shows who has inherited access from above while omitting `inherited_from_object` for hidden ancestors. |
+| Formats | `AUTO` recognizes Jupyter nbformat 4 and the Databricks source header before trying an ordinary file. It exports notebooks as `SOURCE`. Use `RAW` to import a file even when its text looks like a notebook. |
+| Files | Case-sensitive `.py` and `.sql` names only, including after a move. UTF-8 text, no notebook language. `RAW`, `SOURCE` and `AUTO` exports preserve every byte, including any BOM and line endings. Other formats are refused by name. |
 | Jupyter through `SOURCE` | A Jupyter code cell starting with `%md` or `%md-sandbox` becomes a markdown cell when converted through `SOURCE`, and a code cell that already has `MAGIC` lines loses that prefix. |
-| `notebooks_modified_after` | Milliseconds; shows notebooks modified at that timestamp or later (`>=`). Folders are always shown. |
+| `notebooks_modified_after` | Milliseconds; shows notebooks modified at that timestamp or later (`>=`). Folders and files are always shown. |
 | Largest content | 10 MiB after base64 decoding (`413 MAX_REQUEST_SIZE_EXCEEDED` above that); `import` and `save` allow a 15 MiB JSON request body while other operations keep the 1 MiB limit. |
-| Overwriting | Preserves `object_id`, creation time, and permissions; creates a new version when content or language changes. Never replaces a folder. |
+| Overwriting | Preserves `object_id`, creation time, and permissions; creates a new version when content or language changes. Never replaces a folder or changes the object kind. |
 | Deleting non-empty folders | Requires `recursive: true` and `CAN_MANAGE` on the folder; deletes the whole subtree atomically or nothing. |
-| Versions | Full copy per save stored as raw nbformat v4 bytes in PostgreSQL (preserving U+0000, key order, and unknown fields; deduplicated by SHA-256), with `language` recorded on each version. Retains the last 100 versions and all versions from the last 30 days. Viewing old versions requires `CAN_EDIT`. Restoring creates a new version with the target version's language, requires `CAN_EDIT`, and checks `baseVersion` (409 on conflict), like a save. |
-| Moving, renaming, versions, shared list, locking | Under `/datawell/1/workspace/...` in `api/openapi.json`. One PostgreSQL advisory lock covers the workspace: moves, deletes, and A1 permission changes on `directories`/`notebooks` take it exclusively; creates and saves share it and check rights after acquiring it. Notebook content and outputs are returned only as JSON, never served as an HTML page. |
+| Versions | Full copy per save stored as exact file bytes or raw notebook nbformat v4 bytes in PostgreSQL (preserving U+0000, key order, and unknown fields; deduplicated by SHA-256), with `language` recorded only on notebook versions. Retains the last 100 versions and all versions from the last 30 days. The native save, history and restore operations are for notebooks only. Viewing old versions requires `CAN_EDIT`. Restoring creates a new version with the target version's language, requires `CAN_EDIT`, and checks `baseVersion` (409 on conflict), like a save. |
+| Moving, renaming, versions, shared list, locking | Under `/datawell/1/workspace/...` in `api/openapi.json`. One PostgreSQL advisory lock covers the workspace: moves, deletes, and A1 permission changes on `directories`, `notebooks` and `files` take it exclusively; creates and saves share it and check rights after acquiring it. Notebook content and outputs are returned only as JSON, never served as an HTML page. |
 
 ## Catalog (C1)
 

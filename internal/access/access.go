@@ -269,7 +269,7 @@ func (s *Service) change(ctx context.Context, u auth.User, kind, id string, edit
 		}
 		// Workspace permissions inherit from every folder above; take the
 		// workspace lock exclusively before locking the row and checking rights.
-		if kind == "directories" || kind == "notebooks" {
+		if kind == "directories" || kind == "notebooks" || kind == "files" {
 			if err := LockWorkspace(ctx, tx, true); err != nil {
 				return err
 			}

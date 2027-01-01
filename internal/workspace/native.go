@@ -159,6 +159,11 @@ func (s *Service) moveObject(w http.ResponseWriter, r *http.Request, u auth.User
 
 		destParentSegs := destSegs[:len(destSegs)-1]
 		destName := destSegs[len(destSegs)-1]
+		if src.Kind == kindFile {
+			if err := checkFileName(destName); err != nil {
+				return err
+			}
+		}
 		if len(destParentSegs) == 0 {
 			if err := checkNotReservedRootName(roots, roots.rootID, destName); err != nil {
 				return err
@@ -280,7 +285,7 @@ func (s *Service) saveContent(w http.ResponseWriter, r *http.Request, u auth.Use
 		if err != nil {
 			return err
 		}
-		if !ok {
+		if !ok || obj.Kind == kindFile {
 			return notFound()
 		}
 		if roots.isVirtualRoot(obj.ID) {
@@ -321,7 +326,7 @@ func (s *Service) saveContent(w http.ResponseWriter, r *http.Request, u auth.Use
 			// when the caller did not specify an explicit language override.
 			lang = ""
 		}
-		outLang, storedBytes, err := decodeImportContent(format, lang, raw)
+		outLang, storedBytes, err := decodeImportContent(format, lang, raw, "")
 		if err != nil {
 			return err
 		}
@@ -373,7 +378,7 @@ func (s *Service) listVersions(w http.ResponseWriter, r *http.Request, u auth.Us
 		if err != nil {
 			return err
 		}
-		if !ok {
+		if !ok || obj.Kind == kindFile {
 			return notFound()
 		}
 		if roots.isVirtualRoot(obj.ID) {
@@ -473,7 +478,7 @@ func (s *Service) getVersion(w http.ResponseWriter, r *http.Request, u auth.User
 		if err != nil {
 			return err
 		}
-		if !ok {
+		if !ok || obj.Kind == kindFile {
 			return notFound()
 		}
 		if roots.isVirtualRoot(obj.ID) {
@@ -558,7 +563,7 @@ func (s *Service) restoreVersion(w http.ResponseWriter, r *http.Request, u auth.
 		if err != nil {
 			return err
 		}
-		if !ok {
+		if !ok || obj.Kind == kindFile {
 			return notFound()
 		}
 		if roots.isVirtualRoot(obj.ID) {

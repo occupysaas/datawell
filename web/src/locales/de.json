@@ -246,6 +246,7 @@
   "notebooks.endedRights": "Python wurde beendet, weil Sie dieses Notebook nicht mehr ausführen oder diesen Cluster nicht mehr verwenden dürfen.",
   "notebooks.endedStopped": "Der Cluster wurde angehalten, deshalb sind die Variablen von Python weg.",
   "notebooks.failed": "Fehlgeschlagen",
+  "notebooks.file": "Datei",
   "notebooks.folder": "Ordner",
   "notebooks.full": "In diesem Cluster läuft oder wartet schon zu viel. Versuchen Sie es später erneut.",
   "notebooks.language": "Sprache",

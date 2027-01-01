@@ -4050,7 +4050,8 @@
         "type": "string",
         "enum": [
           "directories",
-          "notebooks"
+          "notebooks",
+          "files"
         ]
       },
       "WorkspaceObject": {

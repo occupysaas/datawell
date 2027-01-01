@@ -246,6 +246,7 @@
   "notebooks.endedRights": "Python הסתיים, כי כבר אין לכם הרשאה להריץ את המחברת או להשתמש באשכול.",
   "notebooks.endedStopped": "האשכול נעצר, ולכן המשתנים של Python אבדו.",
   "notebooks.failed": "נכשל",
+  "notebooks.file": "קובץ",
   "notebooks.folder": "תיקייה",
   "notebooks.full": "כבר יותר מדי דברים רצים או ממתינים באשכול הזה. נסו שוב מאוחר יותר.",
   "notebooks.language": "שפה",

@@ -246,6 +246,7 @@
   "notebooks.endedRights": "Python s’est arrêté, car vous ne pouvez plus exécuter ce notebook ou utiliser ce cluster.",
   "notebooks.endedStopped": "Le cluster s’est arrêté, les variables de Python sont donc perdues.",
   "notebooks.failed": "Échec",
+  "notebooks.file": "Fichier",
   "notebooks.folder": "Dossier",
   "notebooks.full": "Trop de choses sont déjà en cours ou en attente dans ce cluster. Réessayez plus tard.",
   "notebooks.language": "Langage",
