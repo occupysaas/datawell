@@ -32,7 +32,7 @@ export const router = createRouter({
   history: createWebHistory(),
   routes: [
     { path: '/', meta: { title: 'nav.home' }, component: HomePage },
-    { path: '/notebooks/:open(open)?', meta: { title: 'nav.notebooks' }, component: () => import('./notebooks/NotebooksPage.vue') },
+    { path: '/notebooks/:open(open|file)?', meta: { title: 'nav.notebooks' }, component: () => import('./notebooks/NotebooksPage.vue') },
     { path: '/sql/:id?', meta: { title: 'nav.sql' }, component: () => import('./sql/SqlPage.vue') },
     { path: '/catalog/:open(open)?', meta: { title: 'nav.catalog' }, component: () => import('./catalog/CatalogPage.vue') },
     ...sections.filter(({ path }) => path === '/jobs').map(({ path, title }) => ({ path, meta: { title }, component: SectionPage, props: { title } })),

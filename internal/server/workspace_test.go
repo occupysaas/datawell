@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/occupysaas/datawell/internal/access"
 	"github.com/occupysaas/datawell/internal/api"
 	"github.com/occupysaas/datawell/internal/api/compatible"
+	"github.com/occupysaas/datawell/internal/workspace"
 )
 
 const (
@@ -241,13 +243,13 @@ func TestWorkspaceImportExportFormatsAndLimits(t *testing.T) {
 	mei.want(400, "POST", wsCompat+"import", importJSON("/Users/mei@example.com/dir1", "SOURCE", "PYTHON", "x = 1\n", true))
 	mei.want(400, "POST", wsCompat+"mkdirs", fmt.Sprintf(`{"path":%q}`, nbPath))
 
-	// AUTO: detects SOURCE from Databricks header and JUPYTER from nbformat 4 JSON; refuses ordinary files.
+	// AUTO: detects SOURCE from Databricks header and JUPYTER from nbformat 4 JSON.
 	autoNb := "/Users/mei@example.com/auto_sql"
 	mei.want(200, "POST", wsCompat+"import", importJSON(autoNb, "AUTO", "", "-- Databricks notebook source\nSELECT 42\n", false))
 	equal(t, "auto notebook type", mei.want(200, "GET", wsCompat+"get-status?path="+url.QueryEscape(autoNb), "").at("object_type"), "NOTEBOOK")
 	equal(t, "auto notebook lang", mei.want(200, "GET", wsCompat+"get-status?path="+url.QueryEscape(autoNb), "").at("language"), "SQL")
 
-	// AUTO refuses ordinary plain text (ordinary files are out of B1).
+	// AUTO refuses unsupported file names.
 	mei.want(400, "POST", wsCompat+"import", importJSON("/Users/mei@example.com/notes.csv", "AUTO", "", "a,b\n1,2\n", false))
 
 	// Source -> Jupyter keeps the same cells and returns valid nbformat v4 with file_type=ipynb.
@@ -294,7 +296,7 @@ func TestWorkspaceImportExportFormatsAndLimits(t *testing.T) {
 		t.Errorf("separator cell export error = %v, want cell 1", sepCellErr.at("message"))
 	}
 
-	// Unsupported formats (RAW, DBC, HTML, R_MARKDOWN) refused by name.
+	// RAW needs a file name. Other unsupported formats are refused by name.
 	for _, fmtName := range []string{"RAW", "DBC", "HTML", "R_MARKDOWN"} {
 		resp := mei.want(400, "POST", wsCompat+"import", importJSON("/Users/mei@example.com/u_"+fmtName, fmtName, "PYTHON", "x=1", false))
 		if !strings.Contains(resp.at("message").(string), fmtName) {
@@ -932,4 +934,73 @@ func TestWorkspaceReadSnapshotConsistency(t *testing.T) {
 		noam.want(403, "GET", wsNative+"objects/"+id+"/versions", "")
 		noam.want(403, "GET", wsNative+"objects/"+id+"/versions/2", "")
 	}
+}
+
+func TestWorkspaceFiles(t *testing.T) {
+	t.Parallel()
+	s, _, mei, noam, user := newPeopleSite(t)
+	person, err := strconv.ParseInt(user, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const path = "/Users/mei@example.com/task.py"
+	const raw = "\ufeff# Databricks notebook source\r\nprint('π')\r\n"
+	mei.want(200, "POST", wsCompat+"import", importJSON(path, "RAW", "", raw, false))
+	info := mei.want(200, "GET", wsCompat+"get-status?path="+path, "")
+	id := number(info.at("object_id"))
+	equal(t, "type", info.at("object_type"), "FILE")
+	equal(t, "size", number(info.at("size")), strconv.Itoa(len(raw)))
+	export := wsCompat + "export?path=" + path + "&format="
+	noam.want(404, "GET", export+"RAW", "")
+	if _, err := workspace.Source(t.Context(), s.db, person, path); err == nil {
+		t.Fatal("stranger got source")
+	}
+	perm := "/api/2.0/permissions/files/" + id
+	mei.want(200, "GET", perm+"/permissionLevels", "")
+	mei.want(200, "PATCH", perm, `{"access_control_list":[{"user_name":"noam@example.com","permission_level":"CAN_READ"}]}`)
+	for _, format := range []string{"AUTO", "SOURCE", "RAW"} {
+		equal(t, format, mustUnb64(t, noam.want(200, "GET", export+format, "").at("content")), raw)
+	}
+	listed := noam.want(200, "GET", wsCompat+"list?path="+path, "")
+	equal(t, "listed kind", listed.texts(listed.at("objects"), "object_type"), "FILE")
+	noam.want(400, "GET", export+"JUPYTER", "")
+	if _, err := workspace.Source(t.Context(), s.db, person, path); err == nil {
+		t.Fatal("reader got runnable source")
+	}
+	change := importJSON(path, "AUTO", "", "print(2)\r\n", true)
+	noam.want(403, "POST", wsCompat+"import", change)
+	mei.want(200, "PATCH", perm, `{"access_control_list":[{"user_name":"noam@example.com","permission_level":"CAN_EDIT"}]}`)
+	noam.want(200, "POST", wsCompat+"import", change)
+	src, err := workspace.Source(t.Context(), s.db, person, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	equal(t, "id", strconv.FormatInt(src.ID, 10), id)
+	equal(t, "kind", src.Kind, "files")
+	equal(t, "language", src.Language, "")
+	equal(t, "version", src.Version, 2)
+	equal(t, "editor", src.SavedBy, person)
+	equal(t, "bytes", string(src.Content), "print(2)\r\n")
+	mei.want(400, "POST", wsCompat+"import", importJSON(path, "SOURCE", "PYTHON", "x=1", true))
+	nb := path + ".sql"
+	mei.want(200, "POST", wsCompat+"import", importJSON(nb, "AUTO", "", "-- Databricks notebook source\nselect 1", false))
+	mei.want(400, "POST", wsCompat+"import", importJSON(nb, "RAW", "", "select 2", true))
+	home := mei.want(200, "GET", wsCompat+"get-status?path=/Users/mei@example.com", "")
+	mei.want(200, "PATCH", "/api/2.0/permissions/directories/"+number(home.at("object_id")), `{"access_control_list":[{"user_name":"noam@example.com","permission_level":"CAN_RUN"}]}`)
+	notebook, err := workspace.Source(t.Context(), s.db, person, nb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	equal(t, "notebook language", notebook.Language, "SQL")
+	equal(t, "stored notebook", string(notebook.Content), mustUnb64(t, noam.want(200, "GET", wsCompat+"export?format=JUPYTER&path="+nb, "").at("content")))
+	obj := wsNative + "objects/" + id
+	mei.want(404, "GET", obj+"/versions", "")
+	mei.want(404, "GET", obj+"/versions/1", "")
+	mei.want(404, "POST", obj+"/versions/1/restore", `{"baseVersion":2}`)
+	mei.want(404, "PUT", obj+"/content", `{"baseVersion":2,"content":""}`)
+	runs := "/datawell/1/notebooks/" + id + "/runs"
+	mei.want(404, "GET", runs, "")
+	mei.want(404, "POST", runs, `{"cluster_id":"test","cells":[{"cell":"a","language":"SQL","text":"select 1"}]}`)
+	mei.want(400, "POST", obj+"/move", `{"destinationPath":"/Users/mei@example.com/bad.exe"}`)
+	mei.want(200, "POST", wsCompat+"delete", fmt.Sprintf(`{"path":%q}`, path))
 }

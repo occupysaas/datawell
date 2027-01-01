@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Import Python and SQL files through the workspace API and read them in the app.
 - Run notebooks in Python and SQL: one cell or all, stop, and restart Python. Tables, text, errors and pictures appear below each cell, and only you see them until you save the notebook with results. The preview has an example notebook.
 - Install packages for one notebook with `%pip install`, and see their exact versions and licences.
 - When a cell's text changes, its saved output goes, because it no longer belongs to it.

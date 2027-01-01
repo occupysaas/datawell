@@ -50,6 +50,7 @@
   "notebooks.cluster": "The product's name for the computer that runs the code. Databricks uses this word too.",
   "notebooks.dropped": "State of a cell that was waiting when the one before it failed.",
   "notebooks.failed": "State of a cell whose code ended with an error.",
+  "notebooks.file": "Kind of item in the workspace list, for a Python or SQL text file.",
   "notebooks.language": "The programming language of a notebook, such as Python.",
   "notebooks.leftOut": "{kinds} is a list of technical names, such as script, svg.",
   "notebooks.licence": "Heading of a column: the licence of a software package, such as MIT.",

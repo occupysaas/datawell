@@ -11,6 +11,7 @@ const paths = {
   check: 'M4 13l5 5L20 6',
   trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13',
   more: 'M12 5v.01M12 12v.01M12 19v.01',
+  file: 'M5 3h9l5 5v13H5zM14 3v6h5M9 13h6M9 17h4',
   folder: 'M3 6h6l2 3h10v10H3z',
   notebook: 'M6 3h13v18H6zM10 3v18M3 8h3M3 12h3M3 16h3',
   table: 'M3 5h18v14H3zM3 10h18M9 10v9M15 10v9',

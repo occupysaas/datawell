@@ -274,6 +274,7 @@ func (e WorkspaceLanguage) Valid() bool {
 // Defines values for WorkspaceObjectKind.
 const (
 	WorkspaceObjectKindDirectories WorkspaceObjectKind = "directories"
+	WorkspaceObjectKindFiles       WorkspaceObjectKind = "files"
 	WorkspaceObjectKindNotebooks   WorkspaceObjectKind = "notebooks"
 )
 
@@ -281,6 +282,8 @@ const (
 func (e WorkspaceObjectKind) Valid() bool {
 	switch e {
 	case WorkspaceObjectKindDirectories:
+		return true
+	case WorkspaceObjectKindFiles:
 		return true
 	case WorkspaceObjectKindNotebooks:
 		return true
