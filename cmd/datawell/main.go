@@ -89,7 +89,8 @@ Settings, from the environment:
   DATAWELL_SMTP_OAUTH_REFRESH_TOKEN  refresh token, when one was got elsewhere; without it the client
                                         credentials grant is used
   DATAWELL_ENCRYPTION_KEY      32 random bytes in Base64, from openssl rand -base64 32, that encrypt the
-                                  addresses of webhooks in the database. Keep a copy apart from backups
+                                  addresses of webhooks and the password of a package source in the
+                                  database. Keep a copy apart from backups
   DATAWELL_NOTIFICATION_NETWORKS  private networks that webhooks may reach, such as 10.1.0.0/16
   DATAWELL_RUNNER_SOCKET       socket file of the runner, which starts environments for people's code;
                                   without it no code runs. docs/user-code.md has the rules

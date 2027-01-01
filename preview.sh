@@ -10,12 +10,14 @@ cd "$(dirname "$0")"
 unset COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PROFILES
 # Names of its own, so that it never touches another DataWell on this computer.
 name=datawell-preview
-export DATAWELL_CATALOG_NETWORK=$name-engines_catalog DATAWELL_RUNNER_VOLUME=$name-engines_runner
+# Images too.
+export DATAWELL_VERSION=preview
+export DATAWELL_CATALOG_NETWORK=$name-engines_catalog DATAWELL_RUNNER_VOLUME=$name-engines_runner DATAWELL_PACKAGES_VOLUME=$name-engines_packages-socket
 export DATAWELL_RUNNER_RANGE=${DATAWELL_RUNNER_RANGE:-10.212.0.0/16}
 ours=(--filter "label=com.occupysaas.datawell.install=$name-engines" --filter label=com.occupysaas.datawell.environment)
 
-engines() { docker compose -p "$name-engines" --project-directory deploy/engines -f deploy/engines/compose.yaml -f deploy/engines/compose.datawell.yaml --profile runner "$@"; }
-server() { docker compose -p "$name" -f compose.yaml -f compose.catalog.yaml -f compose.runner.yaml "$@"; }
+engines() { docker compose -p "$name-engines" --project-directory deploy/engines -f deploy/engines/compose.yaml -f deploy/engines/compose.datawell.yaml -f deploy/engines/compose.packages.yaml --profile runner "$@"; }
+server() { docker compose -p "$name" -f compose.yaml -f compose.catalog.yaml -f compose.runner.yaml -f compose.packages.yaml "$@"; }
 fail() { echo "$*" >&2; exit 1; }
 warning() {
 	cat <<'TEXT'
@@ -69,11 +71,13 @@ esac
 warning
 [ "$(docker info -f '{{.MemTotal}}')" -gt 7000000000 ] || echo "Docker has less than 8 GB of memory, so queries may not start." >&2
 echo "Building. The first time, this takes 5 to 15 minutes."
-engines build -q spark runner
+engines build -q spark runner packages
 server build -q datawell
 echo "Starting the catalog and the storage"
 engines up -d --quiet-pull --wait catalog
 # Without what it depends on: the catalog is only set up once DataWell runs.
+# The program that fetches packages comes first, because its volume takes its owner.
+engines up -d --no-deps packages-gateway packages
 engines up -d --no-deps runner
 echo "Starting DataWell"
 server up -d --quiet-pull

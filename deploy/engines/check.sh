@@ -37,6 +37,7 @@ for pair in "spark spark-ben" "spark-ben spark"; do
 	mapfile -t targets < <(addresses db storage "$other")
 	docker compose exec -T "$inside" python3 - "${targets[@]}" <spark/inside.py
 done
+docker compose exec -T spark python3 -I - <spark/licences.py
 
 echo "Restarting keeps the tables"
 docker compose down

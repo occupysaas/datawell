@@ -2967,6 +2967,103 @@
         },
         "x-source": "DataWell's own operation"
       }
+    },
+    "/datawell/1/library-settings": {
+      "get": {
+        "operationId": "getLibrarySettings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LibrarySettings"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-source": "DataWell's own operation"
+      },
+      "put": {
+        "operationId": "changeLibrarySettings",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LibrarySettingsChange"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-source": "DataWell's own operation"
+      }
     }
   },
   "components": {
@@ -4117,6 +4214,124 @@
                 "description": "The version that the person saw."
               }
             }
+          }
+        }
+      },
+      "LibrarySettings": {
+        "type": "object",
+        "required": [
+          "ready",
+          "keepsPasswords",
+          "signIn",
+          "url",
+          "hosts",
+          "minAgeDays",
+          "onlyApproved",
+          "approved",
+          "refuseMarked",
+          "accepted",
+          "revision"
+        ],
+        "properties": {
+          "ready": {
+            "type": "boolean"
+          },
+          "keepsPasswords": {
+            "type": "boolean"
+          },
+          "signIn": {
+            "type": "boolean"
+          },
+          "url": {
+            "type": "string"
+          },
+          "hosts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "minAgeDays": {
+            "type": "integer"
+          },
+          "onlyApproved": {
+            "type": "boolean"
+          },
+          "approved": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "refuseMarked": {
+            "type": "boolean"
+          },
+          "accepted": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "revision": {
+            "type": "string"
+          }
+        }
+      },
+      "LibrarySettingsChange": {
+        "type": "object",
+        "required": [
+          "url",
+          "hosts",
+          "minAgeDays",
+          "onlyApproved",
+          "approved",
+          "refuseMarked",
+          "accepted",
+          "keepSignIn",
+          "revision"
+        ],
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "hosts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "minAgeDays": {
+            "type": "integer"
+          },
+          "onlyApproved": {
+            "type": "boolean"
+          },
+          "approved": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "refuseMarked": {
+            "type": "boolean"
+          },
+          "accepted": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "keepSignIn": {
+            "type": "boolean"
+          },
+          "username": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
           }
         }
       }
