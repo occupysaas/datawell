@@ -291,18 +291,32 @@ func (p *Python) clean(s string) string {
 	return strings.ReplaceAll(strings.ToValidUTF8(s, "\uFFFD"), "\x00", "\uFFFD")
 }
 
-// begun says how much of the end of s could be the beginning of a key.
-func (p *Python) begun(s string) (most int) {
+// split cuts text where a key may have begun whose end hasn't come yet.
+func (p *Python) split(s string) (ready, held string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	first := ""
 	for key := range p.hidden {
-		for n := min(len(key)-1, len(s)); n > most; n-- {
-			if strings.HasSuffix(s, key[:n]) {
-				most = n
+		first += key[:1]
+	}
+	for at := 0; at < len(s); {
+		next := strings.IndexAny(s[at:], first)
+		if next < 0 {
+			break
+		}
+		at += next
+		whole := 0
+		for key := range p.hidden {
+			if len(s)-at < len(key) && strings.HasPrefix(key, s[at:]) {
+				return s[:at], s[at:]
+			}
+			if strings.HasPrefix(s[at:], key) {
+				whole = max(whole, len(key))
 			}
 		}
+		at += max(whole, 1)
 	}
-	return most
+	return s, ""
 }
 
 // sieve lets through what a cell may show.
@@ -318,10 +332,9 @@ type sieve struct {
 
 func (s *sieve) take(m message) error {
 	if m.Kind == "text" {
-		all := s.p.clean(s.held + m.Text) // whole keys first, as one can end like it begins
-		at := len(all) - s.p.begun(all)
-		s.held = all[at:]
-		return s.pass(Output{Kind: "text", Text: all[:at]})
+		ready, held := s.p.split(s.held + m.Text)
+		s.held = held
+		return s.pass(Output{Kind: "text", Text: s.p.clean(ready)})
 	}
 	if err := s.flush(); err != nil {
 		return err
@@ -394,6 +407,9 @@ func (s *sieve) pass(o Output) error {
 		if o.Kind == "error" && !s.late && len(o.Name) < 1<<10 { // why it failed matters most
 			s.late = true
 			o.Trace, o.Message = "", strings.ToValidUTF8(o.Message[:min(len(o.Message), 4<<10)], "")
+			for whole, _ := json.Marshal(o); len(whole) > 5<<10; whole, _ = json.Marshal(o) { // some signs become longer
+				o.Name, o.Message = strings.ToValidUTF8(o.Name[:len(o.Name)/2], ""), strings.ToValidUTF8(o.Message[:len(o.Message)/2], "")
+			}
 			if err := s.drop(); err != nil {
 				return err
 			}

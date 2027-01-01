@@ -258,13 +258,13 @@ func TestKeysThatEndAsTheyBegin(t *testing.T) {
 	t.Parallel()
 	p := lines(t, map[string]string{"a.token": "abcXab", "b.token": "abcXabLonger"},
 		object{"id": 1, "kind": "text", "text": "1 abcXab"}, object{"id": 1, "kind": "text", "text": " 2 abc"},
-		object{"id": 1, "kind": "text", "text": "Xab 3 abcXabLonger ab"})
+		object{"id": 1, "kind": "text", "text": "Xab 3 abcXab"}, object{"id": 1, "kind": "text", "text": "Longer 4 abcXabLonger ab"})
 	all, _ := run(t, p, 1, "")
 	text := ""
 	for _, o := range all {
 		text += o.Text
 	}
-	if want := "1 " + blacked + " 2 " + blacked + " 3 " + blacked + " ab"; text != want {
+	if want := "1 " + blacked + " 2 " + blacked + " 3 " + blacked + " 4 " + blacked + " ab"; text != want {
 		t.Errorf("the text is %q, not %q", text, want)
 	}
 }
@@ -272,12 +272,16 @@ func TestKeysThatEndAsTheyBegin(t *testing.T) {
 func TestManySmallResults(t *testing.T) {
 	t.Parallel()
 	var sent []any
-	for range mostOutputs + 50 {
+	for range mostOutputs {
 		sent = append(sent, object{"id": 1, "kind": "error"})
 	}
+	sent = append(sent, object{"id": 1, "kind": "error", "name": "E", "message": strings.Repeat("\x01", 1<<20)})
 	all, _ := run(t, lines(t, nil, sent...), 1, "")
 	// The last ones say that something is missing, and why the cell failed.
 	if len(all) != mostOutputs+2 || all[mostOutputs].Kind != "dropped" {
-		t.Errorf("%d came through", len(all))
+		t.Fatalf("%d came through", len(all))
+	}
+	if data, _ := json.Marshal(all[mostOutputs+1]); len(data) > 5<<10 || all[mostOutputs+1].Message == "" {
+		t.Errorf("the last one has %d bytes", len(data))
 	}
 }

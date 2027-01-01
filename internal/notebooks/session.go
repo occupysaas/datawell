@@ -264,7 +264,14 @@ func (h *held) cell(ctx context.Context, t task) error {
 			return err
 		}
 		if unstored != nil {
-			if _, err := tx.Exec(ctx, "INSERT INTO notebook_outputs (run_id, n, data) VALUES ($1, $2, $3)", t.id, show.n, Output{Kind: "error", Message: "It ran, but some of its results couldn't be stored."}); err != nil {
+			data, err := json.Marshal(Output{Kind: "error", Message: "It ran, but some of its results couldn't be stored."})
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, "INSERT INTO notebook_outputs (run_id, n, data) VALUES ($1, $2, $3)", t.id, show.n, data); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, "UPDATE notebook_runs SET bytes = bytes + $2 WHERE run_id = $1", t.id, len(data)); err != nil {
 				return err
 			}
 		}

@@ -465,6 +465,10 @@ func TestResultsThatCannotBeStored(t *testing.T) {
 	if got := b.said(b.put("print('poi' + 'son')")[0]); !strings.HasPrefix(got, "FAILED") || !strings.Contains(got, "couldn't be stored") {
 		t.Errorf("it says %q", got)
 	}
+	var counted, stored int
+	if err := b.db.QueryRow(t.Context(), "SELECT sum(bytes), (SELECT sum(length(data::text)) FROM notebook_outputs) FROM notebook_runs").Scan(&counted, &stored); err != nil || counted != stored {
+		t.Errorf("%d counted, %d stored, %v", counted, stored, err)
+	}
 	// A cell that goes on meanwhile must not stay behind in a Python that is used again.
 	run := b.put("import time\nwhile True: print('poi' + 'son', flush=True); time.sleep(0.01)")[0]
 	if got := b.said(run); !strings.HasPrefix(got, "FAILED") {
