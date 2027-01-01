@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Start, watch and cancel notebook jobs over the compatible API. Everyone who can view the job can read its results.
 - Import Python and SQL files through the workspace API and read them in the app.
 - Run notebooks in Python and SQL: one cell or all, stop, and restart Python. Tables, text, errors and pictures appear below each cell, and only you see them until you save the notebook with results. The preview has an example notebook.
 - Install packages for one notebook with `%pip install`, and see their exact versions and licences.

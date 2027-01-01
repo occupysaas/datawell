@@ -1,0 +1,243 @@
+package jobs
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"math"
+	"net/http"
+	"path"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/occupysaas/datawell/internal/api/compatible"
+	"github.com/occupysaas/datawell/internal/auth"
+	"github.com/occupysaas/datawell/internal/httpapi"
+)
+
+type inputs struct {
+	Job        int64             `json:"job_id"`
+	Token      *string           `json:"idempotency_token,omitempty"`
+	Parameters map[string]string `json:"job_parameters,omitempty"`
+	Notebook   map[string]string `json:"notebook_params,omitempty"`
+}
+
+func (in inputs) check(s settings) error {
+	unsupported := func(name string) error { return bad("DataWell can't run a job with %s yet.", name) }
+	known := func(name string) bool {
+		return slices.ContainsFunc(s.Parameters, func(p parameter) bool { return p.Name == name })
+	}
+	for k, v := range in.Parameters {
+		if !known(k) {
+			return bad("There is no job parameter %s.", k)
+		}
+		if strings.ContainsRune(v, 0) {
+			return bad("A parameter contains a character that can't be stored.")
+		}
+	}
+	for k, v := range in.Notebook {
+		if strings.ContainsRune(k+v, 0) {
+			return bad("A parameter contains a character that can't be stored.")
+		}
+		if why := unknownIn(v, known); why != "" {
+			return bad("%s", why)
+		}
+	}
+	switch {
+	case s.TimeoutSeconds != 0:
+		return unsupported("timeout_seconds")
+	case s.EmailNotifications != nil:
+		return unsupported("email_notifications")
+	case s.WebhookNotifications != nil:
+		return unsupported("webhook_notifications")
+	case s.NotificationSettings != nil:
+		return unsupported("notification_settings")
+	}
+	for _, t := range s.Tasks {
+		switch {
+		case t.SQL != nil:
+			return unsupported("sql_task")
+		case t.Python != nil:
+			return unsupported("spark_python_task")
+		case len(t.Libraries) > 0:
+			return unsupported("libraries")
+		case t.MaxRetries != 0:
+			return unsupported("max_retries")
+		case t.RetryWait != 0:
+			return unsupported("min_retry_interval_millis")
+		case t.RetryOnTimeout:
+			return unsupported("retry_on_timeout")
+		case t.TimeoutSeconds != 0:
+			return unsupported("timeout_seconds")
+		case t.EmailNotifications != nil:
+			return unsupported("email_notifications")
+		case t.WebhookNotifications != nil:
+			return unsupported("webhook_notifications")
+		case t.NotificationSettings != nil:
+			return unsupported("notification_settings")
+		}
+	}
+	return nil
+}
+
+var missingRun = httpapi.Fail(404, "There is no such run, or you may not see it.")
+
+const starter = compatible.IamPermissionLevel("CAN_MANAGE_RUN")
+
+func (s *Service) changeRun(w http.ResponseWriter, r *http.Request, u auth.User) error {
+	raw, err := httpapi.Read[json.RawMessage](w, r)
+	if err != nil {
+		return err
+	}
+	op := path.Base(r.URL.Path)
+	ctx := r.Context()
+	var in inputs
+	var single struct {
+		ID int64 `json:"run_id"`
+	}
+	var all struct {
+		Job    int64 `json:"job_id"`
+		Queued bool  `json:"all_queued_runs"`
+	}
+	switch op {
+	case "run-now":
+		err = strict(raw, &in)
+	case "cancel-all":
+		err = strict(raw, &all)
+		in.Job = all.Job
+	default:
+		err = strict(raw, &single)
+	}
+	if err != nil {
+		return err
+	}
+	out := map[string]any{}
+	// A concurrent admission can win the token or the last free place
+	// after this snapshot was taken. In that case read everything again.
+	for {
+		err = pgx.BeginTxFunc(ctx, s.DB, pgx.TxOptions{IsoLevel: pgx.Serializable}, func(tx pgx.Tx) error {
+			level := starter
+			if op == "delete" {
+				level = manage
+			}
+			if op == "delete" || op == "cancel" {
+				if err := tx.QueryRow(ctx, "SELECT job_id FROM job_runs WHERE id=$1", single.ID).Scan(&in.Job); err != nil {
+					if errors.Is(err, pgx.ErrNoRows) {
+						return missingRun
+					}
+					return err
+				}
+			}
+			if _, err := tx.Exec(ctx, "SELECT FROM objects WHERE kind='jobs' AND id=$1 FOR UPDATE", strconv.FormatInt(in.Job, 10)); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, "SELECT FROM jobs WHERE job_id=$1 FOR UPDATE", in.Job); err != nil {
+				return err
+			}
+			j, err := one(ctx, tx, u.ID, in.Job, level)
+			if hidden := (*httpapi.Error)(nil); single.ID != 0 && errors.As(err, &hidden) && hidden.Status == 404 {
+				return missingRun // as if there were no such run
+			}
+			if err != nil {
+				return err
+			}
+			switch op {
+			case "run-now":
+				id, err := in.admit(ctx, tx, j, u.ID)
+				out["run_id"] = id
+				return err
+			case "delete":
+				tag, err := tx.Exec(ctx, "DELETE FROM job_runs WHERE id=$1 AND ended IS NOT NULL", single.ID)
+				if err == nil && tag.RowsAffected() == 0 {
+					return bad("Only a finished run can be deleted.")
+				}
+				return err
+			case "cancel-all":
+				_, err = tx.Exec(ctx, "UPDATE job_runs SET cancelled=true WHERE job_id=$1 AND ended IS NULL AND ($2 OR phase<>'WAITING')", j.ID, all.Queued)
+			default:
+				_, err = tx.Exec(ctx, "UPDATE job_runs SET cancelled=true WHERE id=$1 AND ended IS NULL", single.ID)
+			}
+			return err
+		})
+		var conflict *pgconn.PgError
+		if !errors.As(err, &conflict) || (conflict.Code != "40001" && !(conflict.Code == "23505" && conflict.ConstraintName == "job_tokens_pkey")) {
+			break
+		}
+	}
+	if err == nil {
+		httpapi.JSON(w, 200, out)
+	}
+	return err
+}
+
+// full says whether a run has to wait: for those that are active, and for those that
+// waited before it.
+func full(ctx context.Context, tx pgx.Tx, j job, run int64) (bool, error) {
+	var n int
+	err := tx.QueryRow(ctx, "SELECT count(*) FROM job_runs WHERE job_id=$1 AND ended IS NULL AND (phase<>'WAITING' OR id<$2)", j.ID, run).Scan(&n)
+	return n >= *j.Settings.MaxConcurrentRuns, err
+}
+
+func (in inputs) admit(ctx context.Context, tx pgx.Tx, j job, caller int64) (int64, error) {
+	var id, previous int64
+	if in.Token != nil {
+		if utf8.RuneCountInString(*in.Token) > 64 {
+			return 0, bad("idempotency_token allows up to 64 characters.")
+		}
+		err := tx.QueryRow(ctx, "SELECT run_id,job_id FROM job_tokens WHERE caller=$1 AND token=$2", caller, *in.Token).Scan(&id, &previous)
+		if err == nil {
+			if previous != j.ID {
+				return 0, bad("This idempotency_token belongs to another job.")
+			}
+			return id, nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return 0, err
+		}
+	}
+	if err := in.check(j.Settings); err != nil {
+		return 0, err
+	}
+	busy, err := full(ctx, tx, j, math.MaxInt64)
+	if err != nil {
+		return 0, err
+	}
+	phase := "QUEUED"
+	if busy {
+		phase = "WAITING"
+	}
+	token := in.Token
+	in.Token = nil
+	if err = tx.QueryRow(ctx, "INSERT INTO job_runs(job_id,account,inputs,phase) VALUES($1,$2,$3,$4) RETURNING id", j.ID, j.RunAs, text(in), phase).Scan(&id); err != nil {
+		return 0, err
+	}
+	if token != nil {
+		if _, err = tx.Exec(ctx, "INSERT INTO job_tokens(caller,token,job_id,run_id) VALUES($1,$2,$3,$4)", caller, *token, j.ID, id); err != nil {
+			return 0, err
+		}
+	}
+	if busy && (j.Settings.Queue == nil || !j.Settings.Queue.Enabled) {
+		err = finish(ctx, tx, id, "", 0, "MAXIMUM_CONCURRENT_RUNS_REACHED", "The job already has as many runs as it allows.")
+	}
+	return id, err
+}
+
+// finish records every terminal transition under the same lock as its consequences.
+func finish(ctx context.Context, tx pgx.Tx, id int64, holder string, step int64, result, message string) error {
+	phase := "TERMINATED"
+	switch result {
+	case "MAXIMUM_CONCURRENT_RUNS_REACHED", "EXCLUDED", "UPSTREAM_FAILED", "UPSTREAM_CANCELED":
+		phase = "SKIPPED"
+	}
+	if step != 0 {
+		_, err := tx.Exec(ctx, `UPDATE job_steps SET phase=$3,result=$4,message=$5,ended=now() WHERE run_id=$1 AND id=$6 AND ended IS NULL AND EXISTS(SELECT FROM job_runs WHERE id=$1 AND holder=$2 FOR UPDATE)`, id, holder, phase, result, message, step)
+		return err
+	}
+	_, err := tx.Exec(ctx, `WITH done AS (UPDATE job_runs SET phase=$3,result=$4,message=$5,ended=now() WHERE id=$1 AND holder=$2 AND ended IS NULL RETURNING id)
+ UPDATE job_tokens SET ended=now() FROM done WHERE run_id=done.id`, id, holder, phase, result, message)
+	return err
+}

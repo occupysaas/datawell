@@ -308,14 +308,8 @@ func (t *task) check(shared map[string]string, parameters map[string]bool) (size
 		if strings.ContainsRune(v, 0) {
 			return wrong("A parameter contains a character that can't be stored.")
 		}
-		for _, m := range filledIn.FindAllStringSubmatch(v, -1) {
-			name, ofJob := strings.CutPrefix(m[1], "job.parameters.")
-			switch {
-			case ofJob && !parameters[name]:
-				return wrong("The job has no parameter %s.", name)
-			case !ofJob && !slices.Contains([]string{"job.id", "job.run_id", "task.name"}, m[1]):
-				return wrong("DataWell doesn't fill in %s. It knows job.id, job.run_id, job.parameters.NAME and task.name.", m[0])
-			}
+		if why := unknownIn(v, func(name string) bool { return parameters[name] }); why != "" {
+			return wrong("%s", why)
 		}
 	}
 
@@ -440,6 +434,20 @@ func (s settings) work() string {
 		t.Description, t.EmailNotifications, t.WebhookNotifications, t.NotificationSettings = "", nil, nil, nil
 	}
 	return text(s)
+}
+
+// unknownIn says which {{...}} in a parameter can't be filled in.
+func unknownIn(v string, parameter func(name string) bool) string {
+	for _, m := range filledIn.FindAllStringSubmatch(v, -1) {
+		name, ofJob := strings.CutPrefix(m[1], "job.parameters.")
+		switch {
+		case ofJob && !parameter(name):
+			return fmt.Sprintf("The job has no parameter %s.", name)
+		case !ofJob && !slices.Contains([]string{"job.id", "job.run_id", "task.name"}, m[1]):
+			return fmt.Sprintf("DataWell doesn't fill in %s. It knows job.id, job.run_id, job.parameters.NAME and task.name.", m[0])
+		}
+	}
+	return ""
 }
 
 // fields are the names of all settings.

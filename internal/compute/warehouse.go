@@ -42,6 +42,13 @@ func mayRun(ctx context.Context, db access.Querier, person int64, id, warehouse 
 	if warehouse != "" {
 		return MayQuery(ctx, db, person, warehouse)
 	}
+	var job bool
+	if err := db.QueryRow(ctx, "SELECT EXISTS(SELECT FROM clusters WHERE cluster_id=$1 AND job_run IS NOT NULL AND person=$2)", id, person).Scan(&job); err != nil {
+		return err
+	}
+	if job {
+		return MayCreate(ctx, db, person)
+	}
 	return access.Check(ctx, db, person, clusters, id, attach)
 }
 
@@ -310,7 +317,7 @@ func MayRunCode(ctx context.Context, db access.Querier, person int64, id string)
 		return err
 	}
 	var own, hidden bool
-	if err := db.QueryRow(ctx, "SELECT person = $2 AND (SELECT active FROM users WHERE user_id = $2), warehouse_id IS NOT NULL FROM clusters WHERE cluster_id = $1", id, person).Scan(&own, &hidden); err != nil {
+	if err := db.QueryRow(ctx, "SELECT person = $2 AND (SELECT active FROM users WHERE user_id = $2), warehouse_id IS NOT NULL OR job_run IS NOT NULL FROM clusters WHERE cluster_id = $1", id, person).Scan(&own, &hidden); err != nil {
 		return err
 	}
 	if !own || hidden {

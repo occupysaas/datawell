@@ -285,3 +285,26 @@ func TestManySmallResults(t *testing.T) {
 		t.Errorf("the last one has %d bytes", len(data))
 	}
 }
+
+func TestWidgetsAndExit(t *testing.T) {
+	p, err := Start(t.Context(), program(t), "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	for _, code := range []string{"dbutils.widgets.get('missing')", "dbutils.fs.ls('/')"} {
+		if out, state := run(t, p, 1, code); state != "failed" || len(out) != 1 || out[0].Kind != "error" {
+			t.Fatalf("%s: %+v", state, out)
+		}
+	}
+	var exit Output
+	state, err := p.Run(t.Context(), Cell{ID: 2, Language: "python", Parameters: map[string]string{"x": "ok"}, Text: "print('before'); dbutils.notebook.exit(dbutils.widgets.get('x') * 600000); raise Exception()"}, func(o Output) error {
+		if o.Kind == "exit" {
+			exit = o
+		}
+		return nil
+	})
+	if err != nil || state != "ok" || !exit.More || exit.Text != strings.Repeat("ok", 1<<19) {
+		t.Fatalf("%s %v exit length %d", state, err, len(exit.Text))
+	}
+}

@@ -241,6 +241,7 @@ func TestWhoMayNotRun(t *testing.T) {
 	for name, c := range map[string][2]string{
 		"only reads":             {"UPDATE object_grants SET level = 'CAN_READ' WHERE kind = 'notebooks'", "UPDATE object_grants SET level = 'CAN_RUN' WHERE kind = 'notebooks'"},
 		"a cluster for SQL":      {"UPDATE clusters SET warehouse_id = (SELECT warehouse_id FROM warehouses LIMIT 1)", "UPDATE clusters SET warehouse_id = NULL"},
+		"a job cluster":          {"UPDATE clusters SET job_run = 1", "UPDATE clusters SET job_run = NULL"},
 		"a stopped cluster":      {"UPDATE clusters SET wanted = false", "UPDATE clusters SET wanted = true"},
 		"an account that is off": {"UPDATE users SET active = false", "UPDATE users SET active = true"},
 	} {
@@ -541,5 +542,33 @@ func TestAnInterruptBeforeItsCell(t *testing.T) {
 	defer stop()
 	if state, err := p.Run(ctx, Cell{ID: 7, Language: "python", Text: "while True: pass"}, func(Output) error { return nil }); err != nil || state != "interrupted" {
 		t.Errorf("it ended as %q, %v", state, err)
+	}
+}
+
+func TestNotebookStep(t *testing.T) {
+	t.Parallel()
+	b := newBench(t)
+	for _, tc := range []struct {
+		second  string
+		success bool
+		cells   int
+	}{
+		{"dbutils.notebook.exit(x)", true, 2}, {"1/0", false, 2}, {"%pip install six==1.17.0", false, 1},
+	} {
+		content := fmt.Sprintf(`{"cells":[{"cell_type":"markdown","source":["ignored"]},{"cell_type":"code","source":["x = dbutils.widgets.get('a')"]},{"cell_type":"code","source":[%q]},{"cell_type":"code","source":["raise Exception()"]}]}`, tc.second)
+		count := 0
+		var result string
+		err := b.RunNotebook(t.Context(), b.mei.ID, "c", "PYTHON", []byte(content), map[string]string{"a": "yes"}, func(i int, outputs []Output) error {
+			count++
+			for _, o := range outputs {
+				if o.Kind == "exit" {
+					result = o.Text
+				}
+			}
+			return nil
+		})
+		if (err == nil) != tc.success || count != tc.cells || tc.success && result != "yes" {
+			t.Errorf("%s: %d cells, result %q, error %v", tc.second, count, result, err)
+		}
 	}
 }

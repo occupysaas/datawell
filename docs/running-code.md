@@ -1,6 +1,6 @@
 # Running people's code
 
-DataWell can start an environment for each person or program that runs code: Spark in a container of its own. It's off until you turn it on. Programs can create clusters and run SQL over the [compatible API](compat/api.md), and people can run notebooks in the app. Jobs aren't there yet.
+DataWell can start an environment for each person or program that runs code: Spark in a container of its own. It's off until you turn it on. Programs can create clusters and run SQL over the [compatible API](compat/api.md), and people can run notebooks in the app. Programs can also start jobs made up of notebook tasks.
 
 ## Turn it on
 
@@ -142,3 +142,13 @@ An environment can reach the catalog and the files, and nothing else: not the in
 ## Turn it off
 
 Delete the clusters first, because Compose doesn't know the environments. Then run `docker compose --profile runner down` in `deploy/engines`, and start DataWell without `compose.runner.yaml`.
+
+## Notebook jobs
+
+Use `jobs/run-now` with a job ID. Read the run with `jobs/runs/get` and pass a task's run ID to `jobs/runs/get-output`. In Python, `dbutils.widgets.get("count")` reads a parameter and `dbutils.notebook.exit("done")` ends the task successfully. Validate parameters before using them in commands. Put any `%pip` cells before the first code that runs.
+
+**Everyone who can view a job can read its results**, including rows they could have no other way to read. Administrators can read them too. Check who has access before sharing a job. Results share a 500 MiB allowance per job. The oldest results go first. Runs stay for 60 days.
+
+Use a service account for jobs that have to outlive their maker. Save the job again after reviewing changes someone else made to a notebook. A run uses the versions it copied when it left the queue.
+
+Prefer the private environment that ends with the run. On an existing cluster, cancelling closes the task's Python. A program that escapes that session can live until the cluster stops. After a crash, check what a failed task already wrote before starting again.

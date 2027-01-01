@@ -65,11 +65,12 @@ type Column struct {
 
 // Cell is something to run.
 type Cell struct {
-	ID       int64             `json:"id"`
-	Number   int               `json:"number,omitzero"` // as its errors name it
-	Language string            `json:"language"`        // python or sql
-	Text     string            `json:"text"`
-	Settings map[string]string `json:"settings,omitzero"` // for Spark, with a new key
+	Parameters map[string]string `json:"parameters,omitempty"`
+	ID         int64             `json:"id"`
+	Number     int               `json:"number,omitzero"` // as its errors name it
+	Language   string            `json:"language"`        // python or sql
+	Text       string            `json:"text"`
+	Settings   map[string]string `json:"settings,omitzero"` // for Spark, with a new key
 }
 
 // Python is a running notebook. People's code runs in the same Python, so whatever it
@@ -323,6 +324,7 @@ func (p *Python) split(s string) (ready, held string) {
 
 // sieve lets through what a cell may show.
 type sieve struct {
+	exited      bool
 	p           *Python
 	each        func(Output) error
 	held        string // text that may be half a key
@@ -344,6 +346,17 @@ func (s *sieve) take(m message) error {
 	clean := s.p.clean
 	var out Output
 	switch m.Kind {
+	case "exit":
+		value := clean(m.Text)
+		more := m.More || len(value) > 1<<20
+		if len(value) > 1<<20 {
+			value = strings.ToValidUTF8(value[:1<<20], "")
+		}
+		if s.exited {
+			return nil
+		}
+		s.exited = true
+		return s.each(Output{Kind: m.Kind, Text: value, More: more})
 	case "error":
 		out = Output{Kind: m.Kind, Name: clean(m.Name), Message: clean(m.Message), Trace: clean(m.Trace)}
 	case "html":
