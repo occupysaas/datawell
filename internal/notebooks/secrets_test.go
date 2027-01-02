@@ -3,10 +3,12 @@ package notebooks
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -65,7 +67,7 @@ func TestSecretsInTheRealProgram(t *testing.T) {
 				t.Errorf("%s shows %s, without %s", text, shown, one)
 			}
 		}
-		if strings.Contains(shown, "TOPSECRET") || strings.Contains(shown, "VE9QU0VDUkVU") {
+		if strings.Contains(shown, "TOPSECRET") || strings.Contains(shown, "VE9QU0VDUkVU") || strings.Contains(shown, "fffe") || strings.Contains(shown, `xfe`) {
 			t.Errorf("%s shows the secret: %s", text, shown)
 		}
 	}
@@ -85,6 +87,10 @@ func TestSecretsInTheRealProgram(t *testing.T) {
 	says(`import os; os.write(1, s.encode()); os.write(2, s.encode())`, "ok", blacked)
 	says(`dbutils.notebook.exit(s)`, "ok", blacked)
 	says(`{s: [s]}`, "ok", blacked)
+	says(`raw = dbutils.secrets.getBytes("sales", "raw"); print(raw, [raw], raw.hex(), s.encode()); raw`, "ok", blacked+"' [b'"+blacked+"'] "+blacked+" b'"+blacked)
+	says(`print(s[:5], end=""); displayHTML("<b>x</b>"); print(s[5:])`, "ok", blacked)
+	// Each answer comes before the next question, however fast these are.
+	says("for i in range(900): dbutils.secrets.get('sales', 'salt')", "ok")
 	// On purpose it is easy, as the guide says.
 	says(`s[::-1]`, "ok", "TERCESPOT")
 	// Several threads at once each get their own answer, and too many requests are refused.
@@ -137,6 +143,25 @@ func TestMadeUpRequestsForSecrets(t *testing.T) {
 			t.Errorf("it asked for %+v", in)
 		}
 	}
+	// The next question can come before the server is done with the last one.
+	var n atomic.Int32
+	answered := make(chan struct{})
+	p := lines(t, nil, sent[0], sent[1], sent[2], object{"id": 1, "kind": "text", "text": "end"})
+	go func() {
+		defer close(answered)
+		for range 500 {
+			if n.Load() == 3 {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+	if _, err := p.Run(t.Context(), Cell{ID: 1, Secrets: func(context.Context, Asked) Answer { n.Add(1); return Answer{} }}, func(Output) error {
+		<-answered
+		return nil
+	}); err != nil || n.Load() != 3 {
+		t.Errorf("%d of 3 quick questions have an answer, %v", n.Load(), err)
+	}
 	// Nobody answers a cell that may not ask.
 	if shown, state := runWith(t, lines(t, nil, sent[0]), 1, "", nil); state != "ok" || shown != "" {
 		t.Errorf("without secrets: %s, %s", state, shown)
@@ -155,6 +180,14 @@ func TestTooManySecretsToHide(t *testing.T) {
 	}
 	if taken == 0 || p.size > mostHidden {
 		t.Errorf("%d secrets with %d bytes", taken, p.size)
+	}
+	// The largest that can be saved has room in a new Python, whatever is in it.
+	random := make([]byte, 128<<10)
+	_, _ = rand.Read(random)
+	for name, one := range map[string][]byte{"bytes": random, "a file": append(bytes.Repeat([]byte("0123456789abcde\n"), 8<<10)[:128<<10-2], "\n\n"...)} {
+		if fresh := (&Python{}); !fresh.conceal(one) {
+			t.Errorf("the largest of %s has no room", name)
+		}
 	}
 	if !p.conceal(value(0)) { // it is hidden already
 		t.Error("a known one is refused")

@@ -190,6 +190,10 @@ done
 same "the job with a secret succeeded" "$(jq -r .state.result_state <<<"$said")" SUCCESS
 task=$(jq -r '.tasks[0].run_id' <<<"$said")
 same "its result is blacked out" "$(api ada "2.2/jobs/runs/get-output?run_id=$task" | jq -r .notebook_output.result)" "19 ██████"
+step=$(curl -sS --fail -b "$work/ada" "$site/datawell/1/jobs/runs/$run/details" | jq -er '.steps[0].tries[0].step_id')
+curl -sS --fail -b "$work/ada" "$site/datawell/1/jobs/runs/$run/steps/$step/outputs" >"$work/outputs"
+same "its table is blacked out" "$(jq -r '[.cells[].outputs[] | select(.kind == "table")][0].rows[0][1]' "$work/outputs")" "██████"
+if grep -q only-for-this-check "$work/outputs"; then echo "FAILED the results have the secret" >&2; exit 1; fi
 echo "The client library for Go makes a job, starts it, and then lets a schedule start it, beside the next check"
 token=$(api ada 2.0/token/create '{"comment":"check","lifetime_seconds":3600}' | jq -er .token_value)
 go -C api/tools test -c -o "$work/check" ./mock

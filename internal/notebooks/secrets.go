@@ -35,6 +35,9 @@ type Answer struct {
 // answer passes a request of the cell that runs on to ask, and hides the value before
 // Python has it.
 func (p *Python) answer(ctx context.Context, ask func(context.Context, Asked) Answer, m message) {
+	if ctx.Err() != nil { // the cell has ended
+		return
+	}
 	ctx, cancel := context.WithTimeout(ctx, answering)
 	defer cancel()
 	var out Answer
@@ -77,7 +80,7 @@ func (p *Python) conceal(value []byte) bool {
 		for _, word := range fresh {
 			p.secrets[word] = true
 		}
-		p.size, p.words = size, nil
+		p.size, p.words = size, grow(p.words, fresh)
 	}
 	return true
 }

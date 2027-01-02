@@ -2,6 +2,7 @@ package notebooks
 
 import (
 	"encoding/base64"
+	"fmt"
 	"math/rand/v2"
 	"net/url"
 	"strings"
@@ -62,7 +63,7 @@ func TestBlackingOutAnyText(t *testing.T) {
 		text := word(40)
 		var b blackout
 		got, more := "", []string{all[0], all[1], all[2]}
-		b.look(newWords(all))
+		b.look(grow(grow(nil, all[:2]), all[2:])) // in one group or two
 		for rest := text; rest != ""; {
 			size := 1 + random.IntN(len(rest))
 			got += b.take(rest[:size])
@@ -78,11 +79,11 @@ func TestBlackingOutAnyText(t *testing.T) {
 func TestBlackingOutANewWord(t *testing.T) {
 	t.Parallel()
 	var b blackout
-	b.look(newWords([]string{"xabcdefgh"}))
+	b.look(grow(nil, []string{"xabcdefgh"}))
 	out := b.take("1 xabcd")
-	b.look(newWords([]string{"xabcdefgh", "cdef"}))
+	b.look(grow(nil, []string{"xabcdefgh", "cdef"}))
 	out += b.take("efg") + b.take("h 2 xab")
-	b.look(newWords([]string{"q"}))
+	b.look(grow(nil, []string{"q"}))
 	if out += b.take(" 3") + b.rest(); out != "1 "+blacked+" 2 xab 3" {
 		t.Errorf("%q", out)
 	}
@@ -92,7 +93,7 @@ func TestDisguises(t *testing.T) {
 	t.Parallel()
 	hidden := func(secret, text string) bool {
 		var b blackout
-		b.look(newWords(disguises([]byte(secret))))
+		b.look(grow(nil, disguises([]byte(secret))))
 		return !strings.Contains(b.take("before "+text+" after")+b.rest(), text)
 	}
 	for _, secret := range []string{"hunter22", `p&ss/w "ö<'d\ 😀`, "a+b=c?d~e.f"} {
@@ -110,7 +111,7 @@ func TestDisguises(t *testing.T) {
 		for _, name := range []string{"a:", "ab:", "abc:"} {
 			text := base64.StdEncoding.EncodeToString([]byte(name + secret))
 			var b blackout
-			b.look(newWords(disguises([]byte(secret))))
+			b.look(grow(nil, disguises([]byte(secret))))
 			if out := b.take(text) + b.rest(); !strings.Contains(out, blacked) || len(strings.ReplaceAll(out, blacked, "")) > 10 {
 				t.Errorf("%q after %q shows up as %s", secret, name, out)
 			}
@@ -124,7 +125,12 @@ func TestDisguises(t *testing.T) {
 			t.Errorf("%q shows %q", secret, text)
 		}
 	}
-	for _, secret := range []string{"abc", "a\n\n ", "", "  ab  "} {
+	for _, secret := range []string{" abc", "abc\n", "a\n\n "} {
+		if !hidden(secret, secret) {
+			t.Errorf("%q shows as it is", secret)
+		}
+	}
+	for _, secret := range []string{"abc", "a\n ", "", "öäü"} {
 		if got := disguises([]byte(secret)); len(got) != 0 {
 			t.Errorf("%q hides %q", secret, got)
 		}
@@ -150,5 +156,52 @@ func TestBlackingOutTakesStepsNotSquares(t *testing.T) {
 	}
 	if steps > 2*len(text)+2 {
 		t.Errorf("%d steps for %d bytes", steps, len(text))
+	}
+}
+
+// The first parts of a text that goes on for long are shown once, and nothing is looked at
+// again for each new piece.
+func TestManySmallPieces(t *testing.T) { // alone, because it counts allocations
+	text := strings.Repeat("abcd", 20_000)
+	var b blackout
+	b.look(grow(nil, []string{"abcd", text + "X"}))
+	for i := range len(text) {
+		if got := b.take(text[i : i+1]); got != "" {
+			t.Fatalf("%q shows after %d", got, i)
+		}
+	}
+	if len(b.spans) != 20_000 || cap(b.spans) > 40_000 {
+		t.Errorf("%d spans, room for %d", len(b.spans), cap(b.spans))
+	}
+	if got := testing.AllocsPerRun(100, func() { b.show(0) }); got != 0 {
+		t.Errorf("waiting takes %v allocations", got)
+	}
+	if got := b.take("Y") + b.rest(); got != strings.Repeat(blacked, 20_000)+"Y" {
+		t.Errorf("%d bytes", len(got))
+	}
+}
+
+// However many secrets come one by one, what is built for them stays in proportion.
+func TestGrowing(t *testing.T) {
+	t.Parallel()
+	var groups []group
+	built, size := 0, 0
+	add := func(word string) {
+		groups = grow(groups, []string{word})
+		built, size = built+groups[len(groups)-1].size, size+len(word)
+	}
+	add(strings.Repeat("large", 50_000))
+	for i := range 5000 {
+		add(fmt.Sprintf("word%06d", i))
+	}
+	if built > 20*size || len(groups) > 20 {
+		t.Errorf("built %d bytes for %d, in %d groups", built, size, len(groups))
+	}
+	var b blackout
+	b.look(groups)
+	for _, word := range []string{"word000000", "word004999", "word002345", strings.Repeat("large", 50_000)} {
+		if got := b.take(word) + b.rest(); got != blacked {
+			t.Errorf("%.20q shows", word)
+		}
 	}
 }
