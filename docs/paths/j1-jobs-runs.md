@@ -2,6 +2,8 @@
 
 Issue: [#26](https://github.com/occupysaas/datawell/issues/26)
 
+Implemented in the [jobs API](../jobs.md). See the [design](../superpowers/specs/2027-01-01-j1-jobs-runs-design.md) for the decisions.
+
 - **Area:** Jobs
 - **Size:** Large
 - **Needs:** [B2](b2-run-notebooks.md)

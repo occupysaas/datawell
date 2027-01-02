@@ -40,8 +40,8 @@ const trial Event = "datawell.test"
 // because those can hold data from tables.
 type Run struct {
 	Event         Event
-	JobID, RunID  int64
-	JobName       string
+	JobID, RunID  int64 // JobID is 0 for a run without a job
+	JobName, Step string
 	At            time.Time
 	JobPath, Path string // pages on this site, such as /jobs/7
 }
@@ -93,6 +93,9 @@ func Check(ctx context.Context, db querier, to To) error {
 	return nil
 }
 
+// ErrFull means Queue dropped the messages because too many wait.
+var ErrFull = errors.New("notification queue full")
+
 // Queue adds the messages about a run. They are sent once tx is committed, and
 // never if it isn't. Destinations that are gone are left out.
 func Queue(ctx context.Context, tx pgx.Tx, run Run, to To) error {
@@ -115,22 +118,22 @@ func Queue(ctx context.Context, tx pgx.Tx, run Run, to To) error {
 	}
 	if waiting >= mostWaiting {
 		slog.Error("too many notifications wait, so one was dropped", "job", run.JobID, "run", run.RunID, "event", run.Event)
-		return nil
+		return ErrFull
 	}
 	// Without this, deleting one meanwhile would fail the job's transaction.
 	if _, err := tx.Exec(ctx, "SELECT FROM notification_destinations WHERE destination_id = ANY($1::uuid[]) ORDER BY destination_id FOR KEY SHARE", ids); err != nil {
 		return err
 	}
 	// Someone who is named twice, also in a list of addresses, gets one message.
-	_, err := tx.Exec(ctx, `INSERT INTO notifications (destination_id, address, direct, through, event, job_id, run_id, job_name, happened_at, run_path, job_path)
+	_, err := tx.Exec(ctx, `INSERT INTO notifications (destination_id, address, direct, through, event, job_id, run_id, job_name, happened_at, run_path, job_path, step)
 		SELECT NULL::uuid, address, bool_or(id IS NULL), coalesce(array_agg(id) FILTER (WHERE id IS NOT NULL), '{}'),
-			$3::text, $4::bigint, $5::bigint, $6::text, $7::timestamptz, $8::text, $9::text FROM (
+			$3::text, $4::bigint, $5::bigint, $6::text, $7::timestamptz, $8::text, $9::text, $10::text FROM (
 				SELECT NULL::uuid AS id, unnest($1::text[]) AS address
 				UNION ALL SELECT destination_id, unnest(addresses) FROM notification_destinations WHERE destination_id = ANY($2::uuid[])
 			) named GROUP BY address
-		UNION ALL SELECT destination_id, NULL, false, '{}'::uuid[], $3::text, $4::bigint, $5::bigint, $6::text, $7::timestamptz, $8::text, $9::text FROM notification_destinations
+		UNION ALL SELECT destination_id, NULL, false, '{}'::uuid[], $3::text, $4::bigint, $5::bigint, $6::text, $7::timestamptz, $8::text, $9::text, $10::text FROM notification_destinations
 			WHERE destination_id = ANY($2::uuid[]) AND type <> 'EMAIL'`,
-		emails, ids, string(run.Event), run.JobID, run.RunID, run.JobName, run.At, run.Path, run.JobPath)
+		emails, ids, string(run.Event), run.JobID, run.RunID, run.JobName, run.At, run.Path, run.JobPath, run.Step)
 	return err
 }
 
@@ -229,8 +232,8 @@ func (s *Service) take(ctx context.Context, busy []string, mailBusy bool) (m mes
 			AND CASE WHEN address IS NOT NULL THEN NOT $2 ELSE destination_id <> ALL(coalesce($3::uuid[], '{}')) END
 			ORDER BY next_at LIMIT 1 FOR UPDATE SKIP LOCKED)
 		RETURNING notification_id::text, coalesce(destination_id::text, ''), coalesce(address, ''), taken,
-			event, job_id, run_id, job_name, happened_at, run_path, job_path`, taking, mailBusy, busy).
-		Scan(&m.id, &m.destination, &m.address, &m.taken, &m.Event, &m.JobID, &m.RunID, &m.JobName, &m.At, &m.Path, &m.JobPath)
+			event, job_id, run_id, job_name, step, happened_at, run_path, job_path`, taking, mailBusy, busy).
+		Scan(&m.id, &m.destination, &m.address, &m.taken, &m.Event, &m.JobID, &m.RunID, &m.JobName, &m.Step, &m.At, &m.Path, &m.JobPath)
 	return m, err
 }
 
@@ -404,13 +407,29 @@ func (s *Service) payload(m message) map[string]any {
 			links = append(links, map[string]string{"text": l[0], "href": l[1]})
 		}
 	}
-	return map[string]any{
+	out := map[string]any{
 		"event_type":   m.Event,
 		"workspace_id": "1", // DataWell has one workspace
 		"run":          map[string]string{"run_id": strconv.FormatInt(m.RunID, 10)},
 		"job":          map[string]string{"job_id": strconv.FormatInt(m.JobID, 10), "name": m.JobName},
 		"links":        links,
 	}
+	if m.JobID == 0 { // a run without a job
+		out["job"] = map[string]string{"name": m.JobName}
+	}
+	if m.Step != "" {
+		out["task"] = map[string]string{"task_key": m.Step}
+	}
+	return out
+}
+
+// about names the job, and the step if the message is about one. Without that, a step
+// that is tried again would read as if the job had failed.
+func (m message) about() string {
+	if m.Step == "" {
+		return m.JobName
+	}
+	return m.JobName + " › " + m.Step
 }
 
 var said = map[Event]string{Started: "started", Succeeded: "succeeded", Failed: "failed", Late: "is taking longer than its limit"}
@@ -421,7 +440,7 @@ func (s *Service) chat(m message) string {
 	if m.Event == trial {
 		return "This is a test message from DataWell."
 	}
-	name := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(strings.Join(strings.Fields(m.JobName), " "))
+	name := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(strings.Join(strings.Fields(m.about()), " "))
 	out := name + " " + said[m.Event] + " (" + when(m.At) + ")"
 	if link := s.link(m.Path); link != "" {
 		out += "\n<" + link + "|View the run>"
@@ -457,7 +476,7 @@ func (s *Service) sendMail(ctx context.Context, m message) error {
 	}
 	out := mail.Message{
 		To: m.address, Language: language, ID: m.id,
-		Text:   mail.Phrase{Key: texts[m.Event], Values: map[string]string{"job": m.JobName}},
+		Text:   mail.Phrase{Key: texts[m.Event], Values: map[string]string{"job": m.about()}},
 		Link:   s.link(m.Path),
 		Button: mail.Phrase{Key: "email.jobButton"},
 		Note:   mail.Phrase{Key: "email.jobNote", Values: map[string]string{"time": when(m.At)}},

@@ -192,6 +192,13 @@ func (s *Service) readRun(w http.ResponseWriter, r *http.Request, u auth.User) e
 		}
 		n[name] = v
 	}
+	if op == "messages" {
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil {
+			return missingRun
+		}
+		n["run_id"] = id
+	}
 	limit, offset := n["limit"], n["offset"]
 	if !q.Has("limit") {
 		limit = 20
@@ -239,6 +246,13 @@ func (s *Service) readRun(w http.ResponseWriter, r *http.Request, u auth.User) e
 				return missingRun
 			}
 			if err != nil {
+				return err
+			}
+			if op == "messages" {
+				if row.ID != id {
+					return missingRun
+				}
+				answer, err = messages(ctx, tx, id)
 				return err
 			}
 			out := row.answer()

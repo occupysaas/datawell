@@ -17,6 +17,12 @@ left() {
 }
 [ -z "$(left ps -a; left volume ls)" ] || { echo "There is a preview here already, or Docker doesn't answer. This would delete it." >&2; exit 1; }
 work=$(mktemp -d)
+# The server sends email to this computer, which only notes who it is for.
+host=$(docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}')
+touch "$work/mail"
+python3 scripts/receive-mail.py "$host" "$work/mail" &
+mail=$!
+export DATAWELL_URL=$site DATAWELL_SMTP_ADDR=$host:18625 DATAWELL_SMTP_FROM=datawell@example.com DATAWELL_SMTP_TLS=off
 finish() {
 	status=$?
 	if [ "$status" != 0 ]; then
@@ -24,6 +30,8 @@ finish() {
 		for c in $(left ps -a | sort -u); do docker inspect -f '== {{.Name}}' "$c"; docker logs --tail 30 "$c"; done 2>&1 || true
 		./preview.sh delete --yes </dev/null || true
 	fi
+	kill "$mail" ${library:-} 2>/dev/null || true
+	wait "$mail" ${library:-} 2>/dev/null || true
 	rm -rf "$work"
 	exit "$status"
 }
@@ -161,9 +169,15 @@ task=$(jq -r '.tasks[] | select(.task_key == "sql") | .run_id' <<<"$said")
 same "SQL counted the rows" "$(api ada "2.2/jobs/runs/get-output?run_id=$task" | jq -r '.sql_output.file_output.query_result.rows[0].values[0].string_value')" 13
 task=$(jq -r '.tasks[] | select(.task_key == "read") | .run_id' <<<"$said")
 same "the last notebook saw the requested rows" "$(api ada "2.2/jobs/runs/get-output?run_id=$task" | jq -r .notebook_output.result)" 13
+echo "The client library for Go makes a job, starts it and waits for it, beside the next check"
+token=$(api ada 2.0/token/create '{"comment":"check","lifetime_seconds":3600}' | jq -er .token_value)
+go -C api/tools test -c -o "$work/check" ./mock
+DATAWELL_LIVE_URL=$site DATAWELL_LIVE_TOKEN=$token DATAWELL_LIVE_USER=ada@example.com \
+	"$work/check" -test.v -test.run TestDatabricksSDKGoJobs >"$work/library" 2>&1 &
+library=$!
 echo "Mend a failed notebook and repair the same run"
 job_notebook mend 'raise ValueError("before repair")'
-job=$(api ada 2.2/jobs/create '{"tasks":[{"task_key":"mend","notebook_task":{"notebook_path":"/Users/ada@example.com/mend"}}]}' | jq -er .job_id)
+job=$(api ada 2.2/jobs/create '{"email_notifications":{"on_failure":["broke@example.com"],"on_success":["mended@example.com"]},"tasks":[{"task_key":"mend","notebook_task":{"notebook_path":"/Users/ada@example.com/mend"}}]}' | jq -er .job_id)
 run=$(api ada 2.2/jobs/run-now "{\"job_id\":$job}" | jq -er .run_id)
 for expected in FAILED SUCCESS; do
 	if [ "$expected" = SUCCESS ]; then
@@ -177,8 +191,15 @@ for expected in FAILED SUCCESS; do
 	done
 	same "notebook should end as $expected" "$(jq -r .state.result_state <<<"$said")" "$expected"
 done
-
-
+for _ in $(seq 60); do
+	said=$(curl -sS --fail -b "$work/ada" "$site/datawell/1/jobs/runs/$run/messages" | jq -c '[.messages[] | .event + " " + .status] | sort')
+	if [[ $said != *waiting* ]]; then break; fi
+	sleep 1
+done
+same "both messages were sent" "$said" '["jobs.on_failure sent","jobs.on_success sent"]'
+wait "$library" || { cat "$work/library"; exit 1; }
+same "the library saw the job succeed" "$(grep -c '^--- PASS: TestDatabricksSDKGoJobs' "$work/library")" 1
+same "one email said that it failed, and one that it worked" "$(sort "$work/mail" | tr '\n' ' ')" "broke@example.com mended@example.com "
 
 echo "Stopping keeps the data"
 ./preview.sh stop </dev/null

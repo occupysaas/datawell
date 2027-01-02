@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -519,7 +520,9 @@ func TestCheckAndQueueLimits(t *testing.T) {
 		SELECT 'a@example.com', true, 'jobs.on_start', 1, 1, 'x', now(), '', '' FROM generate_series(1, $1)`, mostWaiting); err != nil {
 		t.Fatal(err)
 	}
-	s.queue(t, failure, To{Destinations: []string{id}})
+	if err := pgx.BeginFunc(t.Context(), s.DB, func(tx pgx.Tx) error { return Queue(t.Context(), tx, failure, To{Destinations: []string{id}}) }); err != ErrFull {
+		t.Fatal(err)
+	}
 	var n int
 	if err := s.DB.QueryRow(t.Context(), "SELECT count(*) FROM notifications").Scan(&n); err != nil || n != mostWaiting {
 		t.Errorf("%d messages, %v", n, err)
@@ -595,5 +598,21 @@ func TestATrialIsTriedOnce(t *testing.T) {
 	var problem string
 	if err := s.DB.QueryRow(t.Context(), "SELECT problem FROM notifications WHERE done_at IS NOT NULL ORDER BY created_at DESC LIMIT 1").Scan(&problem); err != nil || !strings.Contains(problem, "503") {
 		t.Errorf("problem = %q, %v", problem, err)
+	}
+}
+
+// A step that is tried again mustn't read as if its job had failed.
+func TestStepIsNamed(t *testing.T) {
+	s := &Service{}
+	m := message{Run: Run{Event: Failed, JobName: "Nightly"}}
+	if got := s.chat(m); !strings.HasPrefix(got, "Nightly failed") || s.payload(m)["task"] != nil {
+		t.Error(got)
+	}
+	if got := fmt.Sprint(s.payload(m)["job"]); got != "map[name:Nightly]" {
+		t.Error("a run without a job", got)
+	}
+	m.Step = "load"
+	if got := s.chat(m); !strings.HasPrefix(got, "Nightly › load failed") || fmt.Sprint(s.payload(m)["task"]) != "map[task_key:load]" {
+		t.Error(got)
 	}
 }
