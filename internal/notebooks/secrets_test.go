@@ -5,8 +5,10 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -171,20 +173,26 @@ func TestMadeUpRequestsForSecrets(t *testing.T) {
 func TestTooManySecretsToHide(t *testing.T) {
 	t.Parallel()
 	p := &Python{}
-	value := func(i int) []byte { return bytes.Repeat([]byte(fmt.Sprintf("%08d", i)), 16<<10) }
+	all := make([][]byte, 101)
+	for i := range all {
+		raw := make([]byte, 64<<10)
+		_, _ = rand.Read(raw)
+		all[i] = []byte(hex.EncodeToString(raw))
+	}
+	value := func(i int) []byte { return all[i] }
 	taken := 0
 	for p.conceal(value(taken)) {
-		if taken++; taken > 100 {
+		if taken++; taken == 100 {
 			t.Fatal("there is no limit")
 		}
 	}
-	if taken == 0 || p.size > mostHidden {
+	if taken < 2 || p.size > mostHidden {
 		t.Errorf("%d secrets with %d bytes", taken, p.size)
 	}
 	// The largest that can be saved has room in a new Python, whatever is in it.
 	random := make([]byte, 128<<10)
 	_, _ = rand.Read(random)
-	for name, one := range map[string][]byte{"bytes": random, "a file": append(bytes.Repeat([]byte("0123456789abcde\n"), 8<<10)[:128<<10-2], "\n\n"...)} {
+	for name, one := range map[string][]byte{"bytes": random, "quotes": []byte(strings.Repeat(`"`, 128<<10-20) + " a/b & >>> \x01é c"), "a file": append(bytes.Repeat([]byte("0123456789abcde\n"), 8<<10)[:128<<10-2], "\n\n"...)} {
 		if fresh := (&Python{}); !fresh.conceal(one) {
 			t.Errorf("the largest of %s has no room", name)
 		}
@@ -285,4 +293,25 @@ func TestWhoseSecretsACellGets(t *testing.T) {
 			t.Errorf("a step with somebody else's: %q", got)
 		}
 	}
+}
+
+// Secrets that are nearly the same need little room, also for what they were cut from.
+func TestAlikeSecretsNeedLittleMemory(t *testing.T) { // alone, because it looks at the whole memory
+	p := &Python{}
+	room := func() uint64 {
+		var m runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&m)
+		return m.HeapAlloc
+	}
+	before := room()
+	for i := range 100 {
+		if !p.conceal([]byte(fmt.Sprintf("%08d", i) + strings.Repeat("A", 128<<10-8))) {
+			t.Fatalf("no room for %d", i)
+		}
+	}
+	if after := room(); after > before+64<<20 {
+		t.Errorf("they take %d MiB", (after-before)>>20)
+	}
+	runtime.KeepAlive(p)
 }
