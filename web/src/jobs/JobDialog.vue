@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { events } from './edit'
+import { events, inWords } from './edit'
 import JobSources from './JobSources.vue'
 import EditJob from './EditJob.vue'
 import ShareDialog from '../sql/ShareDialog.vue'
@@ -120,6 +120,7 @@ const other = computed(() => {
   }
   return fields.join(', ')
 })
+const compute = (s: CompatibleSchemas['JobsTask']) => s.sql_task?.warehouse_id || s.existing_cluster_id || s.job_cluster_key || (s.new_cluster ? JSON.stringify(s.new_cluster) : '')
 function edit(key?: string) {
   step.value = key
   editing.value = true
@@ -212,13 +213,10 @@ async function remove() {
       </div>
       <p v-if="notice" role="status">{{ t(notice) }}</p>
       <JobSources :job="job" :busy="busy" @confirm="confirmSource" />
-      <template v-if="manages(job.level) && (!job.decides || session.administrator || job.service)">
-        <p v-if="!job.decides">{{ t('edit.reason') }}</p>
-        <FormRow>
-          <FormField v-if="session.administrator" :label="t('edit.service')"><TextInput v-model="service" /></FormField>
-          <FormActions><AppButton :disabled="busy || sameAccount" @click="review">{{ t('edit.take') }}</AppButton></FormActions>
-        </FormRow>
-      </template>
+      <div v-if="manages(job.level) && !job.decides" class="mb-4 flex flex-wrap items-center gap-2">
+        <p class="grow">{{ t('edit.reason') }}</p>
+        <AppButton :disabled="busy" @click="service = ''; review()">{{ t('edit.take') }}</AppButton>
+      </div>
       <TabPanel tab="runs">
         <LoadingSpinner v-if="!page" />
         <template v-else>
@@ -240,18 +238,26 @@ async function remove() {
       </TabPanel>
       <TabPanel tab="settings">
         <div class="grid min-w-0 grid-cols-1 gap-3 wrap-anywhere">
-          <p>{{ t('edit.when') }} · {{ settings?.schedule?.quartz_cron_expression || (settings?.trigger?.periodic ? settings.trigger.periodic.interval + ' ' + settings.trigger.periodic.unit : t('edit.manual')) }} · {{ zone }}</p>
+          <p>{{ t('edit.when') }} · {{ inWords(settings ?? {}, t, locale) }}</p>
           <p>{{ t('edit.failures') }} · {{ settings?.email_notifications?.on_failure?.join(', ') || '—' }}</p>
           <template v-for="event in events" :key="event"><p v-if="settings?.email_notifications?.[event]?.length">{{ state(event,t) }} · {{ settings.email_notifications[event]?.join(', ') }}</p></template>
-          <p>{{ t('edit.timeout') }} · {{ settings?.timeout_seconds ?? 0 }}</p>
-          <p>{{ t('jobs.parameters') }} <span v-for="p in settings?.parameters" :key="p.name"> · <bdi>{{ p.name }} = {{ p.default }}</bdi></span></p>
-          <p v-for="s in settings?.tasks" :key="s.task_key"><bdi>{{ s.task_key }}</bdi> · {{ t('edit.retries') }} {{ s.max_retries ?? 0 }} · {{ t('edit.timeout') }} {{ s.timeout_seconds ?? 0 }}
-            · {{ t('edit.compute') }} <bdi>{{ s.sql_task?.warehouse_id || s.existing_cluster_id || s.job_cluster_key || s.new_cluster || '—' }}</bdi></p>
+          <p v-if="settings?.timeout_seconds">{{ t('edit.timeout') }} · {{ settings.timeout_seconds }}</p>
+          <p v-if="settings?.parameters?.length">{{ t('jobs.parameters') }} <span v-for="p in settings?.parameters" :key="p.name"> · <bdi>{{ p.name }} = {{ p.default }}</bdi></span></p>
+          <template v-for="s in settings?.tasks" :key="s.task_key">
+            <p v-if="s.max_retries || s.timeout_seconds || compute(s)"><bdi>{{ s.task_key }}</bdi>
+              <template v-if="s.max_retries"> · {{ t('edit.retries') }} {{ s.max_retries }}</template>
+              <template v-if="s.timeout_seconds"> · {{ t('edit.timeout') }} {{ s.timeout_seconds }}</template>
+              <template v-if="compute(s)"> · {{ t('edit.compute') }} <bdi>{{ compute(s) }}</bdi></template></p>
+          </template>
           <p v-if="other">{{ t('edit.other') }} · <bdi>{{ other }}</bdi></p>
           <div v-if="manages(job.level)" class="flex flex-wrap gap-2">
             <AppButton @click="edit()">{{ t('action.editSettings') }}</AppButton>
             <AppButton variant="danger" @click="warning = ''; deleting = true">{{ t('action.delete') }}</AppButton>
           </div>
+          <FormRow v-if="session.administrator">
+            <FormField :label="t('edit.service')"><TextInput v-model="service" dir="ltr" /></FormField>
+            <FormActions><AppButton :disabled="busy || sameAccount" @click="review">{{ t('edit.take') }}</AppButton></FormActions>
+          </FormRow>
         </div>
       </TabPanel>
       <TabPanel tab="access">

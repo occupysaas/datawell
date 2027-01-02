@@ -8,12 +8,11 @@ import CheckBox from '../ui/CheckBox.vue'
 import SelectInput from '../ui/SelectInput.vue'
 import TextInput from '../ui/TextInput.vue'
 import LoadingSpinner from '../ui/LoadingSpinner.vue'
-import { days, timing, type choice, type Settings } from './edit'
+import { days, kinds, timing, weekday, type choice, type Settings } from './edit'
 import { nextTime } from './jobs'
 
 const props = defineProps<{ when: ReturnType<typeof choice>; old: Settings }>()
 const { t, locale } = useI18n()
-const kinds = ['edit.manual','edit.hours','edit.daily','edit.weekly','edit.monthly','edit.expression']
 const options = computed(() => kinds.map(key => ({ value: key.slice(5), label: t(key) })).concat(
   props.old.trigger?.periodic && props.old.trigger.periodic.unit !== 'HOURS' ? [{ value: 'periodic', label: props.old.trigger.periodic.interval + ' ' + props.old.trigger.periodic.unit }] : []))
 const upcoming = ref<string[]>([])
@@ -54,11 +53,11 @@ watch(() => timing(props.when, props.old), (body, _, cleanup) => {
     <FormField v-if="['daily','weekly','monthly'].includes(when.kind)" :label="t('edit.time')"><TextInput v-model="when.time" dir="ltr" pattern="([01][0-9]|2[0-3]):[0-5][0-9]" required /></FormField>
     <FormField v-if="!['manual','hours','periodic'].includes(when.kind)" :label="t('edit.zone')"><TextInput v-model="when.zone" dir="ltr" /></FormField>
   </FormRow>
-  <div v-if="when.kind === 'weekly'" class="flex flex-wrap gap-2">
-    <CheckBox v-for="(d,i) in days" :key="d" :label="new Date(2024,0,i+1).toLocaleDateString(locale,{ weekday:'short' })"
+  <div v-if="when.kind === 'weekly'" class="mb-4 flex flex-wrap gap-x-5">
+    <CheckBox v-for="d in days" :key="d" :label="weekday(d, locale)"
       :model-value="when.days.includes(d)" @update:model-value="on => when.days = on ? [...when.days,d] : when.days.filter(x => x !== d)" />
   </div>
   <LoadingSpinner v-if="loading" />
   <p v-else-if="error" role="alert">{{ error }}</p>
-  <p v-else-if="upcoming.length" role="status">{{ t('jobs.next') }} · {{ upcoming.join(' · ') }}</p>
+  <p v-else-if="upcoming.length" role="status" class="mb-4">{{ t('jobs.next') }} · {{ upcoming.join(' · ') }}</p>
 </template>

@@ -131,7 +131,7 @@ async function save(remove = false) {
             <FormRow v-for="(p,i) in parameters" :key="i">
               <FormField :label="t('field.name')"><TextInput v-model="p.name" required /></FormField>
               <FormField :label="t('edit.default')"><TextInput v-model="p.default" /></FormField>
-              <FormActions><AppButton @click="parameters.splice(i,1)">{{ t('share.remove') }}</AppButton></FormActions>
+              <FormActions><AppButton @click="parameters.splice(i,1)">{{ t('action.delete') }}</AppButton></FormActions>
             </FormRow>
             <AppButton @click="parameters.push({ name:'', default:'' })">{{ t('edit.parameter') }}</AppButton>
           </template>
@@ -152,7 +152,7 @@ async function save(remove = false) {
           <FormActions>
             <AppButton v-if="conflict" @click="emit('reload')">{{ t('edit.reload') }}</AppButton>
             <template v-else>
-              <AppButton v-if="step && tasks.length > 1" variant="danger" @click="save(true)">{{ t('share.remove') }}</AppButton>
+              <AppButton v-if="step && tasks.length > 1" variant="danger" @click="save(true)">{{ t('action.delete') }}</AppButton>
               <AppButton type="submit" variant="primary" :busy="busy">{{ t('action.save') }}</AppButton>
             </template>
           </FormActions>

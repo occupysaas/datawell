@@ -138,8 +138,7 @@ for (const status of [403,404]) test('unavailable job and run ' + status, async 
 
 test('make a job by keyboard and open it', async ({ page }) => {
   await pretend(page)
-  await page.route('**/datawell/1/workspace/shared', r => r.fulfill({ json: { objects: [] } }))
-  await page.route('**/api/2.0/workspace/list?*', r => r.fulfill({ json: { objects: [{ path: '/Sales', object_type: 'NOTEBOOK' }] } }))
+  await page.route('**/datawell/1/workspace/find?*', r => r.fulfill({ json: { paths: ['/Sales'], more: false } }))
   await page.route(base + '/times', r => r.fulfill({ json: { next: [started] } }))
   const made: unknown[] = []
   await page.route('**/api/2.2/jobs/create', r => {

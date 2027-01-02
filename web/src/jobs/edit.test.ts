@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { changes, choice, circular, replace, timing, type Settings } from './edit'
+import { changes, choice, circular, replace, timing, type Settings, inWords } from './edit'
 
 for (const [kind, expression] of [['daily','0 5 8 * * ?'], ['weekly','0 5 8 ? * MON,FRI'], ['monthly','0 5 8 23 * ?']] as const) {
   test(kind, () => {
@@ -44,4 +44,14 @@ test('send only edits, with complete changed objects', () => {
 test('direct and indirect circles', () => {
   expect(circular(tasks)).toBe(false)
   for (const task_key of ['one','three']) expect(circular(replace(tasks,'one',{ ...first, depends_on: [{ task_key }] }))).toBe(true)
+})
+
+test('a schedule in words', () => {
+  const t = (key: string) => key
+  const words = (quartz_cron_expression: string) => inWords({ schedule: { quartz_cron_expression, timezone_id: 'UTC' } }, t, 'en')
+  expect(words('0 0 2 ? * MON,WED')).toBe('edit.weekly · Mon, Wed · 02:00 · UTC')
+  expect(words('0 30 9 31 * ?')).toBe('edit.monthly · edit.day 31 · 09:30 · UTC')
+  expect(words('0 0/5 * * * ?')).toBe('edit.expression · 0 0/5 * * * ? · UTC')
+  expect(inWords({ trigger: { periodic: { interval: 6, unit: 'HOURS' } } }, t, 'en')).toBe('edit.hours · 6')
+  expect(inWords({}, t, 'en')).toBe('edit.manual')
 })

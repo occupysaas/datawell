@@ -3,6 +3,7 @@ import type { CompatibleSchemas } from '../api/client'
 export type Settings = CompatibleSchemas['JobsJobSettings']
 export type Task = CompatibleSchemas['JobsTask']
 export const events = ['on_start', 'on_success', 'on_duration_warning_threshold_exceeded'] as const
+export const kinds = ['edit.manual', 'edit.hours', 'edit.daily', 'edit.weekly', 'edit.monthly', 'edit.expression']
 export const days = 'MON TUE WED THU FRI SAT SUN'.split(' ')
 
 export function choice({ schedule, trigger }: Settings): { kind: string; zone: string; hours: string; expression: string; time: string; day: string; days: string[] } {
@@ -21,6 +22,18 @@ export function choice({ schedule, trigger }: Settings): { kind: string; zone: s
     days: week === '?' ? c.days : days.filter(d => week.split(',').includes(d)),
     day: Number(date) ? date : '1' }
   return timing(simple, {}).schedule?.quartz_cron_expression === expression ? simple : c
+}
+
+/** 2024 began on a Monday. */
+export const weekday = (day: string, locale: string) => new Date(2024, 0, days.indexOf(day) + 1).toLocaleDateString(locale, { weekday: 'short' })
+
+/** When a job starts, in words. An expression that no simple choice has stays as it is. */
+export function inWords(s: Settings, t: (key: string) => string, locale: string) {
+  const c = choice(s)
+  if (c.kind === 'periodic') return s.trigger!.periodic!.interval + ' ' + s.trigger!.periodic!.unit
+  const more = { manual: [], hours: [c.hours], daily: [c.time], weekly: [c.days.map(d => weekday(d, locale)).join(', '), c.time],
+    monthly: [t('edit.day') + ' ' + c.day, c.time], expression: [c.expression] }[c.kind] ?? []
+  return [t(kinds.find(k => k.slice(5) === c.kind)!), ...more, ...(s.schedule ? [c.zone] : [])].join(' · ')
 }
 
 export function timing(c: ReturnType<typeof choice>, old: Settings): Pick<Settings,'schedule'|'trigger'> {
