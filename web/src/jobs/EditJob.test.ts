@@ -75,11 +75,13 @@ test('the notebook shortcut uses the same form and visible failure address', asy
   await mount({ notebook: '/sales' })
   expect(input('Notebook').value).toBe('/sales')
   expect(input('Email on failure').value).toBe('maker@example.org')
+  expect(input('Name').value).toBe('sales')
   fill('Name','Sales')
   await save()
   expect(post).toHaveBeenCalledWith('/api/2.2/jobs/create', { body: {
     name: 'Sales', tasks: [{ task_key: 'first', notebook_task: { notebook_path: '/sales' } }],
     email_notifications: { on_failure: ['maker@example.org'] },
+    schedule: { timezone_id: expect.any(String), quartz_cron_expression: '0 0 9 * * ?' },
   } })
   expect(push).toHaveBeenCalledWith('/jobs/7')
 })

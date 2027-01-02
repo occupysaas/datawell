@@ -83,7 +83,7 @@ gh issue list -R occupysaas/datawell --label path --state open --limit 100
 
 ### Jobs
 
-See [Jobs and runs](../jobs.md) for the API of J1 and J2. Pages follow in J3.
+See [Jobs and runs](../jobs.md) for the pages and the API.
 
 | Item | Size | Needs | 0.1.0 | Issue |
 |---|---|---|---|---|

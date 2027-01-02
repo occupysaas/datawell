@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/occupysaas/datawell/internal/api"
+	"github.com/occupysaas/datawell/internal/jobs"
+	"github.com/occupysaas/datawell/internal/notebooks"
 )
 
 const ownJobs = "/datawell/1/jobs"
@@ -315,6 +317,47 @@ func TestJobPageTiming(t *testing.T) {
 	s.exec("CREATE TRIGGER away AFTER INSERT OR UPDATE ON job_sources EXECUTE FUNCTION trash()")
 	ada.want(409, "PUT", url, fmt.Sprintf(`{"state":%q,"take_over":true,"sources_state":%q}`, seen.at("state"), seen.at("sources_state")))
 	equal(t, "account", mei.want(200, "GET", url, "").at("account"), "mei@example.com")
+}
+
+func TestKeepRuns(t *testing.T) {
+	t.Parallel()
+	s, _, ada, mei, _ := newComputeSite(t)
+	const url = "/datawell/1/job-settings"
+	mei.want(403, "GET", url, "")
+	mei.want(403, "PUT", url, `{"keepDays":30,"before":60}`)
+	got := ada.want(200, "GET", url, "")
+	strict[api.JobSettings](got)
+	equal(t, "days", number(got.at("keepDays")), "60")
+	const path = "/Users/mei@example.com/load"
+	mei.notebook(path)
+	job := mei.job(`{"name":"Nightly",` + steps(path) + `}`)
+	for _, age := range []int{5, 29, 31, 59, 61, 364, 366} {
+		run := number(mei.want(200, "POST", jobPath+"run-now", fmt.Sprintf(`{"job_id":%s,"idempotency_token":"%d"}`, job, age)).at("run_id"))
+		s.exec("UPDATE job_runs SET ended=now()-$2*interval '1 day',phase='TERMINATED',result='SUCCESS' WHERE id=$1", run, age)
+		s.exec("UPDATE job_tokens SET ended=now()-$2*interval '1 day' WHERE run_id=$1", run, age)
+	}
+	tidy := func(runs, tokens string) {
+		t.Helper()
+		if err := jobs.Tidy(t.Context(), &notebooks.Service{DB: s.db}); err != nil {
+			t.Fatal(err)
+		}
+		equal(t, "runs", s.one("SELECT count(*)::text FROM job_runs"), runs)
+		equal(t, "tokens", s.one("SELECT count(*)::text FROM job_tokens"), tokens)
+	}
+	change := func(status, days, before int) {
+		t.Helper()
+		ada.want(status, "PUT", url, fmt.Sprintf(`{"keepDays":%d,"before":%d}`, days, before))
+	}
+	change(400, 6, 60)
+	change(400, 366, 60)
+	change(204, 365, 60)
+	tidy("6", "6")
+	change(409, 7, 60) // she saw another number
+	change(204, 60, 365)
+	tidy("4", "4")
+	change(204, 30, 60)
+	tidy("2", "4") // a token stays for 60 days at least, so that nobody starts a run twice
+	equal(t, "history", s.one("SELECT count(*)::text FROM audit_entries WHERE object_type='job_settings'"), "3")
 }
 
 func TestFindRunnable(t *testing.T) {

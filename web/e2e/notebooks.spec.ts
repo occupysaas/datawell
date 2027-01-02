@@ -320,3 +320,26 @@ test('a workspace file opens read-only', async ({ page }) => {
   await expect(dialog.getByRole('textbox')).toContainText('select 42')
   await expect(dialog.getByRole('button', { name: 'Run all' })).toHaveCount(0)
 })
+
+test('a notebook is run on a schedule', async ({ page }) => {
+  const name = `Plan ${unique()}`
+  await open(page, '/')
+  const content = Buffer.from(JSON.stringify({ nbformat: 4, nbformat_minor: 5, metadata: {}, cells: [] })).toString('base64')
+  expect((await page.request.post('/api/2.0/workspace/import', { data: { path: `/Shared/${name}`, format: 'JUPYTER', language: 'PYTHON', content } })).ok()).toBe(true)
+  await page.route('**/api/2.1/clusters/*', (route) => route.fulfill({ json: route.request().url().includes('spark-versions') ? { versions: [] } : { clusters: [] } }))
+  // This server has no compute, so nobody could run anything.
+  await page.route('**/datawell/1/notebooks/*/runs', (route) => route.fulfill({ json: { may_run: true, sessions: [], runs: [] } }))
+  let sent: Record<string, unknown> = {}
+  await page.route('**/api/2.2/jobs/create', (route) => {
+    sent = route.request().postDataJSON()
+    return route.fulfill({ json: { job_id: 7 } })
+  })
+  await open(page, '/notebooks/open?' + new URLSearchParams({ path: `/Shared/${name}` }))
+  await page.getByRole('button', { name: 'Run on a schedule' }).click()
+  const form = page.getByRole('dialog', { name: 'New job' })
+  await expect(form.getByLabel('Name', { exact: true })).toHaveValue(name)
+  await checkPage(page)
+  await form.getByRole('button', { name: 'Save' }).click()
+  await expect(page).toHaveURL(/\/jobs\/7/)
+  expect(sent).toMatchObject({ name, tasks: [{ notebook_task: { notebook_path: `/Shared/${name}` } }], schedule: { quartz_cron_expression: '0 0 9 * * ?' } })
+})

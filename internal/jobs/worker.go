@@ -38,8 +38,8 @@ type run struct {
 }
 
 func Tidy(ctx context.Context, s *notebooks.Service) error {
-	_, err := s.DB.Exec(ctx, `DELETE FROM job_tokens t WHERE ended<now()-interval '60 days' OR ended IS NULL AND NOT EXISTS(SELECT FROM job_runs WHERE id=t.run_id);
- DELETE FROM job_runs WHERE ended<now()-interval '60 days';
+	_, err := s.DB.Exec(ctx, `DELETE FROM job_tokens t WHERE ended<now()-greatest(60,(SELECT keep_days FROM job_settings))*interval '24 hours' OR ended IS NULL AND NOT EXISTS(SELECT FROM job_runs WHERE id=t.run_id);
+ DELETE FROM job_runs WHERE ended<now()-(SELECT keep_days FROM job_settings)*interval '24 hours';
  DELETE FROM job_message_failures WHERE happened_at<now()-interval '7 days';
  WITH gone AS (DELETE FROM jobs j WHERE submitted AND NOT EXISTS(SELECT FROM job_runs WHERE job_id=j.job_id) RETURNING job_id)
  DELETE FROM objects USING gone WHERE kind='jobs' AND id=gone.job_id::text;

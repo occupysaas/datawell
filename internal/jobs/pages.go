@@ -25,6 +25,8 @@ import (
 
 func (s *Service) pageRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /datawell/1/jobs", s.Auth.Require(s.listPage))
+	mux.HandleFunc("GET /datawell/1/job-settings", s.Auth.Require(s.showKept))
+	mux.HandleFunc("PUT /datawell/1/job-settings", s.Auth.Require(s.keep))
 	mux.HandleFunc("GET /datawell/1/jobs/{id}", s.Auth.Require(s.page))
 	mux.HandleFunc("PUT /datawell/1/jobs/{id}", s.Auth.Require(s.savePage))
 	mux.HandleFunc("POST /datawell/1/jobs/{id}/confirm", s.Auth.Require(s.confirmOne))
