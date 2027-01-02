@@ -27,11 +27,16 @@ type what struct {
 // the versions that they have now. Whoever calls it has the say over what the job does.
 // must is false if the tasks are the same as before. Then what is missing by now doesn't keep
 // anyone from changing the rest of the job, but it isn't confirmed any more.
-// keep names tasks whose confirmation stays as it is.
-func confirm(ctx context.Context, tx pgx.Tx, job, account int64, s settings, must bool, keep ...string) error {
+// before are the tasks until now, if only what is new to the job may be confirmed by the way.
+// nil confirms everything.
+func confirm(ctx context.Context, tx pgx.Tx, job, account int64, s settings, must bool, before []task) error {
 	keys := []string{}
+	old, err := earlier(ctx, tx, job, account, before)
+	if err != nil {
+		return err
+	}
 	for _, t := range s.Tasks {
-		if slices.Contains(keep, t.Key) {
+		if slices.ContainsFunc(before, func(was task) bool { return was.Key == t.Key && was.source() == t.source() }) {
 			keys = append(keys, t.Key)
 			if must {
 				if err := t.allowed(ctx, tx, account); err != nil {
@@ -51,12 +56,19 @@ func confirm(ctx context.Context, tx pgx.Tx, job, account int64, s settings, mus
 		case err != nil:
 			return inTask(t.Key, err)
 		}
+		kept, ran := old.of(t, found)
+		if ran && kept == nil {
+			continue // it waits for someone to confirm it, and still does
+		}
 		keys = append(keys, t.Key)
-		if err := confirmed(ctx, tx, job, t.Key, found); err != nil {
+		if !ran {
+			kept = &approval{what: found}
+		}
+		if err := confirmed(ctx, tx, job, t.Key, *kept); err != nil {
 			return err
 		}
 	}
-	_, err := tx.Exec(ctx, "DELETE FROM job_sources WHERE job_id = $1 AND task_key <> ALL($2)", job, keys)
+	_, err = tx.Exec(ctx, "DELETE FROM job_sources WHERE job_id = $1 AND task_key <> ALL($2)", job, keys)
 	return err
 }
 
@@ -68,12 +80,91 @@ func inTask(key string, err error) error {
 	return err
 }
 
-func confirmed(ctx context.Context, tx pgx.Tx, job int64, key string, found what) error {
+// approval is what was confirmed for a task. Hash is nil for a query.
+type approval struct {
+	what
+	Hash []byte
+}
+
+// past is what a job's tasks ran until now: what each leads to, and what was confirmed.
+type past struct {
+	leads     map[string]what
+	confirmed map[string]approval
+	missing   map[string]string // task.source of what leads nowhere, which someone may restore at any moment
+}
+
+func earlier(ctx context.Context, tx pgx.Tx, job, account int64, before []task) (h past, err error) {
+	if before == nil {
+		return h, nil
+	}
+	h = past{map[string]what{}, map[string]approval{}, map[string]string{}}
+	for _, t := range before {
+		found, err := t.find(ctx, tx, account)
+		if known := (*httpapi.Error)(nil); errors.As(err, &known) {
+			h.missing[t.Key] = t.source()
+			continue
+		}
+		if err != nil {
+			return h, err
+		}
+		h.leads[t.Key] = found
+	}
+	rows, err := tx.Query(ctx, "SELECT task_key,kind,object_id,version,content_hash FROM job_sources WHERE job_id=$1", job)
+	if err != nil {
+		return h, err
+	}
+	var key string
+	var s approval
+	_, err = pgx.ForEachRow(rows, []any{&key, &s.Kind, &s.ID, &s.Version, &s.Hash}, func() error {
+		h.confirmed[key], s = s, approval{}
+		return nil
+	})
+	return h, err
+}
+
+// of says whether the job ran the same thing already, and what was confirmed of it: by the
+// task with this name, or else the oldest. It is nil if any of those tasks waits for its
+// first confirmation. So neither another name nor another way to write a path confirms it.
+func (h past) of(t task, now what) (kept *approval, ran bool) {
+	same := func(w what) bool { return w.Kind == now.Kind && w.ID == now.ID }
+	keys := map[string]bool{}
+	for k, w := range h.leads {
+		if same(w) {
+			keys[k] = true
+		}
+	}
+	for k, source := range h.missing {
+		if source == t.source() {
+			keys[k] = true
+		}
+	}
+	for k, s := range h.confirmed {
+		if same(s.what) {
+			keys[k] = true
+		}
+	}
+	if keys[t.Key] {
+		keys = map[string]bool{t.Key: true}
+	}
+	for k := range keys {
+		s, ok := h.confirmed[k]
+		if !ok || !same(s.what) {
+			return nil, true
+		}
+		if kept == nil || s.Version < kept.Version {
+			kept = &s
+		}
+	}
+	return kept, len(keys) > 0
+}
+
+// confirmed writes down what a job may run. Without a hash, it takes the version's.
+func confirmed(ctx context.Context, tx pgx.Tx, job int64, key string, s approval) error {
 	_, err := tx.Exec(ctx, `INSERT INTO job_sources (job_id, task_key, kind, object_id, version, content_hash)
-		VALUES ($1, $2, $3, $4, $5, (SELECT content_hash FROM workspace_versions
-			WHERE object_id = (CASE WHEN $3::text IN ('notebooks','files') THEN $4::text END)::bigint AND version = $5))
+		VALUES ($1, $2, $3, $4, $5, coalesce($6, (SELECT content_hash FROM workspace_versions
+			WHERE object_id = (CASE WHEN $3::text IN ('notebooks','files') THEN $4::text END)::bigint AND version = $5)))
 		ON CONFLICT (job_id, task_key) DO UPDATE SET kind = excluded.kind, object_id = excluded.object_id, version = excluded.version, content_hash = excluded.content_hash`,
-		job, key, found.Kind, found.ID, found.Version)
+		job, key, s.Kind, s.ID, s.Version, s.Hash)
 	return err
 }
 
@@ -125,7 +216,7 @@ func (t task) find(ctx context.Context, tx pgx.Tx, account int64) (what, error) 
 	default:
 		path, ending = t.SQL.File.Path, ".sql"
 	}
-	src, err := workspace.Source(ctx, tx, account, path)
+	src, err := workspace.Find(ctx, tx, account, path)
 	if known := (*httpapi.Error)(nil); errors.As(err, &known) && known.Status != http.StatusBadRequest {
 		return what{}, bad("There is nothing at %s, or the job's account may not run it.", path)
 	}

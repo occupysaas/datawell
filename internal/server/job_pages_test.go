@@ -58,7 +58,7 @@ func TestJobPageRights(t *testing.T) {
 		mei.want(200, "PATCH", "/api/2.0/permissions/jobs/"+job, fmt.Sprintf(`{"access_control_list":[{"user_name":"noam@example.com","permission_level":%q}]}`, c.level))
 		look(noam, c.level, false, c.save)
 	}
-	look(ada, "CAN_MANAGE", false, 200)
+	look(ada, "IS_OWNER", false, 200) // as administrators have it everywhere
 	look(mei, "IS_OWNER", true, 200)
 
 	runs := mei.want(200, "GET", ownJobs+"/"+job+"/runs", "")
@@ -82,7 +82,7 @@ func TestJobPageRights(t *testing.T) {
 		cells = append(cells, "|")
 		after = "?after=" + cells[len(cells)-2]
 	}
-	equal(t, "cells", strings.Join(cells, " "), "0 1 2 | 3 4")
+	equal(t, "cells", strings.Join(cells, " "), "0 1 | 2 3 4")
 	// A step belongs to its run.
 	other := number(mei.want(200, "POST", jobPath+"run-now", `{"job_id":`+job+`}`).at("run_id"))
 	mei.want(404, "GET", ownJobs+"/runs/"+other+"/steps/"+step+"/outputs", "")
@@ -170,16 +170,67 @@ func TestJobPageSaves(t *testing.T) {
 	edit(mei, "print(4)") // her own changes are fine
 	attention("")
 
-	// Taking it over needs the rights, and what one saw.
-	state, sources := page(noam).at("state"), page(noam).at("sources_state")
+	// Nor by giving the step another name, or swapping two.
+	edit(noam, "print(5)")
+	whole := func(task string) string {
+		return s.one("SELECT coalesce(max(object_id||' '||version), 'none') FROM job_sources WHERE job_id=$1 AND task_key=$2", job, task)
+	}
+	kept, others := whole("first"), whole("second")
+	task := func(name, path string) string {
+		return `{"task_key":"` + name + `","notebook_task":{"notebook_path":"` + path + `"}}`
+	}
+	save(mei, 200, page(mei).at("state"), `"remove":["tasks/first"],"set":{"tasks":[`+task("renamed", path)+`]}`)
+	equal(t, "confirmed by another name", whole("renamed"), kept)
+	save(mei, 200, page(mei).at("state"), `"set":{"tasks":[`+task("renamed", second)+`,`+task("second", path)+`]}`)
+	equal(t, "confirmed by swapping", whole("second"), kept)
+	equal(t, "the other one", whole("renamed"), others)
+	attention("changed")
+	save(mei, 200, page(mei).at("state"), `"set":{"tasks":[`+task("second", second)+`,`+task("first", path)+`]},"remove":["tasks/renamed"]`)
+	equal(t, "confirmed by swapping back", whole("first"), kept)
+	equal(t, "the other one", whole("second"), others)
+	// Nor by another way to write its path, or beside another step that was confirmed since.
+	save(mei, 200, page(mei).at("state"), `"set":{"tasks":[`+task("first", "/Workspace"+path)+`]}`)
+	equal(t, "confirmed by another path", whole("first"), kept)
+	save(mei, 200, page(mei).at("state"), `"set":{"tasks":[`+task("first", path)+`,`+task("twin", path)+`]}`)
+	equal(t, "confirmed by a twin", whole("twin"), kept)
+	confirm(mei, 200, number(page(mei).at("sources", 1, "version")))
+	save(mei, 200, page(mei).at("state"), `"set":{"tasks":[`+task("other", path)+`]},"remove":["tasks/twin"]`)
+	equal(t, "confirmed like the newer one", whole("other"), kept)
+	s.exec("DELETE FROM job_sources WHERE job_id=$1 AND task_key='other'", job)
+	save(mei, 200, page(mei).at("state"), `"set":{"tasks":[`+task("another", path)+`]},"remove":["tasks/other"]`)
+	equal(t, "confirmed for the first time", whole("another"), "none")
+	save(mei, 200, page(mei).at("state"), `"remove":["tasks/another"]`)
+	for _, broken := range []string{`{"task_key":"x"}`, `{"task_key":"x","sql_task":{}}`} {
+		save(mei, 400, page(mei).at("state"), `"set":{"tasks":[`+broken+`]}`)
+	}
+	s.exec("DELETE FROM job_sources WHERE job_id=$1 AND task_key='first'", job)
+	attention("changed")
+	confirm(mei, 200, number(page(mei).at("sources", 1, "version")))
+	attention("")
+
+	// Who saves the same as before still changed it in between.
+	state = page(noam).at("state")
+	save(mei, 200, page(mei).at("state"), `"set":{"description":"x"}`)
+	save(mei, 200, page(mei).at("state"), `"set":{"description":"by mei"}`)
+	save(noam, 409, state, `"set":{"name":"Lost"}`)
+
+	// Taking it over needs the rights, and what one saw. It works after the account lost its
+	// own, which is when someone has to.
+	seenBy := func(c *client) any { return c.want(200, "GET", url+"?take_over=true", "").at("sources_state") }
+	state, sources := page(noam).at("state"), seenBy(noam)
+	ada.want(400, "GET", url+"?service=nobody", "")
+	noam.want(403, "GET", url+"?service=nobody", "")
 	save(noam, 400, state, `"take_over":true,"sources_state":"`+sources.(string)+`"`) // may not run code yet
 	s.exec("INSERT INTO entitlements (name, user_id) SELECT 'allow-cluster-create', user_id FROM users WHERE email='noam@example.com'")
 	other := s.one("SELECT object_id FROM job_sources WHERE job_id=$1 AND task_key='second'", job)
 	mei.want(200, "PATCH", "/api/2.0/permissions/notebooks/"+other, `{"access_control_list":[{"user_name":"noam@example.com","permission_level":"CAN_RUN"}]}`)
-	edit(mei, "print(5)")
+	edit(mei, "print(6)")
 	save(noam, 409, state, `"take_over":true,"sources_state":"`+sources.(string)+`"`)
 	equal(t, "account", page(noam).at("account"), "mei@example.com")
-	got := save(noam, 200, state, `"take_over":true,"sources_state":"`+page(noam).at("sources_state").(string)+`"`)
+	s.exec("UPDATE users SET active=false WHERE email='mei@example.com'")
+	s.exec("DELETE FROM object_grants WHERE kind='notebooks' AND user_id=(SELECT user_id FROM users WHERE email='mei@example.com')")
+	got := save(noam, 200, state, `"take_over":true,"sources_state":"`+seenBy(noam).(string)+`"`)
+	s.exec("UPDATE users SET active=true WHERE email='mei@example.com'")
 	equal(t, "account", got.at("account"), "noam@example.com")
 	equal(t, "decides", got.at("decides"), true)
 	equal(t, "mei decides", page(mei).at("decides"), false)
@@ -190,5 +241,52 @@ func TestJobPageSaves(t *testing.T) {
 	attention("account")
 	equal(t, "account_active", page(mei).at("account_active"), false)
 	mei.want(200, "POST", wsCompat+"delete", `{"path":"`+second+`"}`)
-	equal(t, "deleted", page(mei).at("sources", 1, "problem"), "missing")
+	equal(t, "deleted", page(mei).at("sources", 0, "problem"), "missing")
+}
+
+// A query that comes back from the trash at the worst moment isn't confirmed by the way.
+func TestJobPageTiming(t *testing.T) {
+	t.Parallel()
+	s, _, ada, mei, _, warehouse := newSQLSite(t)
+	const path = "/Users/mei@example.com/load"
+	mei.notebook(path)
+	query := mei.want(200, "POST", queryPath, `{"query":{"display_name":"q","query_text":"SELECT 1","warehouse_id":"`+warehouse+`"}}`).at("id").(string)
+	ada.want(200, "PATCH", "/api/2.0/permissions/queries/"+query, `{"access_control_list":[{"user_name":"ada@example.com","permission_level":"CAN_RUN"}]}`)
+	task := func(name string) string {
+		return `{"task_key":"` + name + `","sql_task":{"warehouse_id":"` + warehouse + `","query":{"query_id":"` + query + `"}}}`
+	}
+	job := mei.job(`{"name":"Nightly","tasks":[` + task("first") + `]}`)
+	url := ownJobs + "/" + job
+	trash := func() { s.exec("UPDATE queries SET trashed_at=now() WHERE query_id=$1", query) }
+	s.exec(`CREATE FUNCTION untrash() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN UPDATE queries SET trashed_at=NULL; RETURN NULL; END'`)
+	s.exec(`CREATE FUNCTION trash() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN UPDATE queries SET trashed_at=now(); RETURN NULL; END'`)
+
+	trash()
+	s.exec("DELETE FROM job_sources WHERE job_id=$1", job)
+	s.exec("CREATE TRIGGER back AFTER INSERT ON job_sources EXECUTE FUNCTION untrash()")
+	mei.want(200, "PUT", url, fmt.Sprintf(`{"state":%q,"remove":["tasks/first"],"set":{"tasks":[{"task_key":"new","notebook_task":{"notebook_path":"%s"}},%s]}}`,
+		mei.want(200, "GET", url, "").at("state"), path, task("renamed")))
+	equal(t, "confirmed the new one", s.confirmed(job, "new"), "1")
+	equal(t, "confirmed the query", s.confirmed(job, "renamed"), "0")
+	s.exec("DROP TRIGGER back ON job_sources")
+
+	// Two steps with the query, of which only one was confirmed.
+	job = mei.job(`{"name":"Two","tasks":[` + task("first") + `,` + task("second") + `]}`)
+	url = ownJobs + "/" + job
+	trash()
+	s.exec("DELETE FROM job_sources WHERE job_id=$1 AND task_key='second'", job)
+	s.exec("CREATE TRIGGER back AFTER INSERT ON job_sources EXECUTE FUNCTION untrash()")
+	mei.want(200, "PUT", url, fmt.Sprintf(`{"state":%q,"remove":["tasks/first","tasks/second"],"set":{"tasks":[{"task_key":"new","notebook_task":{"notebook_path":"%s"}},%s]}}`,
+		mei.want(200, "GET", url, "").at("state"), path, task("renamed")))
+	equal(t, "confirmed the query for both", s.confirmed(job, "renamed"), "0")
+	s.exec("DROP TRIGGER back ON job_sources")
+
+	job = mei.job(`{"name":"Other","tasks":[` + task("first") + `]}`)
+	url = ownJobs + "/" + job
+	trash()
+	seen := ada.want(200, "GET", url+"?take_over=true", "")
+	s.exec("CREATE TRIGGER back AFTER UPDATE ON jobs EXECUTE FUNCTION untrash()")
+	s.exec("CREATE TRIGGER away AFTER INSERT OR UPDATE ON job_sources EXECUTE FUNCTION trash()")
+	ada.want(409, "PUT", url, fmt.Sprintf(`{"state":%q,"take_over":true,"sources_state":%q}`, seen.at("state"), seen.at("sources_state")))
+	equal(t, "account", mei.want(200, "GET", url, "").at("account"), "mei@example.com")
 }

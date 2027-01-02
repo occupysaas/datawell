@@ -674,7 +674,7 @@ type JobRunSummary struct {
 	Due   *time.Time `json:"due,omitempty"`
 	Ended *time.Time `json:"ended,omitempty"`
 
-	// Failed The first step that failed.
+	// Failed Of the steps that still failed after all repairs, the one that did first.
 	Failed  *string   `json:"failed,omitempty"`
 	Message string    `json:"message"`
 	RunId   int64     `json:"run_id"`
@@ -724,7 +724,7 @@ type JobStep struct {
 	RunIf   *string     `json:"run_if,omitempty"`
 	TaskKey string      `json:"task_key"`
 
-	// Tries Oldest first. Empty if it hasn't got that far.
+	// Tries The latest 20, oldest first. Empty if it hasn't got that far.
 	Tries []JobTry `json:"tries"`
 }
 
@@ -736,7 +736,7 @@ type JobSummary struct {
 	// Account Whose access its runs use.
 	Account string `json:"account"`
 
-	// Attention Why it needs someone: its account is turned off, someone else changed or removed what it runs, or its schedule starts it no more.
+	// Attention Why it needs someone: its account is turned off, someone else changed or removed what it runs, or its schedule starts it no more. This doesn't notice that a path leads to something else by now. The job itself does.
 	Attention JobSummaryAttention `json:"attention"`
 	JobId     int64               `json:"job_id"`
 	Last      *JobRunSummary      `json:"last,omitempty"`
@@ -748,7 +748,7 @@ type JobSummary struct {
 	Paused bool       `json:"paused"`
 }
 
-// JobSummaryAttention Why it needs someone: its account is turned off, someone else changed or removed what it runs, or its schedule starts it no more.
+// JobSummaryAttention Why it needs someone: its account is turned off, someone else changed or removed what it runs, or its schedule starts it no more. This doesn't notice that a path leads to something else by now. The job itself does.
 type JobSummaryAttention string
 
 // JobTimes defines model for JobTimes.
@@ -1294,6 +1294,15 @@ type ListJobPagesParams struct {
 // ListStepOutputsParams defines parameters for ListStepOutputs.
 type ListStepOutputsParams struct {
 	After *int `form:"after,omitempty" json:"after,omitempty"`
+}
+
+// GetJobPageParams defines parameters for GetJobPage.
+type GetJobPageParams struct {
+	// TakeOver Shows what the job would run for this person, for taking it over.
+	TakeOver *bool `form:"take_over,omitempty" json:"take_over,omitempty"`
+
+	// Service The same for a service account, by its application ID.
+	Service *string `form:"service,omitempty" json:"service,omitempty"`
 }
 
 // ListJobRunsParams defines parameters for ListJobRuns.
