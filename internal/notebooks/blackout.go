@@ -339,7 +339,7 @@ func inPython(text string, plain bool) string {
 			out.WriteString(`\t`)
 		case r < 0x20 || r == 0x7F:
 			fmt.Fprintf(&out, `\x%02x`, r)
-		case r < 0x7F || !plain && unicode.IsPrint(r):
+		case r < 0x7F || !plain && unicode.In(r, unicode.PrintRanges...):
 			out.WriteRune(r)
 		case plain:
 			_, size := utf8.DecodeRuneInString(text[i:])
