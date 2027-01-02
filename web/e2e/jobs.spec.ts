@@ -187,6 +187,9 @@ test('manager keeps a draft after conflict and cannot edit or confirm work', asy
   await form.getByRole('button', { name: 'Save' }).click()
   await expect(form.getByText(/Someone else saved/)).toBeVisible()
   await expect(field).toHaveValue('Renamed')
+  await form.getByRole('button', { name: 'Close' }).click()
+  await page.getByRole('button', { name: 'Keep editing' }).click()
+  await expect(field).toHaveValue('Renamed')
   await form.getByText('Load again').click()
   expect(seen.writes).toEqual([{ state: 'old', set: { name: 'Renamed' }, remove: [] }])
   await page.getByRole('tab', { name: 'Steps' }).click()
@@ -284,6 +287,7 @@ test('taking over starts again if the job changed since it was opened', async ({
   await page.route(base + '/1?take_over=true', r => r.fulfill({ json: { ...managed, state: 'new', sources_state: '1' } }))
   page.on('request', r => { if (r.method() === 'PUT') writes.push(r.url()) })
   await open(page, '/jobs/1')
+  await expect(page.getByRole('button', { name: 'Take over' })).toBeVisible()
   now = 'new'
   await page.getByRole('button', { name: 'Take over' }).click()
   await expect(page.getByText(/Someone changed this job/)).toBeVisible()

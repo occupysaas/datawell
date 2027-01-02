@@ -251,7 +251,7 @@ async function remove() {
           <p>{{ t('edit.failures') }} · {{ settings?.email_notifications?.on_failure?.join(', ') || '—' }}</p>
           <template v-for="event in events" :key="event"><p v-if="settings?.email_notifications?.[event]?.length">{{ state(event,t) }} · {{ settings.email_notifications[event]?.join(', ') }}</p></template>
           <p v-if="settings?.timeout_seconds">{{ t('edit.timeout') }} · {{ settings.timeout_seconds }}</p>
-          <p v-if="settings?.parameters?.length">{{ t('jobs.parameters') }} <span v-for="p in settings?.parameters" :key="p.name"> · <bdi>{{ p.name }} = {{ p.default }}</bdi></span></p>
+          <p v-if="settings?.parameters?.length">{{ t('jobs.parameters') }} <span v-for="p in settings?.parameters" :key="p.name"> · <bdi class="whitespace-pre-wrap">{{ p.name }} = {{ p.default }}</bdi></span></p>
           <template v-for="s in settings?.tasks" :key="s.task_key">
             <p v-if="s.max_retries || s.timeout_seconds || compute(s)"><bdi>{{ s.task_key }}</bdi>
               <template v-if="s.max_retries"> · {{ t('edit.retries') }} {{ s.max_retries }}</template>

@@ -114,7 +114,7 @@ async function save(remove = false) {
 </script>
 
 <template>
-  <AppDialog :open="true" :title="t(title)" :busy="busy" :dirty="!conflict && dirty" @update:open="emit('close')">
+  <AppDialog :open="true" :title="t(title)" :busy="busy" :dirty="dirty" @update:open="emit('close')">
     <form @submit.prevent="save()">
       <fieldset :disabled="busy" class="min-w-0">
         <FormRow>
