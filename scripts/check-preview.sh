@@ -22,7 +22,7 @@ host=$(docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}')
 touch "$work/mail"
 python3 scripts/receive-mail.py "$host" "$work/mail" &
 mail=$!
-export DATAWELL_SMTP_ADDR=$host:18625 DATAWELL_SMTP_FROM=datawell@example.com DATAWELL_SMTP_TLS=off
+export DATAWELL_URL=$site DATAWELL_SMTP_ADDR=$host:18625 DATAWELL_SMTP_FROM=datawell@example.com DATAWELL_SMTP_TLS=off
 finish() {
 	status=$?
 	if [ "$status" != 0 ]; then
