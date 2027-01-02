@@ -226,7 +226,7 @@ func (t task) find(ctx context.Context, tx pgx.Tx, account int64) (what, error) 
 	switch {
 	case src.Kind != wanted && wanted == "notebooks":
 		return what{}, bad("%s isn't a notebook.", path)
-	case src.Kind != wanted || wanted == "files" && !strings.HasSuffix(path, ending):
+	case src.Kind != wanted || wanted == "files" && !strings.HasSuffix(workspace.SamePath(path), ending):
 		return what{}, bad("%s isn't a file that ends with %s.", path, ending)
 	case wanted == "notebooks" && src.Language != "PYTHON" && src.Language != "SQL":
 		return what{}, bad("DataWell runs only Python and SQL, and %s is in another language.", path)
