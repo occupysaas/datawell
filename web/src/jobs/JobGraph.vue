@@ -31,7 +31,7 @@ function status(s: Step) {
 
 <template>
   <div class="grid min-w-0 grid-cols-1 gap-4 py-4 lg:grid-cols-3">
-    <div aria-hidden="true" tabindex="-1" class="max-h-96 overflow-auto rounded border border-hair lg:col-span-2">
+    <div aria-hidden="true" tabindex="-1" class="max-h-96 self-start overflow-auto rounded border border-hair lg:col-span-2">
       <svg :width="graph.width * 240" :height="graph.height * 92" focusable="false">
         <g v-for="({ from, to }, i) in graph.edges" :key="i" class="stroke-muted" fill="none">
           <path :d="line(from, to)" />

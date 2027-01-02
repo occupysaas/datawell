@@ -107,7 +107,7 @@ async function toggle() {
               <RouterLink :to="`/jobs/${id}/runs/${run.run_id}`" class="grow font-bold underline">{{ formatTime(run.started) }} · #{{ run.run_id }}</RouterLink>
               {{ state(run.trigger, t) }}
               <span v-if="run.ended">{{ duration(run.started, run.ended, locale) }}</span>
-              <span>{{ state(run.state, t) }} <bdi>{{ run.failed }}</bdi></span>
+              <span :class="{ 'text-accent': run.failed }">{{ state(run.state, t) }}<template v-if="run.failed"> · <bdi>{{ run.failed }}</bdi></template></span>
             </li>
           </ul>
           <AppPager v-model:start="start" :total="page.total" :size="100" />

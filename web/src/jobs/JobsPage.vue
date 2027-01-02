@@ -62,9 +62,9 @@ watch([name, start], load, { immediate: true })
         </div>
         <div class="sm:w-64">
           <p>{{ t('jobs.next') }} · {{ job.paused ? t('jobs.paused') : job.next ? formatTime(job.next) : '—' }}</p>
-          <p>{{ t('jobs.last') }} · {{ job.last ? state(job.last.state, t) : '—' }}</p>
+          <p>{{ t('jobs.last') }} · <span :class="{ 'text-accent': job.last?.failed }">{{ job.last ? state(job.last.state, t) : '—' }}</span></p>
         </div>
-        <StartJob v-if="starts(job.level)" :id="job.job_id" />
+        <div class="sm:w-28 sm:text-end"><StartJob v-if="starts(job.level)" :id="job.job_id" /></div>
       </li>
     </ul>
     <AppPager v-model:start="start" :total="page.total" :size="100" />

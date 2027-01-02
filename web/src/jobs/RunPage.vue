@@ -23,7 +23,7 @@ const busy = ref(false)
 const actionFailed = ref(false)
 const repair = computed(() => run.value?.ended ? repairSteps(run.value.steps, run.value.state) : [])
 const failed = computed(() => run.value?.steps.filter(s => ['FAILED','TIMEDOUT'].includes(s.tries.at(-1)?.state ?? ''))
-  .sort((a,b) => a.tries.at(-1)!.step_id - b.tries.at(-1)!.step_id)[0])
+  .sort((a,b) => Date.parse(a.tries.at(-1)!.ended!) - Date.parse(b.tries.at(-1)!.ended!))[0])
 
 const refresh = ref(0)
 watch([() => route.params.run, () => route.params.id, refresh], ([id, job], _, cleanup) => {
@@ -103,10 +103,10 @@ async function act(retry: boolean) {
   <p v-if="problem || actionFailed" role="alert">{{ t(problem || 'error.title') }}</p>
   <LoadingSpinner v-if="!run && !problem" />
   <div v-if="run" :key="run.run_id" class="grid grid-cols-1 gap-3 wrap-anywhere">
-    <h2>{{ state(run.state, t) }} <bdi>{{ failed?.task_key }}</bdi></h2>
+    <h2>{{ state(run.state, t) }}<template v-if="failed"> · <bdi class="tracking-normal normal-case">{{ failed.task_key }}</bdi></template></h2>
     <p v-if="failed" class="text-accent" dir="auto">{{ failed.tries.at(-1)?.message }}</p>
     <p v-if="run.message && run.message !== failed?.tries.at(-1)?.message" dir="auto">{{ run.message }}</p>
-    <p><RouterLink class="underline" :to="'/jobs/' + run.job_id">{{ run.name }}</RouterLink> · {{ formatTime(run.started) }} · {{ state(run.trigger, t) }} · {{ t('jobs.access') }} <bdi>{{ run.account }}</bdi></p>
+    <p><RouterLink class="underline" :to="'/jobs/' + run.job_id"><bdi>{{ run.name }}</bdi></RouterLink> · {{ formatTime(run.started) }} · {{ state(run.trigger, t) }} · {{ t('jobs.access') }} <bdi>{{ run.account }}</bdi></p>
     <JobGraph :steps="run.steps" :run="run.run_id" :ended="!!run.ended" />
     <h2>{{ t('jobs.parameters') }}</h2>
     <dl>
