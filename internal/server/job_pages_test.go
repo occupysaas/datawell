@@ -58,7 +58,7 @@ func TestJobPageRights(t *testing.T) {
 		mei.want(200, "PATCH", "/api/2.0/permissions/jobs/"+job, fmt.Sprintf(`{"access_control_list":[{"user_name":"noam@example.com","permission_level":%q}]}`, c.level))
 		look(noam, c.level, false, c.save)
 	}
-	look(ada, "CAN_MANAGE", false, 200)
+	look(ada, "IS_OWNER", false, 200) // as administrators have it everywhere
 	look(mei, "IS_OWNER", true, 200)
 
 	runs := mei.want(200, "GET", ownJobs+"/"+job+"/runs", "")
