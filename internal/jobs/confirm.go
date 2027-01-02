@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -26,9 +27,19 @@ type what struct {
 // the versions that they have now. Whoever calls it has the say over what the job does.
 // must is false if the tasks are the same as before. Then what is missing by now doesn't keep
 // anyone from changing the rest of the job, but it isn't confirmed any more.
-func confirm(ctx context.Context, tx pgx.Tx, job, account int64, s settings, must bool) error {
+// keep names tasks whose confirmation stays as it is.
+func confirm(ctx context.Context, tx pgx.Tx, job, account int64, s settings, must bool, keep ...string) error {
 	keys := []string{}
 	for _, t := range s.Tasks {
+		if slices.Contains(keep, t.Key) {
+			keys = append(keys, t.Key)
+			if must {
+				if err := t.allowed(ctx, tx, account); err != nil {
+					return inTask(t.Key, err)
+				}
+			}
+			continue
+		}
 		found, err := t.find(ctx, tx, account)
 		if err == nil && must {
 			err = t.allowed(ctx, tx, account)
@@ -37,22 +48,59 @@ func confirm(ctx context.Context, tx pgx.Tx, job, account int64, s settings, mus
 		switch {
 		case errors.As(err, &known) && !must:
 			continue
-		case errors.As(err, &known):
-			return &httpapi.Error{Status: http.StatusBadRequest, Message: "Task " + t.Key + ": " + known.Message}
 		case err != nil:
-			return err
+			return inTask(t.Key, err)
 		}
 		keys = append(keys, t.Key)
-		if _, err := tx.Exec(ctx, `INSERT INTO job_sources (job_id, task_key, kind, object_id, version, content_hash)
-			VALUES ($1, $2, $3, $4, $5, (SELECT content_hash FROM workspace_versions
-				WHERE object_id = (CASE WHEN $3::text IN ('notebooks','files') THEN $4::text END)::bigint AND version = $5))
-			ON CONFLICT (job_id, task_key) DO UPDATE SET kind = excluded.kind, object_id = excluded.object_id, version = excluded.version, content_hash = excluded.content_hash`,
-			job, t.Key, found.Kind, found.ID, found.Version); err != nil {
+		if err := confirmed(ctx, tx, job, t.Key, found); err != nil {
 			return err
 		}
 	}
 	_, err := tx.Exec(ctx, "DELETE FROM job_sources WHERE job_id = $1 AND task_key <> ALL($2)", job, keys)
 	return err
+}
+
+// inTask puts the task's name before a problem that someone can solve.
+func inTask(key string, err error) error {
+	if known := (*httpapi.Error)(nil); errors.As(err, &known) {
+		return &httpapi.Error{Status: http.StatusBadRequest, Message: "Task " + key + ": " + known.Message}
+	}
+	return err
+}
+
+func confirmed(ctx context.Context, tx pgx.Tx, job int64, key string, found what) error {
+	_, err := tx.Exec(ctx, `INSERT INTO job_sources (job_id, task_key, kind, object_id, version, content_hash)
+		VALUES ($1, $2, $3, $4, $5, (SELECT content_hash FROM workspace_versions
+			WHERE object_id = (CASE WHEN $3::text IN ('notebooks','files') THEN $4::text END)::bigint AND version = $5))
+		ON CONFLICT (job_id, task_key) DO UPDATE SET kind = excluded.kind, object_id = excluded.object_id, version = excluded.version, content_hash = excluded.content_hash`,
+		job, key, found.Kind, found.ID, found.Version)
+	return err
+}
+
+// trust says whether a job may run what a task names now: what its account confirmed, or
+// saved itself since. If not, problem is "replaced" or "changed", and by says who saved it.
+func trust(ctx context.Context, tx pgx.Tx, job, account int64, key string, now what, hash []byte, savedBy int64) (problem, by string, err error) {
+	var same, confirmed bool
+	err = tx.QueryRow(ctx, `SELECT coalesce(s.kind=$3 AND s.object_id=$4,false),
+ coalesce(s.version=$5 OR s.content_hash=$6,false),
+ coalesce(u.email::text,u.application_id::text,u.display_name,'an unknown author')
+ FROM (SELECT 1) x LEFT JOIN job_sources s ON s.job_id=$1 AND s.task_key=$2
+ LEFT JOIN users u ON u.user_id=$7`, job, key, now.Kind, now.ID, now.Version, hash, savedBy).Scan(&same, &confirmed, &by)
+	if err != nil || same && confirmed {
+		return "", by, err
+	}
+	// A replacement at the same path may also have been saved by this account.
+	if !same {
+		return "replaced", by, nil
+	}
+	allowed, err := decides(ctx, tx, savedBy, account)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", by, err
+	}
+	if !allowed {
+		return "changed", by, nil
+	}
+	return "", by, nil
 }
 
 // find finds what a task runs, if the account may run it.

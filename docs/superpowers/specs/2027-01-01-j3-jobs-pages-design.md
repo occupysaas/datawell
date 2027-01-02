@@ -1,6 +1,6 @@
 # J3: Job pages
 
-Status: proposed. This page is both spec and plan, as for J1 and J2. Item: [J3](../../paths/j3-jobs-pages.md). Issue: [#28](https://github.com/occupysaas/datawell/issues/28).
+Status: approved by the maintainer on 2027-01-01. This page is both spec and plan, as for J1 and J2. Item: [J3](../../paths/j3-jobs-pages.md). Issue: [#28](https://github.com/occupysaas/datawell/issues/28).
 
 ## Intent
 

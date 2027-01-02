@@ -40,6 +40,7 @@ type Service struct {
 func (s *Service) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /datawell/1/jobs/runs/{id}/messages", s.Auth.Require(s.readRun))
 	mux.HandleFunc("GET /datawell/1/jobs/{id}/schedule", s.Auth.Require(s.times))
+	s.pageRoutes(mux)
 	for _, base := range []string{"/api/2.1/jobs/", "/api/2.2/jobs/"} {
 		for _, op := range []string{"run-now", "runs/cancel", "runs/cancel-all", "runs/repair", "runs/delete"} {
 			mux.HandleFunc("POST "+base+op, s.Auth.Require(s.changeRun))
@@ -386,7 +387,8 @@ func tell(ctx context.Context, tx pgx.Tx, s settings) error {
 }
 
 // save gives a job new settings. whole says that they came complete, which taking over needs.
-func (s *Service) save(ctx context.Context, tx pgx.Tx, u auth.User, j job, next settings, whole bool) error {
+// keep names tasks whose confirmation stays as it is.
+func (s *Service) save(ctx context.Context, tx pgx.Tx, u auth.User, j job, next settings, whole bool, keep ...string) error {
 	if err := next.check(); err != nil {
 		return err
 	}
@@ -429,7 +431,7 @@ func (s *Service) save(ctx context.Context, tx pgx.Tx, u auth.User, j job, next 
 	if !may {
 		return nil
 	}
-	return confirm(ctx, tx, j.ID, account, next, moves || changes)
+	return confirm(ctx, tx, j.ID, account, next, moves || changes, keep...)
 }
 
 func (s *Service) reset(w http.ResponseWriter, r *http.Request, u auth.User) error {

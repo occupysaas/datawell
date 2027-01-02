@@ -1,0 +1,194 @@
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/occupysaas/datawell/internal/api"
+)
+
+const ownJobs = "/datawell/1/jobs"
+
+func TestJobPageRights(t *testing.T) {
+	t.Parallel()
+	s, _, ada, mei, noam := newComputeSite(t)
+	const path = "/Users/mei@example.com/load"
+	mei.notebook(path)
+	job := mei.job(`{"name":"Nightly","parameters":[{"name":"day","default":"today"}],` + nightly + `,` + steps(path) + `}`)
+	run := number(mei.want(200, "POST", jobPath+"run-now", `{"job_id":`+job+`,"job_parameters":{"day":"monday"}}`).at("run_id"))
+	step := s.one("INSERT INTO job_steps(run_id,key,object_id,version,language,content,phase,result,message,started,ended) VALUES ($1,'first','x',1,'PYTHON','','TERMINATED','FAILED','no such table',now(),now()) RETURNING id::text", run)
+	s.exec(`INSERT INTO job_results(step,cell,data) SELECT $1,n,json_build_array(json_build_object('kind','text','text',repeat('x',CASE WHEN n IN (1,2) THEN 3000000 ELSE 1 END))) FROM generate_series(0,4) n`, step)
+	s.exec("UPDATE job_runs SET ended=now(),phase='TERMINATED',result='FAILED',message='first failed' WHERE id=$1", run)
+	outputs := ownJobs + "/runs/" + run + "/steps/" + step + "/outputs"
+	page := func(c *client) reply {
+		got := c.want(200, "GET", ownJobs+"/"+job, "")
+		strict[api.JobDetails](got)
+		return got
+	}
+	look := func(c *client, level string, decides bool, save int) {
+		t.Helper()
+		read := 200
+		if level == "" {
+			read = 404
+		}
+		for _, url := range []string{"/" + job, "/" + job + "/runs", "/runs/" + run + "/details"} {
+			c.want(read, "GET", ownJobs+url, "")
+		}
+		c.want(read, "GET", outputs, "")
+		list := c.want(200, "GET", ownJobs, "")
+		strict[api.JobList](list)
+		equal(t, level+" jobs", number(list.at("total")) == "1", read == 200)
+		state := "unknown"
+		if read == 200 {
+			got := page(c)
+			state = got.at("state").(string)
+			equal(t, "level", got.at("level"), level)
+			equal(t, level+" decides", got.at("decides"), decides)
+			equal(t, "level in the list", list.at("jobs", 0, "level"), level)
+		}
+		c.want(save, "PUT", ownJobs+"/"+job, `{"state":"`+state+`","set":{"description":"by `+level+`"}}`)
+	}
+	look(noam, "", false, 404)
+	for _, c := range []struct {
+		level string
+		save  int
+	}{{"CAN_VIEW", 403}, {"CAN_MANAGE_RUN", 403}, {"CAN_MANAGE", 200}} {
+		mei.want(200, "PATCH", "/api/2.0/permissions/jobs/"+job, fmt.Sprintf(`{"access_control_list":[{"user_name":"noam@example.com","permission_level":%q}]}`, c.level))
+		look(noam, c.level, false, c.save)
+	}
+	look(ada, "CAN_MANAGE", false, 200)
+	look(mei, "IS_OWNER", true, 200)
+
+	runs := mei.want(200, "GET", ownJobs+"/"+job+"/runs", "")
+	strict[api.JobRunList](runs)
+	equal(t, "what failed", runs.at("runs", 0, "failed"), "first")
+	details := mei.want(200, "GET", ownJobs+"/runs/"+run+"/details", "")
+	strict[api.JobRunDetails](details)
+	equal(t, "parameter", details.at("parameters", 0, "value"), "monday")
+	equal(t, "why", details.at("steps", 0, "tries", 0, "message"), "no such table")
+	// 4 MiB at most, but at least one cell, and every cell once
+	var cells []string
+	for after := ""; ; {
+		got := mei.want(200, "GET", outputs+after, "")
+		strict[api.StepOutputs](got)
+		for _, c := range got.at("cells").([]any) {
+			cells = append(cells, number(c.(map[string]any)["cell"]))
+		}
+		if got.at("more") != true {
+			break
+		}
+		cells = append(cells, "|")
+		after = "?after=" + cells[len(cells)-2]
+	}
+	equal(t, "cells", strings.Join(cells, " "), "0 1 2 | 3 4")
+	// A step belongs to its run.
+	other := number(mei.want(200, "POST", jobPath+"run-now", `{"job_id":`+job+`}`).at("run_id"))
+	mei.want(404, "GET", ownJobs+"/runs/"+other+"/steps/"+step+"/outputs", "")
+	for _, url := range []string{"/0", "/x", "/999999", "/x/runs", "/runs/x/details"} {
+		mei.want(404, "GET", ownJobs+url, "")
+	}
+	equal(t, "searched", number(mei.want(200, "GET", ownJobs+"?name=GHTL", "").at("total")), "1")
+	equal(t, "not found", number(mei.want(200, "GET", ownJobs+"?name=%25", "").at("total")), "0")
+
+	got := noam.want(200, "POST", ownJobs+"/times", `{`+nightly+`}`)
+	strict[api.JobTimes](got)
+	equal(t, "times", len(got.at("next").([]any)), 5)
+	noam.want(400, "POST", ownJobs+"/times", `{"schedule":{"quartz_cron_expression":"nightly","timezone_id":"UTC"}}`)
+	equal(t, "no times", len(noam.want(200, "POST", ownJobs+"/times", `{}`).at("next").([]any)), 0)
+}
+
+// Saving never loses a setting, never overwrites someone, and never confirms by the way.
+func TestJobPageSaves(t *testing.T) {
+	t.Parallel()
+	s, _, ada, mei, noam := newComputeSite(t)
+	const path, second = "/Users/mei@example.com/load", "/Users/mei@example.com/other"
+	mei.notebook(path)
+	mei.notebook(second)
+	job := mei.job(`{"name":"Nightly","description":"d","tags":{"a":"b"},"timeout_seconds":7,"max_concurrent_runs":3,"queue":{"enabled":true},"parameters":[{"name":"p","default":"v"}],
+		"notification_settings":{"no_alert_for_skipped_runs":true},"email_notifications":{"on_failure":["mei@example.com"]},
+		"health":{"rules":[{"metric":"RUN_DURATION_SECONDS","op":"GREATER_THAN","value":9}]},` + nightly + `,` + strings.Replace(steps(path), `"task_key"`, `"max_retries":2,"min_retry_interval_millis":5,"libraries":[],"task_key"`, 1) + `}`)
+	url := ownJobs + "/" + job
+	page := func(c *client) reply { return c.want(200, "GET", url, "") }
+	save := func(c *client, status int, state any, rest string) reply {
+		t.Helper()
+		return c.want(status, "PUT", url, fmt.Sprintf(`{"state":%q,%s}`, state, rest))
+	}
+	settings := func() map[string]any {
+		var out map[string]any
+		if err := json.Unmarshal([]byte(s.one("SELECT settings::text FROM jobs WHERE job_id=$1", job)), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	attention := func(want string) {
+		t.Helper()
+		equal(t, "attention", mei.want(200, "GET", ownJobs, "").at("jobs", 0, "attention"), want)
+	}
+	before, state := settings(), page(mei).at("state")
+	save(mei, 200, state, `"set":{"name":"Renamed"}`)
+	after := settings()
+	before["name"] = "Renamed"
+	equal(t, "settings", fmt.Sprint(after), fmt.Sprint(before))
+	save(mei, 409, state, `"set":{"name":"Lost"}`)
+	save(mei, 400, page(mei).at("state"), `"set":{"continuous":{}}`)
+	save(mei, 400, page(mei).at("state"), `"remove":["run_as"]`)
+
+	// Noam may manage the job and edit its notebook, but not decide what it runs.
+	mei.want(200, "PATCH", "/api/2.0/permissions/jobs/"+job, `{"access_control_list":[{"user_name":"noam@example.com","permission_level":"CAN_MANAGE"}]}`)
+	id := s.one("SELECT object_id FROM job_sources WHERE job_id=$1", job)
+	mei.want(200, "PATCH", "/api/2.0/permissions/notebooks/"+id, `{"access_control_list":[{"user_name":"noam@example.com","permission_level":"CAN_MANAGE"}]}`)
+	attention("")
+	edit := func(c *client, text string) {
+		c.want(200, "POST", wsCompat+"import", importJSON(path, "SOURCE", "PYTHON", "# Databricks notebook source\n"+text, true))
+	}
+	edit(noam, "print(2)")
+	attention("changed")
+	equal(t, "problem", page(mei).at("sources", 0, "problem"), "changed")
+	equal(t, "by", page(mei).at("sources", 0, "by"), "noam@example.com")
+	kept := s.confirmed(job, "first")
+	save(noam, 200, page(noam).at("state"), `"set":{"description":"by noam"}`)
+	save(mei, 200, page(mei).at("state"), `"set":{"description":"by mei","timeout_seconds":8}`)
+	equal(t, "confirmed by the way", s.confirmed(job, "first"), kept)
+	// A new step is confirmed as it is saved, and the old one still isn't.
+	save(mei, 200, page(mei).at("state"), `"set":{"tasks":[{"task_key":"second","notebook_task":{"notebook_path":"`+second+`"}}]}`)
+	equal(t, "confirmed by the way", s.confirmed(job, "first"), kept)
+	equal(t, "problem of the new step", page(mei).at("sources", 1, "problem"), "")
+
+	confirm := func(c *client, status int, version string) {
+		t.Helper()
+		c.want(status, "POST", url+"/confirm", `{"task_key":"first","object_id":"`+id+`","version":`+version+`}`)
+	}
+	seen := number(page(mei).at("sources", 0, "version"))
+	confirm(noam, 403, seen)
+	confirm(ada, 403, seen)
+	edit(noam, "print(3)")
+	confirm(mei, 409, seen)
+	confirm(mei, 200, number(page(mei).at("sources", 0, "version")))
+	attention("")
+	edit(mei, "print(4)") // her own changes are fine
+	attention("")
+
+	// Taking it over needs the rights, and what one saw.
+	state, sources := page(noam).at("state"), page(noam).at("sources_state")
+	save(noam, 400, state, `"take_over":true,"sources_state":"`+sources.(string)+`"`) // may not run code yet
+	s.exec("INSERT INTO entitlements (name, user_id) SELECT 'allow-cluster-create', user_id FROM users WHERE email='noam@example.com'")
+	other := s.one("SELECT object_id FROM job_sources WHERE job_id=$1 AND task_key='second'", job)
+	mei.want(200, "PATCH", "/api/2.0/permissions/notebooks/"+other, `{"access_control_list":[{"user_name":"noam@example.com","permission_level":"CAN_RUN"}]}`)
+	edit(mei, "print(5)")
+	save(noam, 409, state, `"take_over":true,"sources_state":"`+sources.(string)+`"`)
+	equal(t, "account", page(noam).at("account"), "mei@example.com")
+	got := save(noam, 200, state, `"take_over":true,"sources_state":"`+page(noam).at("sources_state").(string)+`"`)
+	equal(t, "account", got.at("account"), "noam@example.com")
+	equal(t, "decides", got.at("decides"), true)
+	equal(t, "mei decides", page(mei).at("decides"), false)
+
+	s.exec("UPDATE jobs SET next_at=NULL WHERE job_id=$1", job)
+	attention("schedule")
+	s.exec("UPDATE users SET active=false WHERE email='noam@example.com'")
+	attention("account")
+	equal(t, "account_active", page(mei).at("account_active"), false)
+	mei.want(200, "POST", wsCompat+"delete", `{"path":"`+second+`"}`)
+	equal(t, "deleted", page(mei).at("sources", 1, "problem"), "missing")
+}

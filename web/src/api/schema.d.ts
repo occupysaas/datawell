@@ -676,6 +676,118 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/datawell/1/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listJobPages"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/datawell/1/jobs/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getJobPage"];
+        put: operations["saveJob"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/datawell/1/jobs/{id}/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["confirmJobSource"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/datawell/1/jobs/{id}/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listJobRuns"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/datawell/1/jobs/runs/{id}/details": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getJobRun"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/datawell/1/jobs/runs/{id}/steps/{step}/outputs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listStepOutputs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/datawell/1/jobs/times": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["previewJobTimes"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1154,6 +1266,189 @@ export interface components {
             next: string[];
             /** @description Why the schedule doesn't work any more. */
             problem?: string;
+        };
+        JobSummary: {
+            /** Format: int64 */
+            job_id: number;
+            name: string;
+            /** @description Whose access its runs use. */
+            account: string;
+            paused: boolean;
+            /** Format: date-time */
+            next?: string;
+            /**
+             * @description Why it needs someone: its account is turned off, someone else changed or removed what it runs, or its schedule starts it no more.
+             * @enum {string}
+             */
+            attention: "" | "account" | "changed" | "schedule";
+            /** @description What the person may do: CAN_VIEW, CAN_MANAGE_RUN, CAN_MANAGE or IS_OWNER. */
+            level: string;
+            last?: components["schemas"]["JobRunSummary"];
+        };
+        JobList: {
+            jobs: components["schemas"]["JobSummary"][];
+            total: number;
+        };
+        JobRunSummary: {
+            /** Format: int64 */
+            run_id: number;
+            /** @description The result of a run that ended, or its phase. */
+            state: string;
+            message: string;
+            /**
+             * @description PERIODIC if its schedule started it.
+             * @enum {string}
+             */
+            trigger: "ONE_TIME" | "PERIODIC";
+            /** Format: date-time */
+            due?: string;
+            /** Format: date-time */
+            started: string;
+            /** Format: date-time */
+            ended?: string;
+            /** @description The first step that failed. */
+            failed?: string;
+        };
+        JobRunList: {
+            runs: components["schemas"]["JobRunSummary"][];
+            total: number;
+        };
+        JobSource: {
+            task_key: string;
+            /**
+             * @description Empty if nothing was found.
+             * @enum {string}
+             */
+            kind: "" | "notebooks" | "files" | "queries";
+            object_id: string;
+            /** @description Its path, or the name of a query if the person may see that. */
+            label: string;
+            version: number;
+            /**
+             * @description Why the next run stops here.
+             * @enum {string}
+             */
+            problem: "" | "missing" | "replaced" | "changed";
+            by?: string;
+            /** Format: date-time */
+            at?: string;
+        };
+        JobDetails: {
+            /** Format: int64 */
+            job_id: number;
+            /** @description Names these settings. Send it back to save. */
+            state: string;
+            name: string;
+            account: string;
+            /** @description Whether the account is a service account. */
+            service: boolean;
+            account_active: boolean;
+            creator: string;
+            /** Format: date-time */
+            created: string;
+            level: string;
+            /** @description Whether the person may change what the job does. */
+            decides: boolean;
+            /** @description As jobs/get gives them. */
+            settings: {
+                [key: string]: unknown;
+            };
+            /** Format: date-time */
+            next?: string;
+            sources: components["schemas"]["JobSource"][];
+            /** @description Names these versions. Send it back to take the job over. */
+            sources_state: string;
+        };
+        JobChange: {
+            state: string;
+            /** @description As new_settings of jobs/update. */
+            set?: {
+                [key: string]: unknown;
+            };
+            /** @description As fields_to_remove of jobs/update. */
+            remove?: string[];
+            /** @description The job runs as this person from now on, or as the run_as that is set. This confirms all that it runs. */
+            take_over?: boolean;
+            sources_state?: string;
+        };
+        JobConfirmation: {
+            task_key: string;
+            object_id: string;
+            version: number;
+        };
+        JobTry: {
+            /** Format: int64 */
+            step_id: number;
+            attempt: number;
+            /** Format: int64 */
+            repair: number;
+            state: string;
+            message: string;
+            /** Format: date-time */
+            started?: string;
+            /** Format: date-time */
+            ended?: string;
+        };
+        JobStep: {
+            task_key: string;
+            /**
+             * @description sql is a file.
+             * @enum {string}
+             */
+            kind: "notebook" | "python" | "query" | "sql";
+            label?: string;
+            depends_on: string[];
+            run_if?: string;
+            /** @description Oldest first. Empty if it hasn't got that far. */
+            tries: components["schemas"]["JobTry"][];
+        };
+        JobRunDetails: {
+            /** Format: int64 */
+            run_id: number;
+            /** Format: int64 */
+            job_id: number;
+            name: string;
+            state: string;
+            message: string;
+            /**
+             * @description PERIODIC if its schedule started it.
+             * @enum {string}
+             */
+            trigger: "ONE_TIME" | "PERIODIC";
+            /** Format: date-time */
+            due?: string;
+            /** Format: date-time */
+            started: string;
+            /** Format: date-time */
+            ended?: string;
+            account: string;
+            level: string;
+            /** @description Whether a program sent it without a job. */
+            submitted: boolean;
+            /** Format: int64 */
+            latest_repair: number;
+            parameters: components["schemas"]["JobRunParameter"][];
+            steps: components["schemas"]["JobStep"][];
+        };
+        JobRunParameter: {
+            name: string;
+            value: string;
+        };
+        StepCell: {
+            cell: number;
+            outputs: components["schemas"]["NotebookOutput"][];
+        };
+        StepOutputs: {
+            cells: components["schemas"]["StepCell"][];
+            more: boolean;
+        };
+        JobTiming: {
+            schedule?: {
+                [key: string]: unknown;
+            };
+            trigger?: {
+                [key: string]: unknown;
+            };
         };
     };
     responses: never;
@@ -4194,6 +4489,405 @@ export interface operations {
             };
             /** @description Not Found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    listJobPages: {
+        parameters: {
+            query?: {
+                name?: string;
+                start?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The jobs that the person may see, by name. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobList"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    getJobPage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A job with what the person may do with it. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobDetails"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    saveJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JobChange"];
+            };
+        };
+        responses: {
+            /** @description Saved. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobDetails"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    confirmJobSource: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JobConfirmation"];
+            };
+        };
+        responses: {
+            /** @description Confirmed. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobDetails"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    listJobRuns: {
+        parameters: {
+            query?: {
+                start?: number;
+            };
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The job's runs, newest first. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobRunList"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    getJobRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A run with its steps and tries. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobRunDetails"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    listStepOutputs: {
+        parameters: {
+            query?: {
+                after?: number;
+            };
+            header?: never;
+            path: {
+                id: number;
+                step: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What a try of a step showed. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepOutputs"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    previewJobTimes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JobTiming"];
+            };
+        };
+        responses: {
+            /** @description When a schedule would start a job. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobTimes"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

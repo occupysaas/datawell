@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/occupysaas/datawell/internal/api"
 	"github.com/occupysaas/datawell/internal/auth"
 	"github.com/occupysaas/datawell/internal/httpapi"
 	"github.com/occupysaas/datawell/internal/schedule"
@@ -208,30 +209,35 @@ func (s *Service) times(w http.ResponseWriter, r *http.Request, u auth.User) err
 	}); err != nil {
 		return err
 	}
-	c, t := j.Settings.Schedule, j.Settings.Trigger
-	out := struct {
-		Paused  bool        `json:"paused"`
-		Next    []time.Time `json:"next"`
-		Problem string      `json:"problem,omitempty"`
-	}{Paused: c != nil && c.Pause == "PAUSED" || t != nil && t.Pause == "PAUSED", Next: []time.Time{}}
+	out, err := j.Settings.coming(j.Next, now)
+	if err != nil {
+		return err
+	}
+	httpapi.JSON(w, http.StatusOK, out)
+	return nil
+}
+
+// coming gives up to five times from first on.
+func (s settings) coming(first *time.Time, now time.Time) (out api.JobTimes, err error) {
+	c, t := s.Schedule, s.Trigger
+	out = api.JobTimes{Paused: c != nil && c.Pause == "PAUSED" || t != nil && t.Pause == "PAUSED", Next: []time.Time{}}
 	zone := time.UTC
 	if c != nil {
 		times, err := schedule.Parse(c.Expression, c.Zone)
 		if err != nil {
-			out.Problem = err.Error()
-		} else {
-			zone = times.Zone()
+			out.Problem = new(err.Error())
+			return out, nil
 		}
+		zone = times.Zone()
 	}
-	for at := j.Next; at != nil && out.Problem == "" && len(out.Next) < 5; {
+	for at := first; at != nil && len(out.Next) < 5; {
 		out.Next = append(out.Next, at.In(zone))
 		if at.After(now) {
 			now = *at
 		}
-		if at, err = j.Settings.next(*at, now); err != nil {
-			return err
+		if at, err = s.next(*at, now); err != nil {
+			return out, err
 		}
 	}
-	httpapi.JSON(w, http.StatusOK, out)
-	return nil
+	return out, nil
 }
