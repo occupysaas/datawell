@@ -112,7 +112,7 @@ Add this field to a job, a task or a one-off submission.
 {"email_notifications":{"on_failure":["team@example.com"]}}
 ```
 
-You can also choose `on_start` and `on_success`. For a saved destination use `"webhook_notifications":{"on_failure":[{"id":"…"}]}`. A manager can change recipients during a run. Each event uses the current list for the job or matching task key. A message about a task names it after the job, such as `Count orders › load`. Messages leave out errors, parameters and output. If `DATAWELL_URL` is set, they link to the run and its job. Only people who may see the job can open those.
+You can also choose `on_start` and `on_success`. For a saved destination use `"webhook_notifications":{"on_failure":[{"id":"…"}]}`. A manager can change recipients during a run. Each event uses the current list for the job or matching task key. A message about a task names it after the job, such as `Count orders › load`. Messages leave out errors, parameters and output. If `DATAWELL_URL` is set, emails and Slack messages link to the run, and webhooks get the addresses of the run and its job. Only people who may see the job can open them. Messages about a one-time run from `jobs/runs/submit` have no link.
 
 A queued run sends its start when it begins. A run that cannot start sends no start, only a failure. Timeouts, partial failures, cancellations and skips count as failures. This includes a step excluded by its condition. In `notification_settings`, set `no_alert_for_skipped_runs` or `no_alert_for_canceled_runs` to true to silence those events. Each try sends messages. Set `alert_on_last_attempt` on a task to hear only its first start and final outcome, and when a try takes too long. A repair begins a new round.
 

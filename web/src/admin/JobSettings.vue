@@ -23,11 +23,13 @@ const wrong = ref(false)
 const error = ref('')
 const wanted = computed(() => (/^\d{1,3}$/.test(days.value.trim()) ? Number(days.value) : 0))
 const valid = computed(() => wanted.value >= 7 && wanted.value <= 365)
-/** From which day on runs stay, if fewer days would delete some. */
+const today = ref(new Date())
+/** The day before which every run goes, if fewer days would delete some. The server counts
+ * from the minute, so runs of the day that it is in the middle of go until tonight too. */
 const from = computed(() => {
   if (!valid.value || wanted.value >= before.value!) return ''
-  const day = new Date()
-  day.setDate(day.getDate() - wanted.value)
+  const day = new Date(today.value)
+  day.setDate(day.getDate() - wanted.value + 1)
   return day.toLocaleDateString(locale.value, { dateStyle: 'long' })
 })
 
@@ -47,6 +49,7 @@ function start() {
   days.value = String(before.value)
   done.value = wrong.value = false
   error.value = ''
+  today.value = new Date()
   open.value = true
 }
 
@@ -55,11 +58,15 @@ async function save() {
   error.value = ''
   wrong.value = !valid.value
   if (wrong.value) return focusError('#job-settings')
+  const warned = from.value
+  today.value = new Date()
+  if (from.value !== warned) return // a new day has begun, so the warning says something else now
+  const keepDays = wanted.value
   busy.value = true
   try {
-    const { response } = await api.PUT(path, { body: { keepDays: wanted.value, before: before.value! } })
+    const { response } = await api.PUT(path, { body: { keepDays, before: before.value! } })
     if (response.ok) {
-      before.value = wanted.value
+      before.value = keepDays
       open.value = false
       done.value = true
     } else if (response.status === 409) {
@@ -83,7 +90,7 @@ async function save() {
     <p role="status" class="mt-4">{{ done ? t('libraries.saved') : '' }}</p>
     <AppDialog v-model:open="open" :title="t('action.editSettings')" :dirty="days !== String(before)" :busy="busy">
       <form id="job-settings" novalidate @submit.prevent="save">
-        <FormField :label="t('jobs.keep')" :error="wrong ? t('jobs.keepWrong') : ''"><TextInput v-model="days" inputmode="numeric" @update:model-value="wrong = false" /></FormField>
+        <FormField :label="t('jobs.keep')" :error="wrong ? t('jobs.keepWrong') : ''"><TextInput v-model="days" inputmode="numeric" :disabled="busy" @update:model-value="wrong = false" /></FormField>
         <p role="status" class="mt-4 font-bold text-accent">{{ from ? t('jobs.keepFrom', { date: from }) : '' }}</p>
         <p role="alert" class="font-bold text-accent">{{ error ? t(error) : '' }}</p>
       </form>

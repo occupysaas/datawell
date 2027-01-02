@@ -21,6 +21,8 @@ A preview with made-up data.
 
 <img src="docs/images/notebook-hebrew-phone.png" width="320" alt="The same notebook on a phone, with the app in Hebrew and laid out from right to left">
 
+![A failed run of a bike shop's weekly job: the reason at the top, and a drawing of its five steps with their results](docs/images/job-run.png)
+
 </details>
 
 ## Status

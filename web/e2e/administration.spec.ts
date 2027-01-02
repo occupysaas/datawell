@@ -339,7 +339,9 @@ test('an administrator says how long runs are kept, and sees first what that del
   await days.fill('90')
   await expect(edit.getByText(/Saving deletes/)).toHaveCount(0)
   await days.fill('30')
-  await expect(edit.getByText(/Saving deletes all runs that ended before/)).toBeVisible()
+  // Today's runs of 30 days ago go in the course of the day, so the date is the day after.
+  const shown = await page.evaluate(() => { const day = new Date(); day.setDate(day.getDate() - 29); return day.toLocaleDateString('en', { dateStyle: 'long' }) })
+  await expect(edit.getByText(`Saving deletes all runs that ended before ${shown}, with their results.`)).toBeVisible()
   await checkPage(page)
   // Someone else was faster.
   const other = (before: number, keepDays: number) => page.request.put('/datawell/1/job-settings', { data: { before, keepDays }, headers: { Origin: new URL(page.url()).origin } })
