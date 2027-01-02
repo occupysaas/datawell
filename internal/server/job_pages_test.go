@@ -296,6 +296,17 @@ func TestJobPageTiming(t *testing.T) {
 	equal(t, "confirmed by another path", s.confirmed(job, "renamed"), "0")
 	s.exec("DROP TRIGGER back ON job_sources")
 
+	// A slash at the end of a file's path changes nothing.
+	mei.want(200, "POST", wsCompat+"import", importJSON("/Users/mei@example.com/run.py", "AUTO", "", "print(1)", true))
+	file := func(end string) string {
+		return `{"task_key":"first","spark_python_task":{"python_file":"/Users/mei@example.com/run.py` + end + `"}}`
+	}
+	job = mei.job(`{"name":"File","tasks":[` + file("") + `]}`)
+	url = ownJobs + "/" + job
+	got := mei.want(200, "PUT", url, fmt.Sprintf(`{"state":%q,"set":{"tasks":[%s]}}`, mei.want(200, "GET", url, "").at("state"), file("/")))
+	equal(t, "problem", got.at("sources", 0, "problem"), "")
+	equal(t, "version", number(got.at("sources", 0, "version")), "1")
+
 	job = mei.job(`{"name":"Other","tasks":[` + task("first") + `]}`)
 	url = ownJobs + "/" + job
 	trash()
