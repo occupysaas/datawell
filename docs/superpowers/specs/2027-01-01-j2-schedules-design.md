@@ -38,7 +38,7 @@ Programs written for Databricks set schedules here with the same fields.
 ### When the clocks change
 
 - **A schedule with fixed times runs once for each of them.** If 2:30 doesn't exist that night, the run starts at 3:00. If 2:30 comes twice, it runs the first time only.
-- **A schedule for every hour or every few minutes goes on by real time,** with neither a gap nor a run twice for the same moment.
+- **A schedule for every hour or every few minutes goes on by real time,** with neither a gap nor a run twice for the same moment. Where the clocks shift by half an hour, as on Lord Howe Island, one distance is half an hour longer or shorter, because the job stays on the minutes that were chosen.
 - Databricks' documentation warns that runs can be skipped or late then, and recommends UTC. Ours don't skip, so this differs on purpose. Time zones come with DataWell and don't depend on the computer.
 
 ### If the run before still goes on

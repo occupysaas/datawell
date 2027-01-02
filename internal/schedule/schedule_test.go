@@ -47,6 +47,7 @@ func TestNext(t *testing.T) {
 		{"0 30 2 * * ?", "Europe/Berlin", "2027-03-27T12:00:00Z", "2027-03-28T01:00:00Z 2027-03-29T00:30:00Z"},
 		{"0 0/15 2,3 * * ?", "Europe/Berlin", "2027-03-28T00:00:00Z", "2027-03-28T01:00:00Z 2027-03-28T01:15:00Z"},
 		{"0 30 * * * ?", "Europe/Berlin", "2027-03-28T00:00:00Z", "2027-03-28T00:30:00Z 2027-03-28T01:30:00Z"},
+		{"30 0 2,3 * * ?", "Europe/Berlin", "2027-03-28T00:00:00Z", "2027-03-28T01:00:30Z 2027-03-29T00:00:30Z"}, // not twice in a minute
 		// They go back: 2:30 comes twice on 2027-10-31
 		{"0 30 2 * * ?", "Europe/Berlin", "2027-10-30T12:00:00Z", "2027-10-31T00:30:00Z 2027-11-01T01:30:00Z"},
 		{"0 30 2 * * ?", "Europe/Berlin", "2027-10-31T01:00:00Z", "2027-11-01T01:30:00Z"},
@@ -56,6 +57,9 @@ func TestNext(t *testing.T) {
 		{"0 30 2 * * ?", "Australia/Sydney", "2027-04-03T12:00:00Z", "2027-04-03T15:30:00Z 2027-04-04T16:30:00Z"},
 		{"0 15 2 * * ?", "Australia/Lord_Howe", "2027-10-02T12:00:00Z", "2027-10-02T15:30:00Z 2027-10-03T15:15:00Z"},
 		{"0 45 1 * * ?", "Australia/Lord_Howe", "2027-04-03T12:00:00Z", "2027-04-03T14:45:00Z 2027-04-04T15:15:00Z"},
+		// By the clock, so that it stays on the full hour
+		{"0 0 * * * ?", "Australia/Lord_Howe", "2027-10-02T14:30:00Z", "2027-10-02T16:00:00Z 2027-10-02T17:00:00Z"},
+		{"0 0 * * * ?", "Australia/Lord_Howe", "2027-04-03T14:00:00Z", "2027-04-03T15:30:00Z 2027-04-03T16:30:00Z"},
 		// Midnight doesn't exist, and a whole day that didn't
 		{"0 0 0 * * ?", "America/Santiago", "2027-09-04T12:00:00Z", "2027-09-05T04:00:00Z 2027-09-06T03:00:00Z"},
 		{"0 0 12 * * ?", "Pacific/Apia", "2011-12-29T12:00:00Z", "2011-12-29T22:00:00Z 2011-12-30T10:00:00Z 2011-12-30T22:00:00Z"},
@@ -157,15 +161,19 @@ func TestWalk(t *testing.T) {
 				due := func(clock time.Time) bool {
 					return s.on(clock) && s.hours[clock.Hour()] && s.minutes[clock.Minute()] && s.second == clock.Second()
 				}
-				latest := shows(begin)
+				latest, missed := shows(begin), false
+				everyHour := strings.Fields(expression)[2] == "*"
 				for at := begin.Add(step); !at.After(end); at = at.Add(step) {
 					clock, run := shows(at), false
-					if s.everyHour {
+					if everyHour {
 						run = due(clock)
 					} else {
 						for latest.Before(clock) {
 							latest = latest.Add(step)
-							run = due(latest) || run
+							missed = due(latest) || missed
+						}
+						if run = missed && clock.Second() == s.second; run {
+							missed = false
 						}
 					}
 					if run {

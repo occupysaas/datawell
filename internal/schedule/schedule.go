@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	_ "time/tzdata" // time zones, also where the computer has none
+	_ "time/tzdata" // for where there are none. DataWell's image has its own
 )
 
 const lastYear = 2099
@@ -354,7 +354,7 @@ func (s *Schedule) moments(clock int64, spans []span, all []int64) []int64 {
 		switch {
 		case t < one.start: // The clocks left it out, or showed it before.
 			if len(all) == 0 && !s.everyHour {
-				all = append(all, one.start)
+				all = append(all, one.start+int64(s.second)) // together with one that is due then anyway
 			}
 			return all
 		case t < one.end:
