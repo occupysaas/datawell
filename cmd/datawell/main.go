@@ -283,8 +283,7 @@ func run(ctx context.Context, ready func(address string)) error {
 		}
 		defer func() { _ = policyLn.Close() }()
 	}
-	// Leave links out until jobs have pages.
-	messages := &notifications.Service{DB: db, Mail: sender, Key: key, Networks: private}
+	messages := &notifications.Service{DB: db, URL: site, Mail: sender, Key: key, Networks: private}
 	handler, err := server.New(server.Config{
 		App: web.Dist(), DB: db, URL: site, Mail: sender, OIDC: providers, S3: bucket, Proxies: proxies, Runner: environments, Libraries: pythonPackages, Limits: limits, Notifications: messages, Catalog: catClient,
 	})

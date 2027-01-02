@@ -12,6 +12,7 @@ import FormRow from '../ui/FormRow.vue'
 import LoadingSpinner from '../ui/LoadingSpinner.vue'
 import SelectInput from '../ui/SelectInput.vue'
 import { fromBase64, languageOf, lasting, newCell, readNotebook, toBase64, writeCell, writeNotebook, type Cell, type Language, type Notebook } from './notebook'
+import EditJob from '../jobs/EditJob.vue'
 import NotebookCell from './NotebookCell.vue'
 import { useRunning } from './running'
 import { fits, withResult } from './saved'
@@ -32,6 +33,7 @@ const version = ref<number>()
 const problem = ref<'missing' | 'failed'>()
 const saved = ref('')
 const busy = ref(false)
+const planning = ref(false)
 const status = ref<'saved' | 'conflict' | 'refused' | 'failed' | 'tooLarge'>()
 let id = 0
 const now = computed(() => (notebook.value ? writeNotebook(notebook.value as Notebook) : ''))
@@ -182,6 +184,7 @@ function remove(at: number) {
             <AppButton :disabled="starting.length > 0" @click="run(0, notebook.cells.length)">{{ t('notebooks.runAll') }}</AppButton>
             <AppButton :disabled="!running" @click="runs.stop">{{ t('sql.stop') }}</AppButton>
             <AppButton :disabled="!session || !!session.ended_at" @click="runs.restart">{{ t('notebooks.restart') }}</AppButton>
+            <AppButton :disabled="dirty" @click="planning = true">{{ t('edit.schedule') }}</AppButton>
           </FormActions>
         </FormRow>
         <p v-if="latest && latest.version !== shown" class="text-sm font-bold">{{ t('notebooks.newer') }}</p>
@@ -198,6 +201,7 @@ function remove(at: number) {
         <AppButton @click="add('code')">{{ t('notebooks.addCode') }}</AppButton>
         <AppButton @click="add('markdown')">{{ t('notebooks.addText') }}</AppButton>
       </div>
+      <EditJob v-if="planning" :notebook="path" @close="planning = false" @saved="planning = false" />
       <AppDialog v-model:open="sharing" :title="t('notebooks.saveResults')">
         <p>{{ t('notebooks.saveResultsText') }}</p>
         <template #footer="{ close }">

@@ -29,8 +29,9 @@ const task = ref<Task>(original ? { ...original } : {
   task_key: props.job ? '' : 'first', notebook_task: props.notebook ? { notebook_path: props.notebook } : undefined,
 })
 const source = useTemplateRef('source')
-const name = ref(props.job?.name ?? '')
+const name = ref(props.job?.name ?? props.notebook?.split('/').at(-1) ?? '')
 const when = ref(choice(old))
+if (props.notebook) when.value.kind = 'daily' // from "Run on a schedule"
 const messages = [...events, 'on_failure'] as const
 const addresses = ref(Object.fromEntries(messages.map(k => [k, old.email_notifications?.[k]?.join(', ') ?? ''])))
 if (!props.job) addresses.value.on_failure = useSessionStore().user?.emailAddress ?? ''

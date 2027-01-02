@@ -7,6 +7,7 @@ import AppDialog from '../ui/AppDialog.vue'
 import TabPanel from '../ui/TabPanel.vue'
 import EmailSettings from './EmailSettings.vue'
 import GroupsPanel from './GroupsPanel.vue'
+import JobSettings from './JobSettings.vue'
 import LibrarySettings from './LibrarySettings.vue'
 import NotificationsPanel from './NotificationsPanel.vue'
 import PeoplePanel from './PeoplePanel.vue'
@@ -17,8 +18,8 @@ const emit = defineEmits<{ close: [] }>()
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
-const names = { people: 'people.title', groups: 'groups.title', services: 'services.title', 'sign-in': 'signIn.settings', email: 'email.title', notifications: 'destinations.title', packages: 'libraries.title' }
-const panels = { people: PeoplePanel, groups: GroupsPanel, services: ServicesPanel, 'sign-in': SignInSettings, email: EmailSettings, notifications: NotificationsPanel, packages: LibrarySettings }
+const names = { people: 'people.title', groups: 'groups.title', services: 'services.title', 'sign-in': 'signIn.settings', email: 'email.title', notifications: 'destinations.title', packages: 'libraries.title', jobs: 'nav.jobs' }
+const panels = { people: PeoplePanel, groups: GroupsPanel, services: ServicesPanel, 'sign-in': SignInSettings, email: EmailSettings, notifications: NotificationsPanel, packages: LibrarySettings, jobs: JobSettings }
 const tabs = computed(() => adminTabs.map((key) => ({ key, label: t(names[key]) })))
 // The open tab is in the address. The dialog empties it when it closes.
 const tab = computed({
