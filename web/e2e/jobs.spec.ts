@@ -285,7 +285,7 @@ test('taking over starts again if the job changed since it was opened', async ({
   const writes: unknown[] = []
   await page.route(base + '/1', r => r.fulfill({ json: { ...managed, state: now } }))
   await page.route(base + '/1?take_over=true', r => r.fulfill({ json: { ...managed, state: 'new', sources_state: '1' } }))
-  page.on('request', r => { if (r.method() === 'PUT') writes.push(r.url()) })
+  page.on('request', r => { if (r.method() === 'PUT' && r.url().includes('/jobs/')) writes.push(r.url()) })
   await open(page, '/jobs/1')
   await expect(page.getByRole('button', { name: 'Take over' })).toBeVisible()
   now = 'new'
