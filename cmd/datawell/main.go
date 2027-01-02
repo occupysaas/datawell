@@ -36,6 +36,7 @@ import (
 	"github.com/occupysaas/datawell/internal/runner"
 	"github.com/occupysaas/datawell/internal/s3"
 	"github.com/occupysaas/datawell/internal/sealed"
+	"github.com/occupysaas/datawell/internal/secrets"
 	"github.com/occupysaas/datawell/internal/server"
 	"github.com/occupysaas/datawell/internal/sql"
 	"github.com/occupysaas/datawell/internal/store"
@@ -318,7 +319,7 @@ func run(ctx context.Context, ready func(address string)) error {
 		(&sql.Service{DB: db, Compute: &compute.Service{DB: db, Runner: environments, Limits: limits}}).Run(working)
 	})
 	work.Go(func() {
-		cells := &notebooks.Service{DB: db, Compute: &compute.Service{DB: db, Runner: environments, Limits: limits, Libraries: pythonPackages}, Libraries: pythonPackages}
+		cells := &notebooks.Service{Secrets: &secrets.Service{DB: db, Key: key}, DB: db, Compute: &compute.Service{DB: db, Runner: environments, Limits: limits, Libraries: pythonPackages}, Libraries: pythonPackages}
 		if environments != nil {
 			cells.Dial = environments.Notebook
 			cells.DialSQL = environments.Dial

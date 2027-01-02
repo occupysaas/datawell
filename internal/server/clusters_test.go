@@ -330,7 +330,7 @@ func TestWhatDataWellCantDoIsRefused(t *testing.T) {
 	for _, extra := range []string{
 		`"num_workers":2`, `"autoscale":{"min_workers":1,"max_workers":3}`, `"autotermination_minutes":9`, `"autotermination_minutes":43201`, `"autotermination_minutes":"30"`, `"autotermination_minutes":-1`, `"node_type_id":"i3.xlarge"`,
 		`"driver_node_type_id":"large","node_type_id":"small"`, `"docker_image":{"url":"example.com/x"}`, `"init_scripts":[{"workspace":{"destination":"/x"}}]`,
-		`"spark_env_vars":{"A":"b"}`, `"spark_conf":{"spark.driver.extraJavaOptions":"-Dx"}`, `"spark_conf":{"spark.master":"spark://other:7077"}`,
+		`"spark_env_vars":{"A":"b"}`, `"spark_env_vars":{"A":"{{secrets/s/k}}"}`, `"spark_conf":{"spark.a":"{{secrets/s/k}}"}`, `"spark_conf":{"spark.driver.extraJavaOptions":"-Dx"}`, `"spark_conf":{"spark.master":"spark://other:7077"}`,
 		`"data_security_mode":"USER_ISOLATION"`, `"ssh_public_keys":["ssh-ed25519 AAAA"]`, `"cluster_name":7`, `"made_up":true`, `"single_user_name":["mei@example.com"]`,
 	} {
 		mei.want(400, "POST", clusterPath+"create", `{`+version+`,`+extra+`}`)

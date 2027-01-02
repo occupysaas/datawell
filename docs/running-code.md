@@ -60,9 +60,23 @@ If [Python packages](#python-packages) are turned on, `%pip install pandas` inst
 
 The same names give the same versions, also much later. For a newer one, ask for it: `%pip install "pandas>=3"`.
 
+### Passwords and keys
+
+Don't write them into a notebook, where everyone who can read it sees them. [Save them as secrets](running.md#secrets), and ask for them by name:
+
+```python
+salt = dbutils.secrets.get("sales", "salt")
+```
+
+`getBytes` gives one that isn't text. `dbutils.secrets.list("sales")` and `dbutils.secrets.listScopes()` show the names that you may use. The same works in the notebooks and Python files of jobs, with the rights of the account that the job runs as. DataWell checks the right each time.
+
+**Results show `██████` instead of the value.** That helps against accidents, such as printing it. It can't stop someone who may use a secret from showing it another way, for example backwards. So share a scope only with people who may know its values. Values with fewer than 4 characters aren't blacked out.
+
+The history says who read which secret, once for each time that Python is started for a notebook or a job's step.
+
 ### What doesn't work yet
 
-- Scala, R, `%sh`, `%run`, `%fs` and `dbutils`.
+- Scala, R, `%sh`, `%run`, `%fs`, and most of `dbutils`. It has `dbutils.secrets`, `dbutils.widgets.get` and `dbutils.notebook.exit`.
 - Interactive charts, such as those of Plotly, and widgets. Only tables, text and simple formatting are shown from HTML.
 - **A single query that reads or changes tables for more than an hour** may fail, because the key for the tables that it began with ends after an hour. Shorter queries one after the other are fine, also in a cell that runs longer.
 

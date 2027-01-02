@@ -18,7 +18,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/occupysaas/datawell/internal/packages"
 )
@@ -72,6 +71,8 @@ type Cell struct {
 	Language   string            `json:"language"`        // python or sql
 	Text       string            `json:"text"`
 	Settings   map[string]string `json:"settings,omitzero"` // for Spark, with a new key
+	// Secrets answers for the account that the cell runs as.
+	Secrets func(context.Context, Asked) Answer `json:"-"`
 }
 
 // Python is a running notebook. People's code runs in the same Python, so whatever it
@@ -85,13 +86,20 @@ type Python struct {
 	mu     sync.Mutex
 	cell   int64
 	came   chan message
-	over   chan struct{} // closed when nobody waits for the cell any more
-	hidden map[string]time.Time
+	over   chan struct{}        // closed when nobody waits for the cell any more
+	hidden map[string]time.Time // the keys for tables, and when they came
+
+	secrets map[string]bool // in every form to look for, until Python ends
+	size    int             // of all these
+	keys    []group         // finds the keys for tables
+	words   []group         // finds the secrets
 }
 
 type message struct {
 	ID    *int64 `json:"id"`
 	State string `json:"state"`
+	Ask   int64  `json:"ask"`
+	Asked
 	Output
 	large bool
 }
@@ -227,6 +235,17 @@ func (p *Python) Run(ctx context.Context, c Cell, each func(Output) error) (stat
 		}{"run", c})
 	}()
 	s := sieve{p: p, each: each}
+	asking, stop := context.WithCancel(ctx)
+	defer stop()
+	// Python waits for each answer before it asks again, unless a cell was interrupted. So
+	// there is room for all that it means, and what is made up finds none and is dropped.
+	asked, requests := 0, make(chan question, 8)
+	defer close(requests)
+	go func() {
+		for q := range requests {
+			p.answer(asking, q)
+		}
+	}()
 	for {
 		select {
 		case m := <-came:
@@ -237,6 +256,14 @@ func (p *Python) Run(ctx context.Context, c Cell, each func(Output) error) (stat
 					m.State = "failed"
 				}
 				return m.State, s.flush()
+			}
+			if m.Kind == "secret" {
+				if len(requests) == cap(requests) { // only this puts something in
+					continue
+				}
+				asked++
+				requests <- newQuestion(m, c.Secrets, asked > mostAsked)
+				continue
 			}
 			if err := s.take(m); err != nil {
 				return "", err
@@ -269,6 +296,7 @@ func (p *Python) Renew(settings map[string]string) error {
 func (p *Python) hide(settings map[string]string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	before := slices.Sorted(maps.Keys(p.hidden))
 	now := time.Now()
 	for key, since := range p.hidden {
 		if now.Sub(since) > keyLasts {
@@ -280,47 +308,27 @@ func (p *Python) hide(settings map[string]string) {
 			p.hidden[value] = now
 		}
 	}
+	if after := slices.Sorted(maps.Keys(p.hidden)); !slices.Equal(before, after) {
+		p.keys = grow(nil, after)
+	}
 }
 
-const blacked = "██████"
-
-// clean blacks out keys, and takes out what PostgreSQL can't keep.
+// clean blacks out keys and secrets, and takes out what PostgreSQL can't keep.
 func (p *Python) clean(s string) string {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for _, key := range slices.SortedFunc(maps.Keys(p.hidden), func(a, b string) int { return len(b) - len(a) }) {
-		s = strings.ReplaceAll(s, key, blacked)
-	}
+	var b blackout
+	b.look(p.lookFor())
+	return storable(b.take(s) + b.rest())
+}
+
+func storable(s string) string {
 	return strings.ReplaceAll(strings.ToValidUTF8(s, "\uFFFD"), "\x00", "\uFFFD")
 }
 
-// split cuts text where a key may have begun whose end hasn't come yet.
-func (p *Python) split(s string) (ready, held string) {
+// lookFor returns what mustn't show up now.
+func (p *Python) lookFor() []group {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	first := ""
-	for key := range p.hidden {
-		_, size := utf8.DecodeRuneInString(key)
-		first += key[:size]
-	}
-	for at := 0; at < len(s); {
-		next := strings.IndexAny(s[at:], first)
-		if next < 0 {
-			break
-		}
-		at += next
-		whole := 0
-		for key := range p.hidden {
-			if len(s)-at < len(key) && strings.HasPrefix(key, s[at:]) {
-				return s[:at], s[at:]
-			}
-			if strings.HasPrefix(s[at:], key) {
-				whole = max(whole, len(key))
-			}
-		}
-		at += max(whole, 1)
-	}
-	return s, ""
+	return slices.Concat(p.keys, p.words)
 }
 
 // sieve lets through what a cell may show.
@@ -328,7 +336,7 @@ type sieve struct {
 	exited      bool
 	p           *Python
 	each        func(Output) error
-	held        string // text that may be half a key
+	black       blackout // for text, which comes in pieces
 	text, bytes int
 	count       int // apart from text
 	dropped     bool
@@ -337,13 +345,11 @@ type sieve struct {
 
 func (s *sieve) take(m message) error {
 	if m.Kind == "text" {
-		ready, held := s.p.split(s.held + m.Text)
-		s.held = held
-		return s.pass(Output{Kind: "text", Text: s.p.clean(ready)})
+		s.black.look(s.p.lookFor())
+		return s.pass(Output{Kind: "text", Text: storable(s.black.take(m.Text))})
 	}
-	if err := s.flush(); err != nil {
-		return err
-	}
+	// Text that is held back waits on. Shown now, it and its other half would stand next to
+	// each other wherever only the text is shown, such as in the log of a job.
 	clean := s.p.clean
 	var out Output
 	switch m.Kind {
@@ -400,11 +406,10 @@ func (s *sieve) take(m message) error {
 	return s.pass(out)
 }
 
-// flush shows text that was held back, because no more of it comes.
+// flush shows text that was held back, because the cell has ended.
 func (s *sieve) flush() error {
-	held := s.held
-	s.held = ""
-	return s.pass(Output{Kind: "text", Text: s.p.clean(held)})
+	s.black.look(s.p.lookFor())
+	return s.pass(Output{Kind: "text", Text: storable(s.black.rest())})
 }
 
 func (s *sieve) pass(o Output) error {

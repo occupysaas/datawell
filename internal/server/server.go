@@ -122,7 +122,12 @@ func New(c Config) (http.Handler, error) {
 		statements.Settings = c.Catalog.SparkSettings
 	}
 	statements.Routes(mux)
-	cells := &notebooks.Service{DB: c.DB, Auth: accounts, Compute: environments, Libraries: c.Libraries, Settings: statements.Settings}
+	kept := &secrets.Service{DB: c.DB, Auth: accounts}
+	if c.Notifications != nil {
+		kept.Key = c.Notifications.Key
+	}
+	kept.Routes(mux)
+	cells := &notebooks.Service{Secrets: kept, DB: c.DB, Auth: accounts, Compute: environments, Libraries: c.Libraries, Settings: statements.Settings}
 	if c.Runner != nil {
 		cells.Dial = c.Runner.Notebook
 	}
@@ -139,7 +144,6 @@ func New(c Config) (http.Handler, error) {
 	}
 	told.Auth = accounts
 	told.Routes(mux)
-	(&secrets.Service{DB: c.DB, Auth: accounts, Key: told.Key}).Routes(mux)
 	// API paths never fall back to the web app: a client that asks for a
 	// missing endpoint must not get a page with status 200.
 	// Programs also look for their settings under /.well-known/.

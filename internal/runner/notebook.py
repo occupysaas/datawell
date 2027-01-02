@@ -5,10 +5,10 @@ object in each line. People's code runs in here, so the server believes nothing 
 comes out. Two processes: the first only passes on and ends things, because code can
 keep the second too busy to listen.
 
-In:   start, run, interrupt, settings      Out: ready, text, table, picture, html,
-                                                error, done, ended"""
+In:   start, run, interrupt, settings,      Out: ready, text, table, picture, html,
+      secret                                    error, exit, secret, done, ended"""
 
-import ast, base64, ctypes, json, linecache, os, queue, re, select, shutil, signal, sys, tempfile, threading, time, traceback, types
+import ast, base64, collections, ctypes, json, linecache, os, queue, re, select, shutil, signal, sys, tempfile, threading, time, traceback, types
 
 MOST_ROWS = 1000
 MOST_TEXT = 64 << 10  # in one message, and in one value of a table
@@ -362,7 +362,7 @@ class NotebookExit(BaseException):
 
 class Helpers:
     def __getattr__(self, name):
-        raise AttributeError("DataWell has only dbutils.widgets.get and dbutils.notebook.exit")
+        raise AttributeError("DataWell has only dbutils.widgets.get, dbutils.notebook.exit and dbutils.secrets")
 
 
 class Widgets(Helpers):
@@ -380,8 +380,54 @@ class Notebook(Helpers):
         raise NotebookExit(str(value))
 
 
+replies, asking, asked = queue.Queue(), threading.Lock(), 0
+
+
+def ask(what, scope="", key=""):
+    """Asks the server, which knows whose Python this is and what they may use."""
+    global asked
+    with asking:
+        if cell is None:
+            raise RuntimeError("Secrets can only be read while a cell runs.")
+        asked += 1
+        send(kind="secret", ask=asked, what=what, scope=str(scope), key=str(key))
+        end = time.monotonic() + 30
+        while True:
+            try:
+                reply = replies.get(timeout=max(0, end - time.monotonic()))
+            except queue.Empty:
+                raise TimeoutError("DataWell didn't answer. Try again.") from None
+            if reply["ask"] == asked:  # and not one that came too late
+                break
+    if "why" in reply:
+        kinds = {"missing": LookupError, "refused": PermissionError}
+        raise kinds.get(reply["why"], RuntimeError)(reply["problem"])
+    return reply
+
+
+SecretMetadata = collections.namedtuple("SecretMetadata", "key")
+SecretScope = collections.namedtuple("SecretScope", "name")
+
+
+class Secrets(Helpers):
+    def getBytes(self, scope, key):
+        return base64.b64decode(ask("get", scope, key)["value"])
+
+    def get(self, scope, key):
+        try:
+            return self.getBytes(scope, key).decode()
+        except UnicodeDecodeError:
+            raise ValueError("This secret isn't text. Use dbutils.secrets.getBytes.") from None
+
+    def list(self, scope):
+        return [SecretMetadata(name) for name in ask("list", scope).get("names", [])]
+
+    def listScopes(self):
+        return [SecretScope(name) for name in ask("scopes").get("names", [])]
+
+
 helpers = Helpers()
-helpers.widgets, helpers.notebook = Widgets({}), Notebook()
+helpers.widgets, helpers.notebook, helpers.secrets = Widgets({}), Notebook(), Secrets()
 
 
 def run(order):
@@ -452,6 +498,8 @@ def listen(source):
                             spark.interruptAll()
                     except Exception:
                         pass
+        elif order["do"] == "secret":
+            replies.put(order)
         elif order["do"] == "settings" and spark:
             try:
                 settings(order["settings"])

@@ -35,7 +35,7 @@ Webhooks reach only the internet, over HTTPS. To reach a program on your own net
 
 People can keep passwords and keys in DataWell instead of in notebooks. Their values are encrypted with the same `DATAWELL_ENCRYPTION_KEY` as the webhooks, so set it as shown above. **If you lose the key, the values are lost too.** A backup without the key doesn't bring them back.
 
-So far programs do this through the [compatible API](compat/api.md), with a client library or `/api/2.0/secrets`. Notebooks and a page follow.
+So far programs save them through the [compatible API](compat/api.md), with a client library or `/api/2.0/secrets`. A page follows. [Notebooks and jobs](running-code.md#passwords-and-keys) read them.
 
 ## Make a backup
 
