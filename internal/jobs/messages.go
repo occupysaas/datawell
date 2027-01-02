@@ -98,7 +98,18 @@ func notify(ctx context.Context, tx pgx.Tx, id, step int64, result string, again
 	if submitted { // its job is only ours
 		m.JobID, m.JobPath, m.Path = 0, "", ""
 	}
-	err = pgx.BeginFunc(ctx, tx, func(inner pgx.Tx) error { return notifications.Queue(ctx, inner, m, to) })
+	err = pgx.BeginFunc(ctx, tx, func(inner pgx.Tx) error {
+		// Someone may be changing a destination. The run mustn't wait for that until it
+		// loses its server or its result.
+		if _, err := inner.Exec(ctx, "SET LOCAL lock_timeout='2s'"); err != nil {
+			return err
+		}
+		if err := notifications.Queue(ctx, inner, m, to); err != nil {
+			return err // which also takes the limit back
+		}
+		_, err := inner.Exec(ctx, "SET LOCAL lock_timeout TO DEFAULT")
+		return err
+	})
 	if err == nil || transactionFailed(ctx, tx, err) {
 		return err
 	}
