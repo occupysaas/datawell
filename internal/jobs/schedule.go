@@ -142,9 +142,13 @@ func Due(ctx context.Context, db *pgxpool.Pool) error {
 	for range min(len(ids), 4) {
 		group.Go(func() {
 			for id := range todo {
-				limited, cancel := context.WithTimeout(ctx, 10*time.Second)
-				err := startDue(limited, db, id)
-				cancel()
+				// Waiting for a connection doesn't count. Otherwise those that hang could
+				// use up the time of the others.
+				err := db.AcquireFunc(ctx, func(c *pgxpool.Conn) error {
+					limited, cancel := context.WithTimeout(ctx, 10*time.Second)
+					defer cancel()
+					return startDue(limited, c, id)
+				})
 				if err != nil && ctx.Err() == nil {
 					slog.Error("starting a job that is due", "job", id, "error", err)
 				}
@@ -159,7 +163,7 @@ func Due(ctx context.Context, db *pgxpool.Pool) error {
 	return ctx.Err()
 }
 
-func startDue(ctx context.Context, db *pgxpool.Pool, id int64) error {
+func startDue(ctx context.Context, db *pgxpool.Conn, id int64) error {
 	return pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
 		// In the same order as everywhere. Whoever holds it changes the job or starts it, and
 		// each later statement sees what they did.

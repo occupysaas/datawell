@@ -111,8 +111,9 @@ func TestDue(t *testing.T) {
 			equal(t, "runs too early", s.runs(job), "0")
 			off(job, ago)
 			// The answer has the run that is missing once, and then later ones.
+			asked := s.one("SELECT now()::text")
 			for i, v := range mei.want(200, "GET", "/datawell/1/jobs/"+job+"/schedule", "").at("next").([]any) {
-				equal(t, fmt.Sprintf("time %d is later", i), s.one("SELECT ($1::timestamptz>now())::text", v.(string)), strconv.FormatBool(i > 0))
+				equal(t, fmt.Sprintf("time %d is later", i), s.one("SELECT ($1::timestamptz>$2::timestamptz)::text", v.(string), asked), strconv.FormatBool(i > 0))
 			}
 			was := s.one("SELECT next_at::text FROM jobs WHERE job_id=$1", job)
 			s.due()
