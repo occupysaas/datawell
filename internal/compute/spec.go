@@ -80,6 +80,11 @@ func (s spec) read() (w wish, err error) {
 	if err != nil {
 		return w, err
 	}
+	for _, name := range []string{"spark_conf", "spark_env_vars"} {
+		if strings.Contains(string(s[name]), "{{secrets/") {
+			return w, bad("Secrets can't be used in %s, because everyone on the cluster could read them. Use dbutils.secrets.get in the code.", name)
+		}
+	}
 	conf, err := field[map[string]string](s, "spark_conf")
 	if err != nil {
 		return w, err

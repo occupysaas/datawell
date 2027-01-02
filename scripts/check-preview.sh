@@ -23,6 +23,8 @@ touch "$work/mail"
 python3 scripts/receive-mail.py "$host" "$work/mail" &
 mail=$!
 export DATAWELL_URL=$site DATAWELL_SMTP_ADDR=$host:18625 DATAWELL_SMTP_FROM=datawell@example.com DATAWELL_SMTP_TLS=off
+DATAWELL_ENCRYPTION_KEY=$(openssl rand -base64 32)
+export DATAWELL_ENCRYPTION_KEY
 finish() {
 	status=$?
 	if [ "$status" != 0 ]; then
@@ -169,6 +171,25 @@ task=$(jq -r '.tasks[] | select(.task_key == "sql") | .run_id' <<<"$said")
 same "SQL counted the rows" "$(api ada "2.2/jobs/runs/get-output?run_id=$task" | jq -r '.sql_output.file_output.query_result.rows[0].values[0].string_value')" 13
 task=$(jq -r '.tasks[] | select(.task_key == "read") | .run_id' <<<"$said")
 same "the last notebook saw the requested rows" "$(api ada "2.2/jobs/runs/get-output?run_id=$task" | jq -r .notebook_output.result)" 13
+echo "A job uses a secret of the account that it runs as"
+api ada 2.0/secrets/scopes/create '{"scope":"shop"}' >/dev/null
+api ada 2.0/secrets/put '{"scope":"shop","key":"salt","string_value":"only-for-this-check"}' >/dev/null
+job_notebook secret 'from pyspark.sql import functions as F
+salt = dbutils.secrets.get("shop", "salt")
+assert salt == "only-" + "for-this-check"
+rows = spark.range(1).select(F.sha2(F.lit(salt), 256).alias("hash"), F.lit(salt).alias("salt"))
+display(rows)
+assert len(rows.first()["hash"]) == 64
+dbutils.notebook.exit(f"{len(salt)} {salt}")'
+run=$(api ada 2.2/jobs/runs/submit '{"tasks":[{"task_key":"secret","notebook_task":{"notebook_path":"/Users/ada@example.com/secret"}}]}' | jq -er .run_id)
+for _ in $(seq 240); do
+	said=$(api ada "2.2/jobs/runs/get?run_id=$run")
+	if jq -e '.state.result_state' <<<"$said" >/dev/null; then break; fi
+	sleep 1
+done
+same "the job with a secret succeeded" "$(jq -r .state.result_state <<<"$said")" SUCCESS
+task=$(jq -r '.tasks[0].run_id' <<<"$said")
+same "its result is blacked out" "$(api ada "2.2/jobs/runs/get-output?run_id=$task" | jq -r .notebook_output.result)" "19 ██████"
 echo "The client library for Go makes a job, starts it, and then lets a schedule start it, beside the next check"
 token=$(api ada 2.0/token/create '{"comment":"check","lifetime_seconds":3600}' | jq -er .token_value)
 go -C api/tools test -c -o "$work/check" ./mock

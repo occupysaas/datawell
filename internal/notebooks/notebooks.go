@@ -20,6 +20,7 @@ import (
 	"github.com/occupysaas/datawell/internal/compute"
 	"github.com/occupysaas/datawell/internal/httpapi"
 	"github.com/occupysaas/datawell/internal/libraries"
+	"github.com/occupysaas/datawell/internal/secrets"
 )
 
 const (
@@ -39,6 +40,7 @@ type Service struct {
 	Auth      *auth.Service
 	Compute   *compute.Service
 	Libraries *libraries.Service // nil if installing packages isn't set up
+	Secrets   *secrets.Service   // nil if code can't ask for them
 	// Dial starts a Python in an environment. Nil means that running code isn't set up.
 	Dial func(ctx context.Context, environment, packages string) (net.Conn, error)
 	// Settings lets a session use the catalog as a person. Nil means that there is none.
