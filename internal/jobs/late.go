@@ -2,7 +2,9 @@ package jobs
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -57,24 +59,38 @@ func Late(ctx context.Context, db *pgxpool.Pool) error {
 		return err
 	}
 	for _, o := range all {
-		if one := pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+		// A run that is locked for long would lose its server.
+		limited, cancel := context.WithTimeout(ctx, 5*time.Second)
+		err := pgx.BeginFunc(limited, db, func(tx pgx.Tx) error {
 			// The run first, as everywhere. Whoever changes it or warns has the lock.
-			tag, err := tx.Exec(ctx, "SELECT FROM job_runs WHERE id=$1 AND ended IS NULL FOR UPDATE SKIP LOCKED", o.Run)
+			tag, err := tx.Exec(limited, "SELECT FROM job_runs WHERE id=$1 AND ended IS NULL FOR UPDATE SKIP LOCKED", o.Run)
 			if err != nil || tag.RowsAffected() == 0 {
 				return err
 			}
-			if o.Step == 0 {
-				tag, err = tx.Exec(ctx, "UPDATE job_runs r SET warned_at=now() "+lateRun+" AND r.id=$1", o.Run)
-			} else {
-				tag, err = tx.Exec(ctx, "UPDATE job_steps t SET warned_at=now() "+lateStep+" AND t.id=$1", o.Step)
-			}
-			if err != nil || tag.RowsAffected() == 0 {
-				return err
-			}
-			return notify(ctx, tx, o.Run, o.Step, late, false)
-		}); one != nil && ctx.Err() == nil {
-			slog.Error("warning that a run takes long", "run", o.Run, "error", one)
+			return warn(limited, tx, o.Run, o.Step)
+		})
+		cancel()
+		if err != nil && ctx.Err() == nil {
+			slog.Error("warning that a run takes long", "run", o.Run, "error", err)
 		}
 	}
 	return ctx.Err()
+}
+
+// warn sends the message about a run or step if it takes too long and nobody was told.
+// The caller holds the run's lock.
+func warn(ctx context.Context, tx pgx.Tx, run, step int64) error {
+	query, id := "UPDATE job_runs r SET warned_at=now() "+lateRun+" AND r.id=$1", run
+	if step != 0 {
+		query, id = "UPDATE job_steps t SET warned_at=now() "+lateStep+" AND t.id=$1", step
+	}
+	var s settings // those that said that it is late also say who hears of it
+	err := tx.QueryRow(ctx, query+" RETURNING j.settings", id).Scan(&s)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return notify(ctx, tx, run, step, late, false, &s)
 }

@@ -74,7 +74,8 @@ func recipients(addresses []string, hooks []webhook) notifications.To {
 	return to
 }
 
-func notify(ctx context.Context, tx pgx.Tx, id, step int64, result string, again bool) error {
+// notify queues the messages about a change. config replaces the job's present settings.
+func notify(ctx context.Context, tx pgx.Tx, id, step int64, result string, again bool, config *settings) error {
 	m := notifications.Run{RunID: id, At: time.Now()}
 	var s settings
 	var attempt int
@@ -83,6 +84,9 @@ func notify(ctx context.Context, tx pgx.Tx, id, step int64, result string, again
  FROM job_runs r JOIN jobs j USING(job_id) LEFT JOIN job_steps t ON t.id=$2 AND t.run_id=r.id WHERE r.id=$1`, id, step).Scan(&m.JobID, &submitted, &m.JobName, &s, &m.Step, &attempt)
 	if err != nil {
 		return err
+	}
+	if config != nil {
+		s = *config
 	}
 	event, to := s.recipients(m.Step, result, attempt, again)
 	if len(to.Emails)+len(to.Destinations) == 0 {

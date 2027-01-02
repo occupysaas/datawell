@@ -176,12 +176,16 @@ DATAWELL_LIVE_URL=$site DATAWELL_LIVE_TOKEN=$token DATAWELL_LIVE_USER=ada@exampl
 	"$work/check" -test.v -test.run TestDatabricksSDKGoJobs >"$work/library" 2>&1 &
 library=$!
 echo "Mend a failed notebook and repair the same run"
-job_notebook mend 'raise ValueError("before repair")'
+job_notebook mend 'import time
+time.sleep(2)
+raise ValueError("before repair")'
 job=$(api ada 2.2/jobs/create '{"health":{"rules":[{"metric":"RUN_DURATION_SECONDS","op":"GREATER_THAN","value":1}]},"email_notifications":{"on_failure":["broke@example.com"],"on_success":["mended@example.com"],"on_duration_warning_threshold_exceeded":["late@example.com"]},"tasks":[{"task_key":"mend","notebook_task":{"notebook_path":"/Users/ada@example.com/mend"}}]}' | jq -er .job_id)
 run=$(api ada 2.2/jobs/run-now "{\"job_id\":$job}" | jq -er .run_id)
 for expected in FAILED SUCCESS; do
 	if [ "$expected" = SUCCESS ]; then
-		job_notebook mend 'dbutils.notebook.exit("mended")'
+		job_notebook mend 'import time
+time.sleep(2)
+dbutils.notebook.exit("mended")'
 		api ada 2.2/jobs/runs/repair "{\"run_id\":$run,\"rerun_all_failed_tasks\":true}" | jq -e .repair_id >/dev/null
 	fi
 	for _ in $(seq 240); do
@@ -190,6 +194,8 @@ for expected in FAILED SUCCESS; do
 		sleep 1
 	done
 	same "notebook should end as $expected" "$(jq -r .state.result_state <<<"$said")" "$expected"
+	warnings=$((${warnings:-0} + 1))
+	same "one message each time that it took long" "$(curl -sS --fail -b "$work/ada" "$site/datawell/1/jobs/runs/$run/messages" | jq '[.messages[] | select(.event | contains("duration"))] | length')" "$warnings"
 done
 for _ in $(seq 60); do
 	said=$(curl -sS --fail -b "$work/ada" "$site/datawell/1/jobs/runs/$run/messages" | jq -c '[.messages[] | .event + " " + .status] | sort')

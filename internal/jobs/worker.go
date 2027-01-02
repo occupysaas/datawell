@@ -156,7 +156,7 @@ func (r *run) claim(ctx context.Context) (bool, error) {
 		ok = true
 		tag, err := tx.Exec(ctx, "UPDATE job_runs SET phase='RUNNING',active_since=coalesce(active_since,now()),heartbeat=clock_timestamp() WHERE id=$1 AND holder=$2", r.id, r.holder)
 		if err == nil && tag.RowsAffected() == 1 && phase != "RUNNING" {
-			return notify(ctx, tx, r.id, 0, "", false)
+			return notify(ctx, tx, r.id, 0, "", false, nil)
 		}
 		return err
 	})
@@ -716,7 +716,7 @@ func (r *run) execute(ctx context.Context, t step) error {
 				if err != nil {
 					return err
 				}
-				return notify(ctx, tx, r.id, t.ID, "", false)
+				return notify(ctx, tx, r.id, t.ID, "", false, nil)
 			})
 		})
 		if errors.Is(err, pgx.ErrNoRows) {

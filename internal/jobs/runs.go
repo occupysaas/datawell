@@ -235,6 +235,14 @@ func finish(ctx context.Context, tx pgx.Tx, id int64, holder string, step int64,
 }
 
 func endAttempt(ctx context.Context, tx pgx.Tx, id int64, holder string, step int64, result, message string, again bool) error {
+	// It may have passed its limit since anyone looked.
+	tag, err := tx.Exec(ctx, "SELECT FROM job_runs WHERE id=$1 AND holder=$2 FOR UPDATE", id, holder)
+	if err != nil || tag.RowsAffected() == 0 {
+		return err
+	}
+	if err := warn(ctx, tx, id, step); err != nil {
+		return err
+	}
 	phase := "TERMINATED"
 	switch result {
 	case "MAXIMUM_CONCURRENT_RUNS_REACHED", "EXCLUDED", "UPSTREAM_FAILED", "UPSTREAM_CANCELED":
@@ -254,5 +262,5 @@ func endAttempt(ctx context.Context, tx pgx.Tx, id int64, holder string, step in
 			return err
 		}
 	}
-	return notify(ctx, tx, id, step, result, again)
+	return notify(ctx, tx, id, step, result, again, nil)
 }

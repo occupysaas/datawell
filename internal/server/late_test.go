@@ -51,7 +51,10 @@ func TestLate(t *testing.T) {
 	look("once more", "run ,step first", "run ", "", "")
 	equal(t, "still goes on", s.one("SELECT (ended IS NULL AND NOT cancelled)::text FROM job_runs WHERE id=$1", runs[0]), "true")
 	// A repair counts anew.
-	s.exec("UPDATE job_runs SET repaired_at=now(),warned_at=NULL WHERE id=$1", runs[0])
+	s.exec("UPDATE job_steps SET ended=now(),phase='TERMINATED',result='FAILED' WHERE run_id=$1", runs[0])
+	s.exec("UPDATE job_runs SET ended=now(),phase='TERMINATED',result='FAILED',settings=(SELECT settings FROM jobs WHERE job_id=$2) WHERE id=$1", runs[0], job)
+	mei.want(200, "POST", jobPath+"update", `{"job_id":`+job+`,"new_settings":{"max_concurrent_runs":9}}`)
+	mei.want(200, "POST", jobPath+"runs/repair", `{"run_id":`+runs[0]+`,"rerun_all_failed_tasks":true}`)
 	look("repaired", "run ,step first", "run ", "", "")
 	s.exec("UPDATE job_runs SET repaired_at=now()-interval '2 hours' WHERE id=$1", runs[0])
 	look("repaired and late", "run ,step first,run ", "run ", "", "")
