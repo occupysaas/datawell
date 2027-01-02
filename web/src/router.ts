@@ -2,7 +2,6 @@ import { createRouter, createWebHistory } from 'vue-router'
 import HomePage from './pages/HomePage.vue'
 import NotFoundPage from './pages/NotFoundPage.vue'
 import SignInPage from './pages/SignInPage.vue'
-import SectionPage from './pages/SectionPage.vue'
 import PasswordForm from './people/PasswordForm.vue'
 import { useSessionStore } from './stores/session'
 
@@ -35,7 +34,8 @@ export const router = createRouter({
     { path: '/notebooks/:open(open|file)?', meta: { title: 'nav.notebooks' }, component: () => import('./notebooks/NotebooksPage.vue') },
     { path: '/sql/:id?', meta: { title: 'nav.sql' }, component: () => import('./sql/SqlPage.vue') },
     { path: '/catalog/:open(open)?', meta: { title: 'nav.catalog' }, component: () => import('./catalog/CatalogPage.vue') },
-    ...sections.filter(({ path }) => path === '/jobs').map(({ path, title }) => ({ path, meta: { title }, component: SectionPage, props: { title } })),
+    { path: '/jobs/:id?/:tab(runs|steps)?', meta: { title: 'nav.jobs' }, component: () => import('./jobs/JobsPage.vue') },
+    { path: '/jobs/:id/runs/:run', meta: { title: 'nav.jobs' }, component: () => import('./jobs/RunPage.vue') },
     { path: '/account', meta: { title: 'account.title', dialog: 'account' }, component: HomePage },
     { path: `/administration/:tab(${adminTabs.join('|')})?`, meta: { title: 'admin.title', dialog: 'administration' }, component: HomePage },
     { path: '/forgotten-password', meta: { title: 'signIn.forgotten', public: true }, component: () => import('./pages/ForgottenPasswordPage.vue') },
