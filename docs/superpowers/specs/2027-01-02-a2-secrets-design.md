@@ -1,6 +1,6 @@
 # A2: Secrets
 
-Status: waiting for the maintainer's approval. This page is both spec and plan, as for J1 to J3. Item: [A2](../../paths/a2-secrets.md). Issue: [#7](https://github.com/occupysaas/datawell/issues/7).
+Status: approved by the maintainer on 2027-01-02. This page is both spec and plan, as for J1 to J3. Item: [A2](../../paths/a2-secrets.md). Issue: [#7](https://github.com/occupysaas/datawell/issues/7).
 
 ## Intent
 
