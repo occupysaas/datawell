@@ -200,4 +200,22 @@ The [design](../superpowers/specs/2027-01-01-j1-jobs-runs-design.md) says why.
 | SQL tasks | All statements of a file share one session, so a temporary view stays for the next. The warehouse and copied text appear in `sql_output`. A successful file also shows its last table in `file_output.query_result`. Null cells omit `string_value`. No statement links or lookup keys are issued. |
 | `runs/export` | `CODE` and `ALL` give the same self-contained HTML up to 50 MiB. HTML results appear as text. Choose a single notebook task. |
 | `runs/submit` | The caller, administrators and accounts granted access at submission see a `SUBMIT_RUN`. It has no public job ID. Its access and definition are fixed. The token belongs to the caller and lasts 60 days after the run ends. |
-| Run messages | Use the current job and task recipients at each transition, including repairs. A partial failure, timeout, cancellation or skip counts as failure. Task settings can silence intermediate attempts. A webhook about a submitted run has no `job_id`. No links until J3. |
+| Run messages | Use the current job and task recipients at each transition, including repairs. A partial failure, timeout, cancellation or skip counts as failure. Task settings can silence intermediate attempts. A webhook about a submitted run has no `job_id`. With `DATAWELL_URL`, messages link to the run. |
+
+## Secrets (A2)
+
+The operations and levels follow Databricks' public documentation pages *Secret management* and *Secrets API* (`https://docs.databricks.com/aws/en/security/secrets/` and `https://docs.databricks.com/api/workspace/secrets`, read on 2027-01-02).
+
+| Question | DataWell |
+|---|---|
+| Who may make a scope | Administrators, and whoever may create clusters. |
+| `scopes/list` | Only scopes that the caller may use. To anyone else, a scope looks like one that doesn't exist, except that its name is taken. |
+| `initial_manage_principal` | `users` gives everyone `MANAGE`. The maker has it in any case. |
+| `scope_backend_type` | Only `DATABRICKS`, which means DataWell's own store. |
+| Limits | 1,000 scopes, 1,000 secrets in each, 128 KiB for a value. An empty value is refused. |
+| Names | Capitals make no difference. A secret keeps the spelling that it was first saved with. |
+| `acls/list` | Only access that someone gave. Administrators can manage every scope and aren't listed. |
+| `principal` | An address, then a service account's application ID, then a group's name, whichever fits first. |
+| The last one with `MANAGE` | Can be taken out. Administrators can still manage the scope. |
+| Permissions operations | `/api/2.0/permissions` doesn't know scopes. They have `acls`. |
+| No `DATAWELL_ENCRYPTION_KEY` | Saving and reading a value answer 503. |

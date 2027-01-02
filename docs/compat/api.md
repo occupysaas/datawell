@@ -1,6 +1,6 @@
 # The compatible API
 
-`api/compatible.json` describes the operations that programs written for Databricks call and that DataWell will have. Each roadmap item builds its own. **So far, those for people, groups, service accounts, tokens, permissions (A1), clusters (K1), libraries of clusters (K3), workspace folders, notebooks and files (B1, J1), the catalog (C1), table permissions (C2), running SQL (Q1), saved queries (Q2), places for notifications (N1), and jobs with notebook, Python file and SQL tasks (J1) work.** Both 2.1 and 2.2 support `jobs/run-now` and `jobs/runs/` with `get`, `list`, `get-output`, `export`, `submit`, `repair`, `cancel`, `cancel-all` and `delete`. Use a task’s `run_id` for its output. Get older IDs from `repair_history[].task_run_ids` with `runs/get` or `runs/list?expand_tasks=true`. The others answer 404 with `ENDPOINT_NOT_FOUND`. [Decisions](decisions.md) says what DataWell does where the sources leave something open.
+`api/compatible.json` describes the operations that programs written for Databricks call and that DataWell will have. Each roadmap item builds its own. **So far, those for people, groups, service accounts, tokens, permissions (A1), secrets (A2), clusters (K1), libraries of clusters (K3), workspace folders, notebooks and files (B1, J1), the catalog (C1), table permissions (C2), running SQL (Q1), saved queries (Q2), places for notifications (N1), and jobs with notebook, Python file and SQL tasks (J1) work.** Both 2.1 and 2.2 support `jobs/run-now` and `jobs/runs/` with `get`, `list`, `get-output`, `export`, `submit`, `repair`, `cancel`, `cancel-all` and `delete`. Use a task’s `run_id` for its output. Get older IDs from `repair_history[].task_run_ids` with `runs/get` or `runs/list?expand_tasks=true`. The others answer 404 with `ENDPOINT_NOT_FOUND`. [Decisions](decisions.md) says what DataWell does where the sources leave something open.
 
 ## Which operations
 
@@ -56,7 +56,7 @@ A `WEBHOOK` destination gets this as JSON when something happens to a run. The s
 | `run.run_id`, `job.job_id` | IDs as text |
 | `job.name` | The job's name |
 | `task` | Ours: `{"task_key": …}`, only in a message about a step. |
-| `links` | Empty until jobs have pages. |
+| `links` | With `DATAWELL_URL`, the addresses of the run and its job, each with `text` and `href`. Otherwise empty. |
 
 The header `X-DataWell-Message` has an ID that stays the same if a message is sent again. `X-DataWell-Time` says when it happened. A `SLACK` destination gets one `text`, as Slack's incoming webhooks take it.
 
