@@ -690,6 +690,19 @@ type JobRunSummary struct {
 // JobRunSummaryTrigger PERIODIC if its schedule started it.
 type JobRunSummaryTrigger string
 
+// JobSettings defines model for JobSettings.
+type JobSettings struct {
+	// KeepDays How long a run stays after it ended.
+	KeepDays int `json:"keepDays"`
+}
+
+// JobSettingsChange defines model for JobSettingsChange.
+type JobSettingsChange struct {
+	// Before The days until now, as the person saw them.
+	Before   int `json:"before"`
+	KeepDays int `json:"keepDays"`
+}
+
 // JobSource defines model for JobSource.
 type JobSource struct {
 	At *time.Time `json:"at,omitempty"`
@@ -1382,6 +1395,9 @@ type CreateGroupJSONRequestBody = GroupChange
 
 // RenameGroupJSONRequestBody defines body for RenameGroup for application/json ContentType.
 type RenameGroupJSONRequestBody = GroupChange
+
+// ChangeJobSettingsJSONRequestBody defines body for ChangeJobSettings for application/json ContentType.
+type ChangeJobSettingsJSONRequestBody = JobSettingsChange
 
 // PreviewJobTimesJSONRequestBody defines body for PreviewJobTimes for application/json ContentType.
 type PreviewJobTimesJSONRequestBody = JobTiming

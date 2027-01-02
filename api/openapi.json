@@ -4096,6 +4096,103 @@
           }
         }
       }
+    },
+    "/datawell/1/job-settings": {
+      "get": {
+        "operationId": "getJobSettings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobSettings"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-source": "DataWell's own operation"
+      },
+      "put": {
+        "operationId": "changeJobSettings",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JobSettingsChange"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-source": "DataWell's own operation"
+      }
     }
   },
   "components": {
@@ -6326,6 +6423,38 @@
           "trigger": {
             "type": "object",
             "additionalProperties": true
+          }
+        }
+      },
+      "JobSettings": {
+        "type": "object",
+        "required": [
+          "keepDays"
+        ],
+        "properties": {
+          "keepDays": {
+            "type": "integer",
+            "minimum": 7,
+            "maximum": 365,
+            "description": "How long a run stays after it ended."
+          }
+        }
+      },
+      "JobSettingsChange": {
+        "type": "object",
+        "required": [
+          "keepDays",
+          "before"
+        ],
+        "properties": {
+          "keepDays": {
+            "type": "integer",
+            "minimum": 7,
+            "maximum": 365
+          },
+          "before": {
+            "type": "integer",
+            "description": "The days until now, as the person saw them."
           }
         }
       }

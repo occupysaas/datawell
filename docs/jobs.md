@@ -31,7 +31,7 @@ To take over a job you can manage, review all its steps. Send the job ID and com
 
 Use `jobs/run-now` with a job ID. Read the run with `jobs/runs/get` and pass a task's run ID to `jobs/runs/get-output`. In Python, `dbutils.widgets.get("count")` reads a parameter and `dbutils.notebook.exit("done")` ends the task successfully. Validate parameters before using them in commands. Put any `%pip` cells before the first code that runs.
 
-**Everyone who can view a job can read its results**, including rows they could have no other way to read. Administrators can read them too. Check who has access before sharing a job. Results share a 500 MiB allowance per job. The oldest results go first. Runs stay for 60 days.
+**Everyone who can view a job can read its results**, including rows they could have no other way to read. Administrators can read them too. Check who has access before sharing a job. Results share a 500 MiB allowance per job. The oldest results go first. Runs stay for 60 days, unless an administrator chose another time, from 7 to 365 days. If that is shorter, older runs are deleted within an hour.
 
 Use a service account for jobs that have to outlive their maker. If someone else changes a notebook, file or query that the job uses, the next run fails and says who changed it. Otherwise their code would run with your access. Look at the change, then save the job again to confirm it, for example with `jobs/update` and the same `tasks`. For a service account, an administrator does that. Replacing it with another object always needs a new confirmation. A run uses the versions it copied when it left the queue.
 
@@ -100,7 +100,7 @@ Add this field to a job, a task or a one-off submission.
 {"email_notifications":{"on_failure":["team@example.com"]}}
 ```
 
-You can also choose `on_start` and `on_success`. For a saved destination use `"webhook_notifications":{"on_failure":[{"id":"…"}]}`. A manager can change recipients during a run. Each event uses the current list for the job or matching task key. A message about a task names it after the job, such as `Count orders › load`. Messages leave out errors, parameters and output.
+You can also choose `on_start` and `on_success`. For a saved destination use `"webhook_notifications":{"on_failure":[{"id":"…"}]}`. A manager can change recipients during a run. Each event uses the current list for the job or matching task key. A message about a task names it after the job, such as `Count orders › load`. Messages leave out errors, parameters and output. If `DATAWELL_URL` is set, they link to the run and its job. Only people who may see the job can open those.
 
 A queued run sends its start when it begins. A run that cannot start sends no start, only a failure. Timeouts, partial failures, cancellations and skips count as failures. This includes a step excluded by its condition. In `notification_settings`, set `no_alert_for_skipped_runs` or `no_alert_for_canceled_runs` to true to silence those events. Each try sends messages. Set `alert_on_last_attempt` on a task to hear only its first start and final outcome, and when a try takes too long. A repair begins a new round.
 
