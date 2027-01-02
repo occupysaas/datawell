@@ -62,6 +62,7 @@ func (s *Service) Routes(mux *http.ServeMux) {
 		"GET " + base + "get": s.get, "GET " + base + "list": s.list, "POST " + base + "put": s.put, "POST " + base + "delete": s.remove,
 		"GET " + base + "scopes/list": s.scopes, "POST " + base + "scopes/create": s.create, "POST " + base + "scopes/delete": s.drop,
 		"GET " + base + "acls/get": s.acl, "GET " + base + "acls/list": s.acls, "POST " + base + "acls/put": s.share, "POST " + base + "acls/delete": s.unshare,
+		"GET /datawell/1/secrets": s.overview, "GET /datawell/1/secrets/{scope}": s.details,
 	} {
 		mux.HandleFunc(path, s.Auth.Require(do))
 	}
@@ -167,14 +168,18 @@ func (s *Service) List(ctx context.Context, person int64, scope string) (out []S
 		if err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, "SELECT name, updated_at FROM secrets WHERE scope_id = $1 ORDER BY lower(name)", id)
-		if err != nil {
-			return err
-		}
-		out, err = pgx.CollectRows(rows, pgx.RowToStructByPos[Secret])
+		out, err = names(ctx, tx, id)
 		return err
 	})
 	return out, err
+}
+
+func names(ctx context.Context, tx pgx.Tx, scope int64) ([]Secret, error) {
+	rows, err := tx.Query(ctx, "SELECT name, updated_at FROM secrets WHERE scope_id = $1 ORDER BY lower(name)", scope)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[Secret])
 }
 
 func (s *Service) get(w http.ResponseWriter, r *http.Request, u auth.User) error {

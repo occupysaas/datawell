@@ -403,6 +403,69 @@ func (e SavedQueryLevel) Valid() bool {
 	}
 }
 
+// Defines values for SecretAccessLevel.
+const (
+	SecretAccessLevelMANAGE SecretAccessLevel = "MANAGE"
+	SecretAccessLevelREAD   SecretAccessLevel = "READ"
+	SecretAccessLevelWRITE  SecretAccessLevel = "WRITE"
+)
+
+// Valid indicates whether the value is a known member of the SecretAccessLevel enum.
+func (e SecretAccessLevel) Valid() bool {
+	switch e {
+	case SecretAccessLevelMANAGE:
+		return true
+	case SecretAccessLevelREAD:
+		return true
+	case SecretAccessLevelWRITE:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SecretScopeLevel.
+const (
+	SecretScopeLevelMANAGE SecretScopeLevel = "MANAGE"
+	SecretScopeLevelREAD   SecretScopeLevel = "READ"
+	SecretScopeLevelWRITE  SecretScopeLevel = "WRITE"
+)
+
+// Valid indicates whether the value is a known member of the SecretScopeLevel enum.
+func (e SecretScopeLevel) Valid() bool {
+	switch e {
+	case SecretScopeLevelMANAGE:
+		return true
+	case SecretScopeLevelREAD:
+		return true
+	case SecretScopeLevelWRITE:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SecretScopeDetailsLevel.
+const (
+	SecretScopeDetailsLevelMANAGE SecretScopeDetailsLevel = "MANAGE"
+	SecretScopeDetailsLevelREAD   SecretScopeDetailsLevel = "READ"
+	SecretScopeDetailsLevelWRITE  SecretScopeDetailsLevel = "WRITE"
+)
+
+// Valid indicates whether the value is a known member of the SecretScopeDetailsLevel enum.
+func (e SecretScopeDetailsLevel) Valid() bool {
+	switch e {
+	case SecretScopeDetailsLevelMANAGE:
+		return true
+	case SecretScopeDetailsLevelREAD:
+		return true
+	case SecretScopeDetailsLevelWRITE:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for WorkspaceLanguage.
 const (
 	WorkspaceLanguagePYTHON WorkspaceLanguage = "PYTHON"
@@ -1129,6 +1192,56 @@ type SavedQueryChange struct {
 	WarehouseId string `json:"warehouseId"`
 }
 
+// SecretAccess defines model for SecretAccess.
+type SecretAccess struct {
+	Everyone bool              `json:"everyone"`
+	Level    SecretAccessLevel `json:"level"`
+	Name     string            `json:"name"`
+
+	// Principal As the operations for access call it: an email address, an application ID or a group's name.
+	Principal string `json:"principal"`
+}
+
+// SecretAccessLevel defines model for SecretAccess.Level.
+type SecretAccessLevel string
+
+// SecretScope defines model for SecretScope.
+type SecretScope struct {
+	// Level What the person may do.
+	Level SecretScopeLevel `json:"level"`
+	Name  string           `json:"name"`
+
+	// Secrets How many it has.
+	Secrets int `json:"secrets"`
+}
+
+// SecretScopeLevel What the person may do.
+type SecretScopeLevel string
+
+// SecretScopeDetails defines model for SecretScopeDetails.
+type SecretScopeDetails struct {
+	// Access Only for those who manage it.
+	Access *[]SecretAccess         `json:"access,omitempty"`
+	Level  SecretScopeDetailsLevel `json:"level"`
+	Name   string                  `json:"name"`
+
+	// Ready Whether the server has the key that it needs to save one.
+	Ready   bool `json:"ready"`
+	Secrets []struct {
+		Key     string    `json:"key"`
+		Updated time.Time `json:"updated"`
+	} `json:"secrets"`
+}
+
+// SecretScopeDetailsLevel defines model for SecretScopeDetails.Level.
+type SecretScopeDetailsLevel string
+
+// SecretScopes defines model for SecretScopes.
+type SecretScopes struct {
+	MayAdd bool          `json:"mayAdd"`
+	Scopes []SecretScope `json:"scopes"`
+}
+
 // Session defines model for Session.
 type Session struct {
 	Administrator bool `json:"administrator"`
@@ -1138,8 +1251,11 @@ type Session struct {
 
 	// Language The language of emails to this person. Empty until it is set.
 	Language *string `json:"language,omitempty"`
-	SignedIn bool    `json:"signedIn"`
-	User     *User   `json:"user,omitempty"`
+
+	// Secrets Whether the person may use or make secrets.
+	Secrets  *bool `json:"secrets,omitempty"`
+	SignedIn bool  `json:"signedIn"`
+	User     *User `json:"user,omitempty"`
 }
 
 // SharingGroup defines model for SharingGroup.

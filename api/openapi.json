@@ -4255,6 +4255,82 @@
           }
         ]
       }
+    },
+    "/datawell/1/secrets": {
+      "get": {
+        "operationId": "listSecretScopes",
+        "responses": {
+          "200": {
+            "description": "The scopes that the person may use, by name.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecretScopes"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-source": "DataWell's own operation"
+      }
+    },
+    "/datawell/1/secrets/{scope}": {
+      "get": {
+        "operationId": "getSecretScope",
+        "parameters": [
+          {
+            "name": "scope",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One scope, with the names of its secrets and never their values.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecretScopeDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-source": "DataWell's own operation"
+      }
     }
   },
   "components": {
@@ -4639,6 +4715,10 @@
           "email": {
             "type": "boolean",
             "description": "Whether this server can send email."
+          },
+          "secrets": {
+            "type": "boolean",
+            "description": "Whether the person may use or make secrets."
           }
         }
       },
@@ -6536,6 +6616,131 @@
           "more": {
             "type": "boolean",
             "description": "Whether there are more than these 20."
+          }
+        }
+      },
+      "SecretScope": {
+        "type": "object",
+        "required": [
+          "name",
+          "level",
+          "secrets"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "level": {
+            "type": "string",
+            "enum": [
+              "READ",
+              "WRITE",
+              "MANAGE"
+            ],
+            "description": "What the person may do."
+          },
+          "secrets": {
+            "type": "integer",
+            "description": "How many it has."
+          }
+        }
+      },
+      "SecretScopes": {
+        "type": "object",
+        "required": [
+          "scopes",
+          "mayAdd"
+        ],
+        "properties": {
+          "scopes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SecretScope"
+            }
+          },
+          "mayAdd": {
+            "type": "boolean"
+          }
+        }
+      },
+      "SecretScopeDetails": {
+        "type": "object",
+        "required": [
+          "name",
+          "level",
+          "ready",
+          "secrets"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "level": {
+            "type": "string",
+            "enum": [
+              "READ",
+              "WRITE",
+              "MANAGE"
+            ]
+          },
+          "ready": {
+            "type": "boolean",
+            "description": "Whether the server has the key that it needs to save one."
+          },
+          "secrets": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "key",
+                "updated"
+              ],
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "updated": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              }
+            }
+          },
+          "access": {
+            "type": "array",
+            "description": "Only for those who manage it.",
+            "items": {
+              "$ref": "#/components/schemas/SecretAccess"
+            }
+          }
+        }
+      },
+      "SecretAccess": {
+        "type": "object",
+        "required": [
+          "principal",
+          "name",
+          "everyone",
+          "level"
+        ],
+        "properties": {
+          "principal": {
+            "type": "string",
+            "description": "As the operations for access call it: an email address, an application ID or a group's name."
+          },
+          "name": {
+            "type": "string"
+          },
+          "everyone": {
+            "type": "boolean"
+          },
+          "level": {
+            "type": "string",
+            "enum": [
+              "READ",
+              "WRITE",
+              "MANAGE"
+            ]
           }
         }
       }

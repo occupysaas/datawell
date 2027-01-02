@@ -34,8 +34,14 @@ func (s *Service) session(w http.ResponseWriter, r *http.Request, u User) error 
 	if err != nil {
 		return err
 	}
+	// For the menu. An administrator manages every scope, and may make them.
+	var secrets bool
+	if err := s.DB.QueryRow(r.Context(), `SELECT entitled($1, 'allow-cluster-create')
+		OR EXISTS (SELECT FROM secret_scopes WHERE access_rank($1, 'secret-scopes', scope_id::text) > 0)`, u.ID).Scan(&secrets); err != nil {
+		return err
+	}
 	user, email := u.API(u), s.Mail != nil
-	httpapi.JSON(w, http.StatusOK, api.Session{SignedIn: true, Administrator: u.Administrator, User: &user, Language: &language, Email: &email})
+	httpapi.JSON(w, http.StatusOK, api.Session{SignedIn: true, Administrator: u.Administrator, User: &user, Language: &language, Email: &email, Secrets: &secrets})
 	return nil
 }
 

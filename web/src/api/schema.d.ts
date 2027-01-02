@@ -820,6 +820,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/datawell/1/secrets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listSecretScopes"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/datawell/1/secrets/{scope}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getSecretScope"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -935,6 +967,8 @@ export interface components {
             language?: string;
             /** @description Whether this server can send email. */
             email?: boolean;
+            /** @description Whether the person may use or make secrets. */
+            secrets?: boolean;
         };
         SignInChange: {
             passwords: boolean;
@@ -1495,6 +1529,42 @@ export interface components {
             paths: string[];
             /** @description Whether there are more than these 20. */
             more: boolean;
+        };
+        SecretScope: {
+            name: string;
+            /**
+             * @description What the person may do.
+             * @enum {string}
+             */
+            level: "READ" | "WRITE" | "MANAGE";
+            /** @description How many it has. */
+            secrets: number;
+        };
+        SecretScopes: {
+            scopes: components["schemas"]["SecretScope"][];
+            mayAdd: boolean;
+        };
+        SecretScopeDetails: {
+            name: string;
+            /** @enum {string} */
+            level: "READ" | "WRITE" | "MANAGE";
+            /** @description Whether the server has the key that it needs to save one. */
+            ready: boolean;
+            secrets: {
+                key: string;
+                /** Format: date-time */
+                updated: string;
+            }[];
+            /** @description Only for those who manage it. */
+            access?: components["schemas"]["SecretAccess"][];
+        };
+        SecretAccess: {
+            /** @description As the operations for access call it: an email address, an application ID or a group's name. */
+            principal: string;
+            name: string;
+            everyone: boolean;
+            /** @enum {string} */
+            level: "READ" | "WRITE" | "MANAGE";
         };
     };
     responses: never;
@@ -5086,6 +5156,75 @@ export interface operations {
             };
             /** @description Unauthorized */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    listSecretScopes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The scopes that the person may use, by name. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SecretScopes"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    getSecretScope: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scope: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One scope, with the names of its secrets and never their values. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SecretScopeDetails"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not Found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
