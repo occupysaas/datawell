@@ -1,12 +1,15 @@
 package notebooks
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"net/url"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 )
@@ -18,7 +21,7 @@ import (
 const (
 	blacked    = "██████"
 	leastRunes = 4       // shorter ones would make results unreadable
-	mostHidden = 2 << 20 // bytes of everything that one Python looks for
+	mostHidden = 3 << 20 // bytes of everything that one Python looks for
 )
 
 // words is an automaton as Aho and Corasick describe it. After each byte, it is at the
@@ -87,7 +90,32 @@ func (w words) step(at int32, letter byte) int32 {
 	}
 }
 
-// span is a part of the text to black out. begun means that its blocks were shown already.
+// grow adds words to those that there are. Each group has at least twice as many steps as
+// the next one, so a word is built into a new group only a few times, however many come.
+func grow(groups []group, fresh []string) []group {
+	if len(fresh) == 0 {
+		return groups
+	}
+	groups = slices.Clone(groups) // others may still read the old list
+	size := 0
+	for _, word := range fresh {
+		size += len(word)
+	}
+	for last := len(groups) - 1; last >= 0 && groups[last].size < 2*size; last-- {
+		fresh, size = append(fresh, groups[last].all...), size+groups[last].size
+		groups = groups[:last]
+	}
+	return append(groups, group{newWords(fresh), fresh, size})
+}
+
+type group struct {
+	words words
+	all   []string
+	size  int // bytes in all
+}
+
+// span is a part of the text to black out, counted from the beginning of the text. begun
+// means that its blocks were shown already.
 type span struct {
 	from, to int
 	begun    bool
@@ -95,19 +123,20 @@ type span struct {
 
 // blackout takes text in pieces, and holds back what may be the beginning of a word.
 type blackout struct {
-	words words
-	at    int32
-	held  []byte
-	spans []span // of held, in order, and none overlaps another
+	groups []group
+	at     []int32 // in each group
+	from   int     // where held begins
+	held   []byte
+	spans  []span // that end in held, in order, and none overlaps another
 }
 
 // look changes the words that it looks for, also in what it holds back.
-func (b *blackout) look(w words) {
-	if b.words != nil && &b.words[0] == &w[0] {
+func (b *blackout) look(groups []group) {
+	if slices.EqualFunc(b.groups, groups, func(x, y group) bool { return &x.words[0] == &y.words[0] }) {
 		return
 	}
 	before, held := b.spans, b.held
-	b.words, b.at, b.held, b.spans = w, 0, nil, nil
+	b.groups, b.at, b.held, b.spans = groups, make([]int32, len(groups)), nil, nil
 	b.read(string(held))
 	all := append(before, b.spans...)
 	slices.SortStableFunc(all, func(x, y span) int { return cmp.Compare(x.from, y.from) })
@@ -123,17 +152,21 @@ func (b *blackout) look(w words) {
 }
 
 func (b *blackout) read(text string) {
-	w := b.words
 	for i := range len(text) {
-		b.at = w.step(b.at, text[i])
 		b.held = append(b.held, text[i])
-		if size := int(w[b.at].ends); size > 0 {
-			new := span{from: len(b.held) - size, to: len(b.held)}
-			for last := len(b.spans) - 1; last >= 0 && b.spans[last].to > new.from; last-- {
-				new.from, new.begun = min(new.from, b.spans[last].from), b.spans[last].begun
+		size := int32(0)
+		for g, one := range b.groups {
+			b.at[g] = one.words.step(b.at[g], text[i])
+			size = max(size, one.words[b.at[g]].ends)
+		}
+		if size > 0 {
+			to := b.from + len(b.held)
+			found := span{from: to - int(size), to: to}
+			for last := len(b.spans) - 1; last >= 0 && b.spans[last].to > found.from; last-- {
+				found.from, found.begun = min(found.from, b.spans[last].from), b.spans[last].begun
 				b.spans = b.spans[:last]
 			}
-			b.spans = append(b.spans, new)
+			b.spans = append(b.spans, found)
 		}
 	}
 }
@@ -141,93 +174,155 @@ func (b *blackout) read(text string) {
 // take returns what may be shown now.
 func (b *blackout) take(text string) string {
 	b.read(text)
-	w, at := b.words, b.at
-	for at != 0 && w[at].child == 0 { // this word is complete, so only a later one can go on
-		at = w[at].back
+	hold := int32(0)
+	for g, one := range b.groups {
+		at := b.at[g]
+		for at != 0 && one.words[at].child == 0 { // this word is complete, so only a later one can go on
+			at = one.words[at].back
+		}
+		hold = max(hold, one.words[at].depth)
 	}
-	return b.show(len(b.held) - int(w[at].depth))
+	return b.show(len(b.held) - int(hold))
 }
 
 // rest returns what was held back, because nothing more comes.
 func (b *blackout) rest() string {
-	b.at = 0
+	clear(b.at)
 	return b.show(len(b.held))
 }
 
-func (b *blackout) show(until int) string {
+// show lets the first bytes go. What stays isn't copied, because many small pieces can come
+// while much is held back.
+func (b *blackout) show(size int) string {
+	if size == 0 {
+		return ""
+	}
 	var out strings.Builder
-	at, left := 0, b.spans[:0:0]
-	for _, one := range b.spans {
+	at, until, gone := b.from, b.from+size, 0
+	for i := range b.spans {
+		one := &b.spans[i]
 		if one.from >= until {
-			left = append(left, span{one.from - until, one.to - until, one.begun})
-			continue
+			break
 		}
-		out.Write(b.held[at:one.from])
 		if !one.begun {
+			out.Write(b.held[at-b.from : one.from-b.from])
 			out.WriteString(blacked)
+			one.begun = true
 		}
 		if at = min(one.to, until); one.to > until {
-			left = append(left, span{0, one.to - until, true})
+			break
 		}
+		gone++
 	}
-	out.Write(b.held[at:until])
-	b.held, b.spans = slices.Delete(b.held, 0, until), left
+	out.Write(b.held[at-b.from : size])
+	b.from, b.held, b.spans = until, b.held[size:], b.spans[gone:]
 	return out.String()
 }
 
 // disguises lists how a secret can turn up without anyone wanting to hide it: as it is,
-// each of its lines, and as Base64, in an address, in JSON and in HTML.
+// each of its lines, and as Base64, in an address, in JSON, in HTML, and as Python writes
+// text and bytes.
 func disguises(value []byte) []string {
+	if utf8.RuneCount(value) < leastRunes {
+		return nil
+	}
 	var all []string
-	add := func(s string, least int) {
-		if utf8.RuneCountInString(s) >= least && !slices.Contains(all, s) {
+	known := map[string]bool{}
+	add := func(s string) {
+		if utf8.RuneCountInString(s) >= leastRunes && !known[s] {
+			known[s] = true
 			all = append(all, s)
 		}
 	}
-	trimmed := []byte(strings.TrimSpace(string(value)))
-	if utf8.RuneCount(trimmed) < leastRunes {
-		return nil
+	html := func(quote, apostrophe string) *strings.Replacer {
+		return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, quote, "'", apostrophe)
 	}
-	for _, v := range [][]byte{value, trimmed} {
-		whole := base64.StdEncoding.EncodeToString(v)
-		forms := []string{whole, strings.TrimRight(whole, "=")}
+	web := strings.NewReplacer("+", "-", "/", "_")
+	// Often a file ends with a new line that its user then takes away.
+	forms := [][]byte{bytes.TrimSpace(value), value}
+	large := len(value) > 4<<10
+	if large { // the forms of both are nearly the same, and take much room
+		forms = forms[:1]
+		if utf8.Valid(value) {
+			add(string(value))
+		}
+	}
+	for _, v := range forms {
+		if utf8.RuneCount(v) < leastRunes {
+			continue
+		}
+		both := func(s string) { add(s); add(web.Replace(s)) }
+		if !large {
+			whole := base64.StdEncoding.EncodeToString(v)
+			both(whole)
+			both(strings.TrimRight(whole, "="))
+		}
 		// Inside something longer, such as a name and a password together, it begins at
 		// another place. The signs at both ends then belong to its neighbours too.
 		for shift := range 3 {
 			text := base64.StdEncoding.EncodeToString(append(make([]byte, shift), v...))
-			forms = append(forms, text[(8*shift+5)/6:8*(shift+len(v))/6])
+			both(text[(8*shift+5)/6 : 8*(shift+len(v))/6])
 		}
-		for _, form := range forms {
-			add(form, 6)
-			add(strings.NewReplacer("+", "-", "/", "_").Replace(form), 6)
-		}
+		add(hex.EncodeToString(v)) // as a table shows bytes
+		add(inPython(string(v), true))
 		if !utf8.Valid(v) {
 			continue
 		}
 		text := string(v)
-		add(text, leastRunes)
-		add(inJSON(text, false), leastRunes)
-		add(inJSON(text, true), leastRunes)
+		add(text)
+		add(inPython(text, false))
+		add(inJSON(text, false))
+		add(inJSON(text, true))
 		address := url.QueryEscape(text)
-		add(address, leastRunes)
+		add(address)
 		address = strings.ReplaceAll(address, "+", "%20")
-		add(address, leastRunes)
-		add(strings.ReplaceAll(address, "%2F", "/"), leastRunes)
-		add(strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(text), leastRunes)
-		add(strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;", "'", "&#x27;").Replace(text), leastRunes)
-		add(strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&#34;", "'", "&#39;").Replace(text), leastRunes)
+		add(address)
+		add(strings.ReplaceAll(address, "%2F", "/"))
+		add(html(`"`, "'").Replace(text))
+		add(html("&quot;", "&#x27;").Replace(text))
+		add(html("&#34;", "&#39;").Replace(text))
 	}
 	if utf8.Valid(value) {
-		known := map[string]bool{}
 		for line := range strings.Lines(string(value)) {
-			line = strings.TrimSpace(line)
-			if utf8.RuneCountInString(line) >= leastRunes && !known[line] {
-				known[line] = true
-				all = append(all, line)
-			}
+			add(strings.TrimSpace(line))
 		}
 	}
 	return all
+}
+
+// inPython writes text or bytes as Python's repr does, without the quotes around them.
+func inPython(text string, plain bool) string {
+	var out strings.Builder
+	both := strings.Contains(text, "'") && strings.Contains(text, `"`)
+	for i, r := range text {
+		switch {
+		case r == '\\' || r == '\'' && both:
+			out.WriteByte('\\')
+			out.WriteRune(r)
+		case r == '\n':
+			out.WriteString(`\n`)
+		case r == '\r':
+			out.WriteString(`\r`)
+		case r == '\t':
+			out.WriteString(`\t`)
+		case r < 0x20 || r == 0x7F:
+			fmt.Fprintf(&out, `\x%02x`, r)
+		case r < 0x7F || !plain && unicode.IsPrint(r):
+			out.WriteRune(r)
+		case plain:
+			_, size := utf8.DecodeRuneInString(text[i:])
+			for _, b := range []byte(text[i : i+size]) {
+				fmt.Fprintf(&out, `\x%02x`, b)
+			}
+		case r < 0x100:
+			fmt.Fprintf(&out, `\x%02x`, r)
+		case r < 0x10000:
+			fmt.Fprintf(&out, `\u%04x`, r)
+		default:
+			fmt.Fprintf(&out, `\U%08x`, r)
+		}
+	}
+	return out.String()
 }
 
 // inJSON writes text as it stands between quotes in JSON, with only ASCII if plain is set.

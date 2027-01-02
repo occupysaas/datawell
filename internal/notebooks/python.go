@@ -91,7 +91,8 @@ type Python struct {
 
 	secrets map[string]bool // in every form to look for, until Python ends
 	size    int             // of all these
-	words   words           // finds both, or nil if something changed
+	keys    []group         // finds the keys for tables
+	words   []group         // finds the secrets
 }
 
 type message struct {
@@ -236,8 +237,15 @@ func (p *Python) Run(ctx context.Context, c Cell, each func(Output) error) (stat
 	s := sieve{p: p, each: each}
 	asking, stop := context.WithCancel(ctx)
 	defer stop()
-	asked, answered := 0, make(chan struct{}, 1)
-	answered <- struct{}{}
+	// Python waits for each answer before it asks again, unless a cell was interrupted. So
+	// there is room for all that it means, and what is made up finds none and is dropped.
+	asked, requests := 0, make(chan func(), 8)
+	defer close(requests)
+	go func() {
+		for answer := range requests {
+			answer()
+		}
+	}()
 	for {
 		select {
 		case m := <-came:
@@ -250,9 +258,7 @@ func (p *Python) Run(ctx context.Context, c Cell, each func(Output) error) (stat
 				return m.State, s.flush()
 			}
 			if m.Kind == "secret" {
-				select {
-				case <-answered: // the program waits for an answer before it asks again
-				default:
+				if len(requests) == cap(requests) { // only this puts something in
 					continue
 				}
 				ask := c.Secrets
@@ -261,10 +267,7 @@ func (p *Python) Run(ctx context.Context, c Cell, each func(Output) error) (stat
 						return Answer{Why: "failed", Problem: "One cell can ask for secrets 1,000 times. Keep them in a variable."}
 					}
 				}
-				go func() {
-					p.answer(asking, ask, m)
-					answered <- struct{}{}
-				}()
+				requests <- func() { p.answer(asking, ask, m) }
 				continue
 			}
 			if err := s.take(m); err != nil {
@@ -298,7 +301,7 @@ func (p *Python) Renew(settings map[string]string) error {
 func (p *Python) hide(settings map[string]string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.words = nil
+	before := slices.Sorted(maps.Keys(p.hidden))
 	now := time.Now()
 	for key, since := range p.hidden {
 		if now.Sub(since) > keyLasts {
@@ -309,6 +312,9 @@ func (p *Python) hide(settings map[string]string) {
 		if strings.HasSuffix(name, ".token") && value != "" {
 			p.hidden[value] = now
 		}
+	}
+	if after := slices.Sorted(maps.Keys(p.hidden)); !slices.Equal(before, after) {
+		p.keys = grow(nil, after)
 	}
 }
 
@@ -324,13 +330,10 @@ func storable(s string) string {
 }
 
 // lookFor returns what mustn't show up now.
-func (p *Python) lookFor() words {
+func (p *Python) lookFor() []group {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.words == nil {
-		p.words = newWords(slices.AppendSeq(slices.Collect(maps.Keys(p.hidden)), maps.Keys(p.secrets)))
-	}
-	return p.words
+	return slices.Concat(p.keys, p.words)
 }
 
 // sieve lets through what a cell may show.
@@ -350,9 +353,8 @@ func (s *sieve) take(m message) error {
 		s.black.look(s.p.lookFor())
 		return s.pass(Output{Kind: "text", Text: storable(s.black.take(m.Text))})
 	}
-	if err := s.flush(); err != nil {
-		return err
-	}
+	// Text that is held back waits on. Shown now, it and its other half would stand next to
+	// each other wherever only the text is shown, such as in the log of a job.
 	clean := s.p.clean
 	var out Output
 	switch m.Kind {
@@ -409,7 +411,7 @@ func (s *sieve) take(m message) error {
 	return s.pass(out)
 }
 
-// flush shows text that was held back, because no more of it comes.
+// flush shows text that was held back, because the cell has ended.
 func (s *sieve) flush() error {
 	s.black.look(s.p.lookFor())
 	return s.pass(Output{Kind: "text", Text: storable(s.black.rest())})
