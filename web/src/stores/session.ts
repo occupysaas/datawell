@@ -31,6 +31,8 @@ export const useSessionStore = defineStore('session', () => {
   const user = ref<Schemas['User']>()
   /** Only decides what to show. The server checks every request itself. */
   const administrator = ref(false)
+  /** Whether this person may use or make secrets, for the menu. */
+  const secrets = ref(false)
   /** Whether this server can send email. */
   const email = ref(false)
   const locale = useLocaleStore()
@@ -41,6 +43,7 @@ export const useSessionStore = defineStore('session', () => {
     user.value = session.user
     administrator.value = session.administrator
     email.value = !!session.email
+    secrets.value = !!session.secrets
     if (session.language === '') void saveLanguage()
   }
 
@@ -94,5 +97,5 @@ export const useSessionStore = defineStore('session', () => {
     }
   }
 
-  return { status, user, administrator, email, load, signIn, signOut }
+  return { status, user, administrator, email, secrets, load, signIn, signOut }
 })

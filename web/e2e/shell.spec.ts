@@ -17,7 +17,7 @@ test.describe('signed out', () => {
     await expect(page).toHaveURL('/')
     await expect(page.getByText('You can browse tables, run SQL, write notebooks and run jobs at set times.')).toBeVisible()
     await expect(page.getByText('Preview: not ready for production.')).toBeVisible()
-    for (const name of ['Notebooks', 'SQL editor', 'Jobs', 'Catalog']) {
+    for (const name of ['Notebooks', 'SQL editor', 'Jobs', 'Catalog', 'Secrets']) {
       await page.getByRole('navigation').getByRole('link', { name }).click()
       await expect(page.getByRole('heading', { level: 1, name })).toBeVisible()
       await expect(page.getByRole('navigation').getByRole('link', { name, exact: true })).toHaveAttribute('aria-current', 'page')

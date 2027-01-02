@@ -253,3 +253,58 @@ func TestTheLastSaveHasTheLastTime(t *testing.T) {
 		t.Error("the later save has an earlier time")
 	}
 }
+
+func TestThePageOfSecrets(t *testing.T) {
+	t.Parallel()
+	s := newSite(t)
+	const page = "/datawell/1/secrets"
+	ada, mei := s.signIn("ada@example.com"), s.signIn("mei@example.com")
+	menu := func(c *client, want bool) {
+		t.Helper()
+		if got := c.want(200, "GET", "/datawell/1/session", "").at("secrets"); got != want {
+			t.Errorf("the menu has secrets: %v", got)
+		}
+	}
+	menu(ada, true)
+	menu(mei, false)
+	if got := mei.want(200, "GET", page, ""); got.at("mayAdd") != false || len(got.at("scopes").([]any)) != 0 {
+		t.Errorf("Mei has %v", got.body)
+	}
+	ada.want(200, "POST", secretPath+"scopes/create", `{"scope":"Shop"}`)
+	if got := ada.want(200, "GET", page+"/shop", ""); got.at("ready") != false || len(got.at("secrets").([]any)) != 0 {
+		t.Errorf("without a key it is %v", got.body)
+	}
+	withWebhooks(s)
+	ada.want(200, "POST", secretPath+"put", `{"scope":"Shop","key":"salt","string_value":"TOPSECRET"}`)
+	missing := fmt.Sprint(mei.want(404, "GET", page+"/Shop", "").body)
+	if got := fmt.Sprint(mei.want(404, "GET", page+"/none", "").body); got != missing {
+		t.Errorf("a stranger learns that it is there: %v, %v", missing, got)
+	}
+	ada.want(200, "POST", secretPath+"acls/put", `{"scope":"Shop","principal":"users","permission":"READ"}`)
+	menu(mei, true)
+	for _, one := range []struct {
+		c      *client
+		level  string
+		access int
+	}{{ada, "MANAGE", 2}, {mei, "READ", 0}} {
+		list := one.c.want(200, "GET", page, "")
+		if got := list.at("scopes", 0, "level"); got != one.level || list.at("scopes", 0, "secrets") != 1.0 || list.at("scopes", 0, "name") != "Shop" {
+			t.Errorf("%s: the list is %v", one.level, list.body)
+		}
+		got := one.c.want(200, "GET", page+"/SHOP", "")
+		if got.at("name") != "Shop" || got.at("level") != one.level || got.at("ready") != true || got.at("secrets", 0, "key") != "salt" || got.at("secrets", 0, "updated") == nil {
+			t.Errorf("%s: it is %v", one.level, got.body)
+		}
+		who, _ := got.at("access").([]any)
+		if len(who) != one.access {
+			t.Errorf("%s: access is %v", one.level, who)
+		}
+		if strings.Contains(fmt.Sprint(got.body, list.body), "TOPSECRET") {
+			t.Error("the page gets a value")
+		}
+	}
+	got := ada.want(200, "GET", page+"/Shop", "")
+	if got.at("access", 0, "principal") != "ada@example.com" || got.at("access", 0, "everyone") != false || got.at("access", 1, "everyone") != true || got.at("access", 1, "principal") != "users" {
+		t.Errorf("access is %v", got.at("access"))
+	}
+}
