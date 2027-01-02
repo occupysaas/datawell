@@ -270,6 +270,17 @@ func TestJobPageTiming(t *testing.T) {
 	equal(t, "confirmed the query", s.confirmed(job, "renamed"), "0")
 	s.exec("DROP TRIGGER back ON job_sources")
 
+	// Two steps with the query, of which only one was confirmed.
+	job = mei.job(`{"name":"Two","tasks":[` + task("first") + `,` + task("second") + `]}`)
+	url = ownJobs + "/" + job
+	trash()
+	s.exec("DELETE FROM job_sources WHERE job_id=$1 AND task_key='second'", job)
+	s.exec("CREATE TRIGGER back AFTER INSERT ON job_sources EXECUTE FUNCTION untrash()")
+	mei.want(200, "PUT", url, fmt.Sprintf(`{"state":%q,"remove":["tasks/first","tasks/second"],"set":{"tasks":[{"task_key":"new","notebook_task":{"notebook_path":"%s"}},%s]}}`,
+		mei.want(200, "GET", url, "").at("state"), path, task("renamed")))
+	equal(t, "confirmed the query for both", s.confirmed(job, "renamed"), "0")
+	s.exec("DROP TRIGGER back ON job_sources")
+
 	job = mei.job(`{"name":"Other","tasks":[` + task("first") + `]}`)
 	url = ownJobs + "/" + job
 	trash()

@@ -56,8 +56,8 @@ func confirm(ctx context.Context, tx pgx.Tx, job, account int64, s settings, mus
 		case err != nil:
 			return inTask(t.Key, err)
 		}
-		kept, ran := old.of(t.Key, found)
-		if ran && kept == nil || !ran && old.missing[t.source()] {
+		kept, ran := old.of(t, found)
+		if ran && kept == nil {
 			continue // it waits for someone to confirm it, and still does
 		}
 		keys = append(keys, t.Key)
@@ -90,18 +90,18 @@ type approval struct {
 type past struct {
 	leads     map[string]what
 	confirmed map[string]approval
-	missing   map[string]bool // by task.source, because someone may restore it at any moment
+	missing   map[string]string // task.source of what leads nowhere, which someone may restore at any moment
 }
 
 func earlier(ctx context.Context, tx pgx.Tx, job, account int64, before []task) (h past, err error) {
 	if before == nil {
 		return h, nil
 	}
-	h = past{map[string]what{}, map[string]approval{}, map[string]bool{}}
+	h = past{map[string]what{}, map[string]approval{}, map[string]string{}}
 	for _, t := range before {
 		found, err := t.find(ctx, tx, account)
 		if known := (*httpapi.Error)(nil); errors.As(err, &known) {
-			h.missing[t.source()] = true
+			h.missing[t.Key] = t.source()
 			continue
 		}
 		if err != nil {
@@ -125,11 +125,16 @@ func earlier(ctx context.Context, tx pgx.Tx, job, account int64, before []task) 
 // of says whether the job ran the same thing already, and what was confirmed of it: by the
 // task with this name, or else the oldest. It is nil if any of those tasks waits for its
 // first confirmation. So neither another name nor another way to write a path confirms it.
-func (h past) of(key string, now what) (kept *approval, ran bool) {
+func (h past) of(t task, now what) (kept *approval, ran bool) {
 	same := func(w what) bool { return w.Kind == now.Kind && w.ID == now.ID }
 	keys := map[string]bool{}
 	for k, w := range h.leads {
 		if same(w) {
+			keys[k] = true
+		}
+	}
+	for k, source := range h.missing {
+		if source == t.source() {
 			keys[k] = true
 		}
 	}
@@ -138,8 +143,8 @@ func (h past) of(key string, now what) (kept *approval, ran bool) {
 			keys[k] = true
 		}
 	}
-	if keys[key] {
-		keys = map[string]bool{key: true}
+	if keys[t.Key] {
+		keys = map[string]bool{t.Key: true}
 	}
 	for k := range keys {
 		s, ok := h.confirmed[k]
