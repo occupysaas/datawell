@@ -281,6 +281,21 @@ func TestJobPageTiming(t *testing.T) {
 	equal(t, "confirmed the query for both", s.confirmed(job, "renamed"), "0")
 	s.exec("DROP TRIGGER back ON job_sources")
 
+	// A notebook that was in another language for a moment, by another way to write its path.
+	old := `"notebook_task":{"notebook_path":"/Users/mei@example.com/old"}}`
+	mei.notebook("/Users/mei@example.com/old")
+	job = mei.job(`{"name":"Notebook","tasks":[{"task_key":"first",` + old + `]}`)
+	url = ownJobs + "/" + job
+	id := s.one("SELECT object_id FROM job_sources WHERE job_id=$1", job)
+	s.exec("DELETE FROM job_sources WHERE job_id=$1", job)
+	s.exec("UPDATE workspace_versions SET language='SCALA' WHERE object_id=$1", id)
+	s.exec(`CREATE FUNCTION python() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN UPDATE workspace_versions SET language=''PYTHON''; RETURN NULL; END'`)
+	s.exec("CREATE TRIGGER back AFTER INSERT ON job_sources EXECUTE FUNCTION python()")
+	mei.want(200, "PUT", url, fmt.Sprintf(`{"state":%q,"remove":["tasks/first"],"set":{"tasks":[{"task_key":"new","notebook_task":{"notebook_path":"%s"}},{"task_key":"renamed",%s]}}`,
+		mei.want(200, "GET", url, "").at("state"), path, strings.Replace(old, "/Users", "/Workspace/Users", 1)))
+	equal(t, "confirmed by another path", s.confirmed(job, "renamed"), "0")
+	s.exec("DROP TRIGGER back ON job_sources")
+
 	job = mei.job(`{"name":"Other","tasks":[` + task("first") + `]}`)
 	url = ownJobs + "/" + job
 	trash()

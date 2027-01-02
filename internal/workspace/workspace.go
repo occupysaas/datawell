@@ -159,6 +159,14 @@ func parsePath(raw string) (canonical string, segments []string, err error) {
 	return "/" + strings.Join(parts, "/"), parts, nil
 }
 
+// SamePath gives all ways to write a valid path the same form. Others stay as they are.
+func SamePath(path string) string {
+	if same, _, err := parsePath(path); err == nil {
+		return same
+	}
+	return path
+}
+
 func validateSegment(seg string) error {
 	if seg == "" {
 		return bad("Path must not contain empty segments.")

@@ -17,6 +17,7 @@ import (
 	"github.com/occupysaas/datawell/internal/api"
 	"github.com/occupysaas/datawell/internal/auth"
 	"github.com/occupysaas/datawell/internal/httpapi"
+	"github.com/occupysaas/datawell/internal/workspace"
 )
 
 // What the job pages need and the compatible API doesn't have. Each operation has the rights
@@ -332,15 +333,15 @@ func (s *Service) savePage(w http.ResponseWriter, r *http.Request, u auth.User) 
 	return nil
 }
 
-// source names what a task runs, as the person wrote it.
+// source names what a task runs, in the same way however its path is written.
 func (t task) source() string {
 	switch {
 	case t.Notebook != nil:
-		return "notebook " + t.Notebook.Path
+		return "notebook " + workspace.SamePath(t.Notebook.Path)
 	case t.Python != nil:
-		return "python " + t.Python.File
+		return "python " + workspace.SamePath(t.Python.File)
 	case t.SQL.File != nil:
-		return "sql " + t.SQL.File.Path
+		return "sql " + workspace.SamePath(t.SQL.File.Path)
 	}
 	return "query " + t.SQL.Query.ID
 }
