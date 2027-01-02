@@ -4193,6 +4193,68 @@
         },
         "x-source": "DataWell's own operation"
       }
+    },
+    "/datawell/1/workspace/find": {
+      "get": {
+        "operationId": "findRunnable",
+        "responses": {
+          "200": {
+            "description": "What the person may run, the latest changes first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceFound"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-source": "DataWell's own operation",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "notebook",
+                "python",
+                "sql"
+              ]
+            }
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "required": false,
+            "description": "Part of its name.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -6455,6 +6517,25 @@
           "before": {
             "type": "integer",
             "description": "The days until now, as the person saw them."
+          }
+        }
+      },
+      "WorkspaceFound": {
+        "type": "object",
+        "required": [
+          "paths",
+          "more"
+        ],
+        "properties": {
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "more": {
+            "type": "boolean",
+            "description": "Whether there are more than these 20."
           }
         }
       }

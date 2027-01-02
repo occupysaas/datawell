@@ -135,3 +135,182 @@ for (const status of [403,404]) test('unavailable job and run ' + status, async 
     await expect(page.getByText('Not found or you don’t have access')).toBeVisible()
   }
 })
+
+test('make a job by keyboard and open it', async ({ page }) => {
+  await pretend(page)
+  await page.route('**/datawell/1/workspace/find?*', r => r.fulfill({ json: { paths: ['/Sales'], more: false } }))
+  await page.route(base + '/times', r => r.fulfill({ json: { next: [started] } }))
+  const made: unknown[] = []
+  await page.route('**/api/2.2/jobs/create', r => {
+    made.push(r.request().postDataJSON())
+    return r.fulfill({ json: { job_id: 1 } })
+  })
+  await open(page, '/jobs')
+  await page.getByRole('button', { name: 'New job' }).press('Enter')
+  const form = page.getByRole('dialog')
+  await form.getByLabel('Name', { exact: true }).fill('Nightly sales')
+  const notebook = form.getByRole('combobox', { name: 'Notebook' })
+  await notebook.fill('sales')
+  await expect(form.getByRole('option', { name: '/Sales' })).toBeVisible()
+  await notebook.press('ArrowDown')
+  await notebook.press('Enter')
+  await form.getByLabel('When').selectOption('daily')
+  await expect(form.getByRole('status').filter({ hasText: 'Next start' })).toBeVisible()
+  const failures = form.getByLabel(/Email on failure/)
+  await expect(failures).not.toHaveValue('')
+  await failures.fill('')
+  await checkPage(page)
+  await form.getByRole('button', { name: 'Save' }).press('Enter')
+  await expect(page).toHaveURL('/jobs/1')
+  expect(made).toEqual([{ name: 'Nightly sales', tasks: [{ task_key: 'first', notebook_task: { notebook_path: '/Sales' } }],
+    schedule: { timezone_id: expect.any(String), quartz_cron_expression: '0 0 9 * * ?' } }])
+})
+
+const source = { task_key: 'load', object_id: '42', kind: 'notebooks', label: '/Sales', version: 3, by: 'Sam', at: started, problem: 'changed' }
+const managed = {
+  job_id: 1, name: 'Sales', level: 'CAN_MANAGE', account: 'Ada', decides: false, state: 'old', sources: [source],
+  settings: { name: 'Sales', schedule, tags: { region: 'north' }, tasks: [{ task_key: 'load', notebook_task: { notebook_path: '/Sales', base_parameters: { day: '1' } } }] },
+}
+
+test('manager keeps a draft after conflict and cannot edit or confirm work', async ({ page }) => {
+  const seen = await pretend(page, 'CAN_MANAGE')
+  await page.route(base + '/1', r => r.request().method() === 'GET' ? r.fulfill({ json: managed }) : r.fallback())
+  await page.route(base + '/times', r => r.fulfill({ json: { next: [started] } }))
+  await open(page, '/jobs/1/settings')
+  await expect(page.getByText(/Only the account/)).toBeVisible()
+  await expect(page.getByRole('button', { name: /Confirm version/ })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Edit settings' }).click()
+  const form = page.getByRole('dialog', { name: 'Edit settings' })
+  await expect(form.getByText('Add parameter')).toHaveCount(0)
+  const field = form.getByLabel('Name', { exact: true })
+  await field.fill('Renamed')
+  await form.getByRole('button', { name: 'Save' }).click()
+  await expect(form.getByText(/Someone else saved/)).toBeVisible()
+  await expect(field).toHaveValue('Renamed')
+  await form.getByRole('button', { name: 'Close' }).click()
+  await page.getByRole('button', { name: 'Keep editing' }).click()
+  await expect(field).toHaveValue('Renamed')
+  await form.getByText('Load again').click()
+  expect(seen.writes).toEqual([{ state: 'old', set: { name: 'Renamed' }, remove: [] }])
+  await page.getByRole('tab', { name: 'Steps' }).click()
+  await expect(page.getByText('load · /Sales').first()).toBeVisible()
+  await expect(page.getByRole('button', { name: /^(load|Add step)$/ })).toHaveCount(0)
+})
+
+test('takeover reviews each snapshot and confirmation names only the displayed version', async ({ page }) => {
+  await pretend(page)
+  let preview = 0
+  let version = 3
+  let decides = false
+  const writes: unknown[] = []
+  const confirmations: unknown[] = []
+  const details = () => ({ ...managed, decides, sources: [{ ...source, version }] })
+  await page.route(base + '/1?take_over=true', r => r.fulfill({ json: { ...details(), sources_state: String(++preview) } }))
+  await page.route(base + '/1', r => {
+    if (r.request().method() === 'PUT') {
+      writes.push(r.request().postDataJSON())
+      if (writes.length === 1) return r.fulfill({ status: 409, json: {} })
+      decides = true
+    }
+    return r.fulfill({ json: details() })
+  })
+  await page.route(base + '/1/confirm', r => {
+    confirmations.push(r.request().postDataJSON())
+    version++
+    return r.fulfill({ status: 409, json: {} })
+  })
+  await open(page, '/jobs/1')
+  await page.getByRole('button', { name: 'Take over' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Take over' })
+  await expect(dialog.getByRole('link', { name: '/Sales' })).toHaveAttribute('href', /notebooks\/open/)
+  await expect(dialog.getByText(/Runs in progress/)).toBeVisible()
+  const take = dialog.getByRole('button', { name: 'Take over' })
+  await take.click()
+  await expect(dialog.getByText(/changed again/)).toBeVisible()
+  expect(writes).toHaveLength(1)
+  await take.click()
+  await page.getByRole('button', { name: 'Confirm version 3' }).click()
+  await expect(page.getByRole('button', { name: 'Confirm version 4' })).toBeVisible()
+  expect(confirmations).toEqual([{ task_key: 'load', object_id: '42', version: 3 }])
+  expect(writes).toEqual(['1','2'].map(sources_state => ({ take_over: true, state: 'old', set: {}, sources_state })))
+})
+
+test('everyone and deletion both need a second action', async ({ page }) => {
+  await pretend(page, 'CAN_MANAGE')
+  const grants: unknown[] = []
+  const deleted: unknown[] = []
+  await page.route('**/datawell/1/sharing/group', r => r.fulfill({ json: { values: [{ name: 'all', everyone: true }] } }))
+  await page.route('**/api/2.0/permissions/jobs/1', r => {
+    if (r.request().method() === 'PATCH') grants.push(r.request().postDataJSON())
+    return r.fulfill({ json: { access_control_list: [] } })
+  })
+  await page.route('**/api/2.2/jobs/delete', r => {
+    deleted.push(r.request().postDataJSON())
+    return r.fulfill({ json: {} })
+  })
+  await open(page, '/jobs/1/access')
+  await expect(page.getByText(/including rows/)).toBeVisible()
+  await page.getByRole('button', { name: 'Share' }).click()
+  const share = page.getByRole('dialog', { name: 'Share', exact: true })
+  await share.getByLabel('Share with').selectOption('all')
+  await share.getByRole('button', { name: 'Share', exact: true }).click()
+  const approve = page.getByRole('button', { name: 'Share · Everyone' })
+  await expect(approve).toBeVisible()
+  expect(grants).toEqual([])
+  await approve.click()
+  await expect(share.getByRole('status')).not.toBeEmpty()
+  expect(grants).toEqual([{ access_control_list: [{ group_name: 'all', permission_level: 'CAN_VIEW' }] }])
+  await share.getByRole('button', { name: 'Close' }).click()
+  await page.getByRole('tab', { name: 'Settings' }).click()
+  await page.getByRole('button', { name: 'Delete' }).click()
+  await expect(page.getByText(/deletes its runs/)).toBeVisible()
+  expect(deleted).toEqual([])
+  await page.getByRole('dialog', { name: 'Delete' }).getByRole('button', { name: 'Delete' }).click()
+  await expect(page).toHaveURL('/jobs')
+  expect(deleted).toEqual([{ job_id: 1 }])
+})
+
+test('new job fits a narrow Hebrew dialog', async ({ page }) => {
+  await pretend(page)
+  await page.setViewportSize({ width: 360, height: 720 })
+  await open(page, '/jobs', 'he', 'dark')
+  await page.getByRole('button', { name: 'עבודה חדשה' }).click()
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await checkPage(page)
+})
+
+test('taking over starts again if the job changed since it was opened', async ({ page }) => {
+  await pretend(page)
+  let now = 'old'
+  const writes: unknown[] = []
+  await page.route(base + '/1', r => r.fulfill({ json: { ...managed, state: now } }))
+  await page.route(base + '/1?take_over=true', r => r.fulfill({ json: { ...managed, state: 'new', sources_state: '1' } }))
+  page.on('request', r => { if (r.method() === 'PUT') writes.push(r.url()) })
+  await open(page, '/jobs/1')
+  await expect(page.getByRole('button', { name: 'Take over' })).toBeVisible()
+  now = 'new'
+  await page.getByRole('button', { name: 'Take over' }).click()
+  await expect(page.getByText(/Someone changed this job/)).toBeVisible()
+  await expect(page.getByRole('dialog', { name: 'Take over' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Take over' }).click()
+  await expect(page.getByRole('dialog', { name: 'Take over' }).getByText(/Runs in progress/)).toBeVisible()
+  expect(writes).toEqual([])
+})
+
+test('closing asks before it loses what someone typed, and a step keeps its kind', async ({ page }) => {
+  await pretend(page, 'IS_OWNER')
+  await page.route(base + '/1', r => r.fulfill({ json: { ...managed, level: 'IS_OWNER', decides: true } }))
+  await page.route(base + '/times', r => r.fulfill({ json: { next: [started] } }))
+  await open(page, '/jobs/1/steps')
+  await page.getByRole('button', { name: 'load', exact: true }).click()
+  const form = page.getByRole('dialog', { name: 'Edit step' })
+  await expect(form.getByLabel('What to run')).toBeDisabled()
+  await form.getByRole('button', { name: 'Close' }).click()
+  await expect(form).toHaveCount(0)
+  await page.getByRole('button', { name: 'load', exact: true }).click()
+  await form.getByLabel('Name', { exact: true }).fill('other')
+  await form.getByRole('button', { name: 'Close' }).click()
+  await expect(page.getByRole('button', { name: 'Keep editing' })).toBeVisible()
+  await page.getByRole('button', { name: 'Keep editing' }).click()
+  await expect(form.getByLabel('Name', { exact: true })).toHaveValue('other')
+})

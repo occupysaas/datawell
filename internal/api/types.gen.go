@@ -469,6 +469,27 @@ func (e FindSavedQueriesParamsScope) Valid() bool {
 	}
 }
 
+// Defines values for FindRunnableParamsKind.
+const (
+	FindRunnableParamsKindNotebook FindRunnableParamsKind = "notebook"
+	FindRunnableParamsKindPython   FindRunnableParamsKind = "python"
+	FindRunnableParamsKindSql      FindRunnableParamsKind = "sql"
+)
+
+// Valid indicates whether the value is a known member of the FindRunnableParamsKind enum.
+func (e FindRunnableParamsKind) Valid() bool {
+	switch e {
+	case FindRunnableParamsKindNotebook:
+		return true
+	case FindRunnableParamsKindPython:
+		return true
+	case FindRunnableParamsKindSql:
+		return true
+	default:
+		return false
+	}
+}
+
 // AccountChange defines model for AccountChange.
 type AccountChange struct {
 	Active        *bool `json:"active,omitempty"`
@@ -1210,6 +1231,13 @@ type User struct {
 	UserId   int64   `json:"userId"`
 }
 
+// WorkspaceFound defines model for WorkspaceFound.
+type WorkspaceFound struct {
+	// More Whether there are more than these 20.
+	More  bool     `json:"more"`
+	Paths []string `json:"paths"`
+}
+
 // WorkspaceLanguage defines model for WorkspaceLanguage.
 type WorkspaceLanguage string
 
@@ -1381,6 +1409,17 @@ type StopSharingParams struct {
 	// ServicePrincipalName Name one person, group or service account.
 	ServicePrincipalName *string `form:"servicePrincipalName,omitempty" json:"servicePrincipalName,omitempty"`
 }
+
+// FindRunnableParams defines parameters for FindRunnable.
+type FindRunnableParams struct {
+	Kind FindRunnableParamsKind `form:"kind" json:"kind"`
+
+	// Name Part of its name.
+	Name *string `form:"name,omitempty" json:"name,omitempty"`
+}
+
+// FindRunnableParamsKind defines parameters for FindRunnable.
+type FindRunnableParamsKind string
 
 // GetWorkspaceVersionParams defines parameters for GetWorkspaceVersion.
 type GetWorkspaceVersionParams struct {

@@ -359,3 +359,39 @@ func TestKeepRuns(t *testing.T) {
 	tidy("2", "4") // a token stays for 60 days at least, so that nobody starts a run twice
 	equal(t, "history", s.one("SELECT count(*)::text FROM audit_entries WHERE object_type='job_settings'"), "3")
 }
+
+func TestFindRunnable(t *testing.T) {
+	t.Parallel()
+	s, _, ada, mei, noam := newComputeSite(t)
+	const url, home = "/datawell/1/workspace/find", "/Users/mei@example.com/"
+	mei.notebook(home + "Sales load")
+	mei.notebook(home + "sales_50%")
+	mei.want(200, "POST", wsCompat+"import", importJSON(home+"sales.py", "AUTO", "", "print(1)", true))
+	mei.want(200, "POST", wsCompat+"import", importJSON(home+"sales.sql", "AUTO", "", "SELECT 1", true))
+	found := func(c *client, query string) string {
+		t.Helper()
+		got := c.want(200, "GET", url+query, "")
+		strict[api.WorkspaceFound](got)
+		return strings.ReplaceAll(fmt.Sprint(got.at("paths")), home, "")
+	}
+	equal(t, "notebooks", found(mei, "?kind=notebook&name=SALES"), "[sales_50% Sales load]")
+	equal(t, "a sign", found(mei, "?kind=notebook&name=%25"), "[sales_50%]")
+	equal(t, "Python", found(mei, "?kind=python&name=sales"), "[sales.py]")
+	equal(t, "SQL", found(mei, "?kind=sql"), "[sales.sql]")
+	equal(t, "an administrator", found(ada, "?kind=sql"), "[sales.sql]")
+	equal(t, "a stranger", found(noam, "?kind=notebook"), "[]")
+	id := s.one("SELECT object_id FROM workspace_objects WHERE name='Sales load'")
+	for level, want := range map[string]string{"CAN_READ": "[]", "CAN_RUN": "[Sales load]"} {
+		mei.want(200, "PUT", "/api/2.0/permissions/notebooks/"+id, `{"access_control_list":[{"user_name":"noam@example.com","permission_level":"`+level+`"}]}`)
+		equal(t, level, found(noam, "?kind=notebook"), want)
+	}
+	s.exec("UPDATE workspace_versions SET language='SCALA' WHERE object_id=$1", id)
+	equal(t, "Scala", found(mei, "?kind=notebook&name=load"), "[]")
+	mei.want(400, "GET", url+"?kind=folder", "")
+	for i := range 21 {
+		mei.notebook(fmt.Sprintf("%smany %d", home, i))
+	}
+	got := mei.want(200, "GET", url+"?kind=notebook&name=many", "")
+	equal(t, "more", got.at("more"), true)
+	equal(t, "at most", len(got.at("paths").([]any)), 20)
+}

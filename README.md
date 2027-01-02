@@ -25,7 +25,7 @@ A preview with made-up data.
 
 ## Status
 
-You can sign in, manage people and groups, browse tables, run SQL, see results as charts, save and share queries, and write, run and share notebooks in Python and SQL. You can also open Python and SQL files imported through the workspace API. You can run [jobs](docs/jobs.md) through the API. There are no dashboards yet. Tables are shared over the API, not in the app yet. The [roadmap](docs/paths/README.md) lists what is planned and what you can build, and you can [vote for what comes next](docs/voting.md).
+You can sign in, manage people and groups, browse tables, run SQL, see results as charts, save and share queries, and write, run and share notebooks in Python and SQL. You can also open Python and SQL files imported through the workspace API. You can make [jobs](docs/jobs.md) of several steps, run them on a schedule, and see and repair their runs. There are no dashboards yet. Tables are shared over the API, not in the app yet. The [roadmap](docs/paths/README.md) lists what is planned and what you can build, and you can [vote for what comes next](docs/voting.md).
 
 ## What it is for
 

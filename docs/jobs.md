@@ -2,7 +2,19 @@
 
 A job is a saved set of steps. Each step runs a notebook, a Python file or SQL. Each time you start the job you get a run. A run records what happened and keeps the results.
 
-## Start a job
+## Make a job in the app
+
+1. Open a notebook, save it and choose **Run on a schedule**. Or open **Jobs** and choose **New job**.
+2. Say what to run and when. Your address is filled in for emails about failures. Remove it if you don't want them.
+3. Save. The job opens, with its next start.
+
+Add steps under **Steps**. The drawing shows which one waits for which. To run a different kind of thing, add a new step and delete the old one.
+
+If a run fails, open it. The reason is at the top, and you can repair it from there. If someone else changed what the job runs, the job page names who saved it last and when. Look at the change, then confirm it. Until then the job doesn't run it.
+
+The rest of this page does the same through the API, and explains the rules.
+
+## Start a job through the API
 
 First [enable running code](running-code.md). Save two notebooks called `load` and `count` in Shared. Have the first write a table and the second count its rows. Each has its own Python, so a variable in one is invisible to the other.
 
@@ -31,7 +43,7 @@ To take over a job you can manage, review all its steps. Send the job ID and com
 
 Use `jobs/run-now` with a job ID. Read the run with `jobs/runs/get` and pass a task's run ID to `jobs/runs/get-output`. In Python, `dbutils.widgets.get("count")` reads a parameter and `dbutils.notebook.exit("done")` ends the task successfully. Validate parameters before using them in commands. Put any `%pip` cells before the first code that runs.
 
-**Everyone who can view a job can read its results**, including rows they could have no other way to read. Administrators can read them too. Check who has access before sharing a job. Results share a 500 MiB allowance per job. The oldest results go first. Runs stay for 60 days, unless an administrator chose another time, from 7 to 365 days. If that is shorter, older runs are deleted within an hour.
+**Everyone who can view a job can read its results**, including rows they could have no other way to read. Administrators can read them too. Check who has access before sharing a job. Results share a 500 MiB allowance per job. The oldest results go first. Runs stay for 60 days, unless an administrator chose another time, from 7 to 365 days, under **Administration** and **Jobs**. If that is shorter, older runs are deleted within an hour.
 
 Use a service account for jobs that have to outlive their maker. If someone else changes a notebook, file or query that the job uses, the next run fails and says who changed it. Otherwise their code would run with your access. Look at the change, then save the job again to confirm it, for example with `jobs/update` and the same `tasks`. For a service account, an administrator does that. Replacing it with another object always needs a new confirmation. A run uses the versions it copied when it left the queue.
 
