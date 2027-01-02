@@ -1,6 +1,6 @@
 # J2: Schedules and alerts
 
-Status: proposed. This page is both spec and plan, as for J1. Item: [J2](../../paths/j2-schedules.md). Issue: [#27](https://github.com/occupysaas/datawell/issues/27).
+Status: approved by the maintainer on 2027-01-01. This page is both spec and plan, as for J1. Item: [J2](../../paths/j2-schedules.md). Issue: [#27](https://github.com/occupysaas/datawell/issues/27).
 
 ## Intent
 
@@ -88,6 +88,6 @@ Each is a pull request with tests and gets a second review.
 - One late message for a run that waits, one that works, and after a lost server. None for a run that ends in time.
 - No required test waits for a real time. Tests set the next time in the database.
 
-## Source that needs permission
+## Source
 
-The format belongs to [Quartz](https://www.quartz-scheduler.org/), an open-source project (Apache-2.0). Databricks' client library links to its documentation. [CLEAN_ROOM.md](../../../CLEAN_ROOM.md) doesn't list it, so the maintainer has to allow its public documentation before step 1. We don't need its code.
+The format belongs to [Quartz](https://www.quartz-scheduler.org/), an open-source project. Databricks' client library links to its documentation. The maintainer allowed that documentation on 2027-01-01, on the condition that no commercial licence applies. Quartz's site and repository both give Apache-2.0. [CLEAN_ROOM.md](../../../CLEAN_ROOM.md) lists it. We don't use its code.
