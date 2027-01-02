@@ -214,7 +214,7 @@ The operations and levels follow Databricks' public documentation pages *Secret 
 | `scope_backend_type` | Only `DATABRICKS`, which means DataWell's own store. |
 | Limits | 1,000 scopes, 1,000 secrets in each, 128 KiB for a value. An empty value is refused. |
 | Names | Capitals make no difference. A secret keeps the spelling that it was first saved with. |
-| `acls/list` | Only access that someone gave. Administrators can manage every scope and aren't listed. |
+| `acls/list` | Only access that the scope itself has, also an administrator's own if they made it or got it. That administrators can manage every scope isn't listed. |
 | `principal` | An address, then a service account's application ID, then a group's name, whichever fits first. |
 | The last one with `MANAGE` | Can be taken out. Administrators can still manage the scope. |
 | Permissions operations | `/api/2.0/permissions` doesn't know scopes. They have `acls`. |

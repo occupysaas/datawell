@@ -102,17 +102,23 @@ func (s *Service) change(ctx context.Context, person int64, do func(pgx.Tx) erro
 	})
 }
 
-// Read returns a value if the person may use it now, and writes into the history that
+// Found is a secret that was read.
+type Found struct {
+	Name  string // as it was saved
+	Place string // tells it from every other one, also from one that had its name before
+	Value []byte
+}
+
+// Read returns a secret if the person may use it now, and writes into the history that
 // they did, unless known says that this was written down already.
-func (s *Service) Read(ctx context.Context, person int64, scope, key string, known func(scope int64, key string) bool) (value []byte, err error) {
+func (s *Service) Read(ctx context.Context, person int64, scope, key string, known func(place string) bool) (out Found, err error) {
 	err = pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
 		id, err := find(ctx, tx, person, scope, read, false)
 		if err != nil {
 			return err
 		}
 		var box []byte
-		var name string
-		err = tx.QueryRow(ctx, "SELECT name, value FROM secrets WHERE scope_id = $1 AND lower(name) = lower($2)", id, key).Scan(&name, &box)
+		err = tx.QueryRow(ctx, "SELECT name, value FROM secrets WHERE scope_id = $1 AND lower(name) = lower($2)", id, key).Scan(&out.Name, &box)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return noSecret
 		}
@@ -122,20 +128,21 @@ func (s *Service) Read(ctx context.Context, person int64, scope, key string, kno
 		if s.Key == nil {
 			return noKey
 		}
-		if value, err = s.Key.Open(place(id, name), box); err != nil {
+		out.Place = place(id, out.Name)
+		if out.Value, err = s.Key.Open(out.Place, box); err != nil {
 			return wrongKey
 		}
-		if known != nil && known(id, strings.ToLower(name)) {
+		if known != nil && known(out.Place) {
 			return nil
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO audit_entries (actor, actor_name, origin, category, action, object_type, object_id, object_name, changes)
-			SELECT user_id::text, audit_label(display_name), 'api', 'secrets', 'read', 'secrets', $2::bigint::text, audit_label($3), '[]' FROM users WHERE user_id = $1`, person, id, name)
+			SELECT user_id::text, audit_label(display_name), 'api', 'secrets', 'read', 'secrets', $2::bigint::text, audit_label($3), '[]' FROM users WHERE user_id = $1`, person, id, out.Name)
 		return err
 	})
 	if err != nil {
-		return nil, err
+		return Found{}, err
 	}
-	return value, nil
+	return out, nil
 }
 
 // Scopes lists the names of the scopes that the person may use.
@@ -172,13 +179,12 @@ func (s *Service) List(ctx context.Context, person int64, scope string) (out []S
 
 func (s *Service) get(w http.ResponseWriter, r *http.Request, u auth.User) error {
 	q := r.URL.Query()
-	key := q.Get("key")
-	value, err := s.Read(r.Context(), u.ID, q.Get("scope"), key, nil)
+	found, err := s.Read(r.Context(), u.ID, q.Get("scope"), q.Get("key"), nil)
 	if err != nil {
 		return err
 	}
-	text := base64.StdEncoding.EncodeToString(value)
-	httpapi.JSON(w, http.StatusOK, compatible.WorkspaceGetSecretResponse{Key: &key, Value: &text})
+	text := base64.StdEncoding.EncodeToString(found.Value)
+	httpapi.JSON(w, http.StatusOK, compatible.WorkspaceGetSecretResponse{Key: &found.Name, Value: &text})
 	return nil
 }
 
@@ -255,7 +261,7 @@ func (s *Service) put(w http.ResponseWriter, r *http.Request, u auth.User) error
 			return noKey
 		}
 		box := s.Key.Seal(place(id, in.Key), value)
-		changed, err := tx.Exec(ctx, "UPDATE secrets SET value = $3, updated_at = now() WHERE scope_id = $1 AND lower(name) = lower($2)", id, in.Key, box)
+		changed, err := tx.Exec(ctx, "UPDATE secrets SET value = $3, updated_at = statement_timestamp() WHERE scope_id = $1 AND lower(name) = lower($2)", id, in.Key, box)
 		if err != nil || changed.RowsAffected() > 0 {
 			return err
 		}
@@ -266,7 +272,7 @@ func (s *Service) put(w http.ResponseWriter, r *http.Request, u auth.User) error
 		if count >= mostKeys {
 			return full("A scope has 1,000 secrets at most.")
 		}
-		_, err = tx.Exec(ctx, "INSERT INTO secrets (scope_id, name, value) VALUES ($1, $2, $3)", id, in.Key, box)
+		_, err = tx.Exec(ctx, "INSERT INTO secrets (scope_id, name, value, updated_at) VALUES ($1, $2, $3, statement_timestamp())", id, in.Key, box)
 		return err
 	}))
 }

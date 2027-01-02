@@ -88,6 +88,9 @@ func TestWhoMayUseSecrets(t *testing.T) {
 	mei.want(200, "POST", secretPath+"acls/put", `{"scope":"Sales","principal":"users","permission":"READ"}`)
 	got := noam.want(200, "GET", secretPath+"get?scope=Sales&key=salt", "")
 	strict[compatible.WorkspaceGetSecretResponse](got)
+	if got.at("key") != "Salt" {
+		t.Errorf("key = %v, not as it was saved", got.at("key"))
+	}
 	if value, _ := base64.StdEncoding.DecodeString(got.at("value").(string)); string(value) != "TOPSECRET ü" {
 		t.Errorf("value = %q", value)
 	}
@@ -211,4 +214,42 @@ func TestSecretsRefuse(t *testing.T) {
 	ada.want(200, "POST", secretPath+"put", `{"scope":"a.b-c_d@e","key":"k7","string_value":"a"}`)
 	s.exec("INSERT INTO secret_scopes (name) SELECT 's' || n FROM generate_series(1, 999) n")
 	limit("scopes/create", `{"scope":"more"}`)
+}
+
+func TestTheLastSaveHasTheLastTime(t *testing.T) {
+	t.Parallel()
+	s := newSite(t)
+	withWebhooks(s)
+	ada := s.signIn("ada@example.com")
+	ada.want(200, "POST", secretPath+"scopes/create", `{"scope":"a"}`)
+	ada.want(200, "POST", secretPath+"put", `{"scope":"a","key":"k","string_value":"1"}`)
+	// The next save begins, and has to wait. Its time is when it was its turn.
+	tx, err := s.db.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(t.Context()) }()
+	if _, err := tx.Exec(t.Context(), "SELECT FROM secret_scopes FOR UPDATE"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ada.want(200, "POST", secretPath+"put", `{"scope":"a","key":"k","string_value":"2"}`)
+	}()
+	for s.count("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND strpos(query, 'secret_scopes') > 0") == 0 {
+		select {
+		case <-done:
+			t.Fatal("it didn't wait")
+		default:
+		}
+	}
+	turn := s.one("SELECT clock_timestamp()::text")
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if s.one("SELECT (updated_at > $1::text::timestamptz)::text FROM secrets", turn) != "true" {
+		t.Error("the later save has an earlier time")
+	}
 }
