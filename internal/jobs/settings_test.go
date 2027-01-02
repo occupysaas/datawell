@@ -37,25 +37,38 @@ func TestWhatAJobCanSay(t *testing.T) {
 		task(nb + `,"webhook_notifications":{"on_duration_warning_threshold_exceeded":[]}`): "on_duration_warning_threshold_exceeded",
 		task(nb + `,"notification_settings":{"other":true}`):                                "other",
 		`{}`: "at least one task",
-		`{"parameters":[{"name":"a","default":"{{job.start_time}}"}]}`:              "fills in nothing",
-		`{"schedule":{"quartz_cron_expression":"0 0 0 * * ?","timezone_id":"UTC"}}`: "schedule",
-		`{"git_source":{}}`:           "git_source",
-		`{"name":"a","name":"b"}`:     "twice",
-		`{"name":"a","Name":"b"}`:     "support Name",
-		task(nb + `,"Max_Retries":1`): "support Max_Retries",
-		`{"tasks":7}`:                 "tasks",
-		`{"tasks":[]} {}`:             "not valid JSON",
-		task(nb + `,"max":1`):         "max",
-		task(`"run_if":"ALL_DONE"`):   "needs one of",
-		task(nb + `,"spark_python_task":{"python_file":"/a.py"}`):                                                                             "needs one of",
-		task(nb + `,"max_retries":-1`):                                                                                                        "max_retries",
-		task(nb + `,"timeout_seconds":-1`):                                                                                                    "timeout_seconds",
-		task(nb + `,"run_if":"SOMETIMES"`):                                                                                                    "run_if",
-		task(nb + `,"depends_on":[{"task_key":"a"}]`):                                                                                         "circle",
-		task(nb + `,"depends_on":[{"task_key":"z"}]`):                                                                                         "isn't a task",
-		task(nb + `,"depends_on":[{"task_key":"z","outcome":"true"}]`):                                                                        "outcome",
-		task(nb + `,"job_cluster_key":"c"`):                                                                                                   "job_cluster_key",
-		task(nb + `,"libraries":[{"jar":"/a.jar"}]`):                                                                                          "jar",
+		`{"parameters":[{"name":"a","default":"{{job.start_time}}"}]}`:                                                                  "fills in nothing",
+		`{"schedule":{"quartz_cron_expression":"0 0 0 * * *","timezone_id":"UTC"}}`:                                                     "must be ?",
+		`{"schedule":{"quartz_cron_expression":"0 0 0 * * ?"}}`:                                                                         "time zone",
+		`{"schedule":{"quartz_cron_expression":"0 0 0 * * ?","timezone_id":"UTC","pause_status":"paused"}}`:                             "pause_status",
+		`{"schedule":{"quartz_cron_expression":"0 0 0 * * ?","timezone_id":"UTC","sql_condition":{}}}`:                                  "sql_condition",
+		`{"schedule":{"quartz_cron_expression":"0 0 0 * * ?","timezone_id":"UTC"},"trigger":{"periodic":{"interval":1,"unit":"DAYS"}}}`: "only one of",
+		`{"trigger":{}}`:                                                           "needs periodic",
+		`{"trigger":{"file_arrival":{}}}`:                                          "file_arrival",
+		`{"trigger":{"periodic":{"interval":0,"unit":"DAYS"}}}`:                    "interval",
+		`{"trigger":{"periodic":{"interval":367,"unit":"DAYS"}}}`:                  "interval",
+		`{"trigger":{"periodic":{"interval":9223372036854775807,"unit":"WEEKS"}}}`: "interval",
+		`{"trigger":{"periodic":{"interval":1,"unit":"SECONDS"}}}`:                 "unit",
+		`{"continuous":{}}`:                                                        "continuous",
+		`{"triggers":[]}`:                                                          "triggers",
+		`{"health":{}}`:                                                            "health",
+		`{"git_source":{}}`:                                                        "git_source",
+		`{"name":"a","name":"b"}`:                                                  "twice",
+		`{"name":"a","Name":"b"}`:                                                  "support Name",
+		task(nb + `,"Max_Retries":1`):                                              "support Max_Retries",
+		`{"tasks":7}`:                                                              "tasks",
+		`{"tasks":[]} {}`:                                                          "not valid JSON",
+		task(nb + `,"max":1`):                                                      "max",
+		task(`"run_if":"ALL_DONE"`):                                                "needs one of",
+		task(nb + `,"spark_python_task":{"python_file":"/a.py"}`):                  "needs one of",
+		task(nb + `,"max_retries":-1`):                                             "max_retries",
+		task(nb + `,"timeout_seconds":-1`):                                         "timeout_seconds",
+		task(nb + `,"run_if":"SOMETIMES"`):                                         "run_if",
+		task(nb + `,"depends_on":[{"task_key":"a"}]`):                              "circle",
+		task(nb + `,"depends_on":[{"task_key":"z"}]`):                              "isn't a task",
+		task(nb + `,"depends_on":[{"task_key":"z","outcome":"true"}]`):             "outcome",
+		task(nb + `,"job_cluster_key":"c"`):                                        "job_cluster_key",
+		task(nb + `,"libraries":[{"jar":"/a.jar"}]`):                               "jar",
 		task(nb + `,"existing_cluster_id":"c","new_cluster":{"spark_version":"4.3.x-scala2.13"}`):                                             "only one of",
 		task(nb + `,"new_cluster":{"spark_version":"4.3.x-scala2.13","num_workers":2}`):                                                       "one machine",
 		task(nb + `,"new_cluster":{"spark_version":"4.3.x-scala2.13","single_user_name":"a@b.cc"}`):                                           "single_user_name",
@@ -110,12 +123,12 @@ func TestMerge(t *testing.T) {
 		got.Tasks[0].Key != "b" || got.Tasks[0].MaxRetries != 0 || got.Tasks[1].Key != "c" {
 		t.Errorf("gives %+v, %v", got, err)
 	}
-	for _, wrong := range []string{`{"tasks":[{"task_key":"c"},{"task_key":"c"}]}`, `{"tasks":[{}]}`, `{"tasks":{}}`, `{"trigger":{}}`} {
+	for _, wrong := range []string{`{"tasks":[{"task_key":"c"},{"task_key":"c"}]}`, `{"tasks":[{}]}`, `{"tasks":{}}`, `{"continuous":{}}`} {
 		if _, err := change(wrong); err == nil {
 			t.Errorf("takes %s", wrong)
 		}
 	}
-	for _, wrong := range []string{"tasks/a/notebook_task", "tasks/", "parameters/x", "schedule", "Name"} {
+	for _, wrong := range []string{"tasks/a/notebook_task", "tasks/", "parameters/x", "continuous", "Name"} {
 		if _, err := change(`{}`, wrong); err == nil {
 			t.Errorf("removes %s", wrong)
 		}

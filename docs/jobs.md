@@ -59,6 +59,28 @@ Check for partial writes before repeating work. If the server lost contact with 
 
 This repeats failed, timed out and canceled tasks and tasks skipped because of them. To choose tasks yourself, replace `rerun_all_failed_tasks` with `"rerun_tasks":["load"]`. Add `"rerun_dependent_tasks":true` to repeat even successful downstream tasks. The repair uses the original settings and packages. Changes in `job_parameters` and `notebook_params` carry forward. Send the returned `repair_id` as `latest_repair_id` next time. Find earlier task IDs in `repair_history` and read their output with `runs/get-output`.
 
+## Start a job on a schedule
+
+Add one of these to a job. The first starts it every night at 2:00 in Berlin, the second every 6 hours.
+
+```json
+{"schedule":{"quartz_cron_expression":"0 0 2 * * ?","timezone_id":"Europe/Berlin"}}
+```
+
+```json
+{"trigger":{"periodic":{"interval":6,"unit":"HOURS"}}}
+```
+
+The expression has six parts: second, minute, hour, day of the month, month and day of the week. One of the two days must be `?`. `0 30 7 ? * MON-FRI` means 7:30 on working days, and `0 0 3 L * ?` 3:00 on the last day of each month. A job starts once a minute at most.
+
+- **See when it starts next:** `GET /datawell/1/jobs/42/schedule` gives the next five times to whoever can view job 42. Look there after each change.
+- **Pause it:** send the schedule again with `"pause_status":"PAUSED"`, and later with `"UNPAUSED"`. Runs during a pause aren't made up for. Whoever can manage the job can do this. You can still start it yourself.
+- **The server was off:** when it is back, the job starts once, however many runs were missed.
+- **The run before still goes on:** the new one is skipped, which counts as a failure for messages. With `"queue":{"enabled":true}` it waits, but only one scheduled run at a time.
+- **The clocks change:** a job for 2:30 runs once that night, at 3:00 if 2:30 is left out. A job for every hour follows the clock, so it runs in both hours if one comes twice.
+
+DataWell can't tell you that it is off. Let something outside its computer look at `/healthz` and warn you.
+
 ## Messages
 
 Add this field to a job, a task or a one-off submission.
@@ -73,4 +95,4 @@ A queued run sends its start when it begins. A run that cannot start sends only 
 
 Anyone who can view run 12 can read `GET /datawell/1/jobs/runs/12/messages`. Check there for delivery failures. They are listed for seven days. Those to a destination go earlier if it is deleted.
 
-There are no schedules, duration alerts or job pages yet.
+There are no duration alerts or job pages yet.

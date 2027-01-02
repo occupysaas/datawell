@@ -47,6 +47,8 @@ type settings struct {
 	EmailNotifications   *emails           `json:"email_notifications,omitempty"`
 	WebhookNotifications *webhooks         `json:"webhook_notifications,omitempty"`
 	NotificationSettings *quiet            `json:"notification_settings,omitempty"`
+	Schedule             *cron             `json:"schedule,omitempty"`
+	Trigger              *trigger          `json:"trigger,omitempty"`
 	Format               string            `json:"format,omitempty"` // it says nothing, but old programs send it
 }
 
@@ -200,6 +202,9 @@ func (s *settings) check() error {
 	}
 	if len(s.Parameters) > mostParameters {
 		return bad("A job can have %d parameters.", mostParameters)
+	}
+	if err := s.checkTimes(); err != nil {
+		return err
 	}
 	names := map[string]bool{}
 	for _, p := range s.Parameters {
@@ -425,6 +430,7 @@ func text(v any) string {
 func (s settings) work() string {
 	s.Name, s.Description, s.Tags, s.Format, s.RunAs = "", "", nil, "", nil
 	s.EmailNotifications, s.WebhookNotifications, s.NotificationSettings = nil, nil, nil
+	s.Schedule, s.Trigger = nil, nil // Whoever manages the job can start it at any time anyway.
 	s.Tasks = slices.Clone(s.Tasks)
 	for i := range s.Tasks {
 		t := &s.Tasks[i]

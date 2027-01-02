@@ -280,6 +280,9 @@ func ofWeek(text string) (func(int, time.Month, int) bool, error) {
 	return func(y int, m time.Month, d int) bool { return set[weekdayOf(y, m, d)+1] }, nil
 }
 
+// Zone is the time zone.
+func (s *Schedule) Zone() *time.Location { return s.zone }
+
 // Next gives the first time after a moment, or the zero time if there is none.
 //
 // Where the clocks change, a schedule for certain hours runs once for each of

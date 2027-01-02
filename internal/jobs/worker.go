@@ -60,6 +60,9 @@ func Run(ctx context.Context, s *notebooks.Service) {
 			}
 			next = time.Now().Add(time.Hour)
 		}
+		if err := Due(ctx, s.DB); err != nil && ctx.Err() == nil {
+			slog.Error("looking for jobs that are due", "error", err)
+		}
 		rows, err := s.DB.Query(ctx, `SELECT r.id FROM job_runs r JOIN jobs j USING(job_id)
  WHERE r.ended IS NULL AND (heartbeat IS NULL OR heartbeat<now()-interval '1 minute')
  AND (phase<>'WAITING' OR cancelled OR started<now()-interval '48 hours' OR

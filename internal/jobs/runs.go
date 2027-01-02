@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
@@ -136,7 +137,7 @@ func (s *Service) changeRun(w http.ResponseWriter, r *http.Request, u auth.User)
 						return err
 					}
 				}
-				id, err := in.admit(ctx, tx, j, u.ID)
+				id, err := in.admit(ctx, tx, j, u.ID, nil)
 				out["run_id"] = id
 				return err
 			case "delete":
@@ -171,7 +172,8 @@ func full(ctx context.Context, tx pgx.Tx, j job, run int64) (bool, error) {
 	return n >= *j.Settings.MaxConcurrentRuns, err
 }
 
-func (in inputs) admit(ctx context.Context, tx pgx.Tx, j job, caller int64) (int64, error) {
+// admit makes a run. due is when its schedule wanted it, or nil if someone starts it.
+func (in inputs) admit(ctx context.Context, tx pgx.Tx, j job, caller int64, due *time.Time) (int64, error) {
 	var id, previous int64
 	if in.Token != nil {
 		if utf8.RuneCountInString(*in.Token) > 64 {
@@ -199,9 +201,21 @@ func (in inputs) admit(ctx context.Context, tx pgx.Tx, j job, caller int64) (int
 	if busy {
 		phase = "WAITING"
 	}
+	wait := j.Settings.Queue != nil && j.Settings.Queue.Enabled
+	var cause *string
+	if due != nil {
+		if j.Settings.Schedule != nil {
+			cause = new(text(j.Settings.Schedule))
+		}
+		if busy && wait { // One is enough. Otherwise a slow job would pile them up.
+			if err := tx.QueryRow(ctx, "SELECT NOT EXISTS(SELECT FROM job_runs WHERE job_id=$1 AND ended IS NULL AND phase='WAITING' AND due_at IS NOT NULL)", j.ID).Scan(&wait); err != nil {
+				return 0, err
+			}
+		}
+	}
 	token := in.Token
 	in.Token = nil
-	if err = tx.QueryRow(ctx, "INSERT INTO job_runs(job_id,account,inputs,phase) VALUES($1,$2,$3,$4) RETURNING id", j.ID, j.RunAs, text(in), phase).Scan(&id); err != nil {
+	if err = tx.QueryRow(ctx, "INSERT INTO job_runs(job_id,account,inputs,phase,due_at,schedule) VALUES($1,$2,$3,$4,$5,$6) RETURNING id", j.ID, j.RunAs, text(in), phase, due, cause).Scan(&id); err != nil {
 		return 0, err
 	}
 	if token != nil {
@@ -209,7 +223,7 @@ func (in inputs) admit(ctx context.Context, tx pgx.Tx, j job, caller int64) (int
 			return 0, err
 		}
 	}
-	if busy && (j.Settings.Queue == nil || !j.Settings.Queue.Enabled) {
+	if busy && !wait {
 		err = finish(ctx, tx, id, "", 0, "MAXIMUM_CONCURRENT_RUNS_REACHED", "The job already has as many runs as it allows.")
 	}
 	return id, err
