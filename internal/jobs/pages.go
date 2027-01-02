@@ -53,10 +53,11 @@ func inPath(r *http.Request, name string) int64 {
 }
 
 // attention says why a job needs someone. It looks at the same things as trust, but for many
-// jobs at once, and not at whether a path leads to something else by now.
+// jobs at once, and not at whether a path leads to something else by now. The job's own page
+// and its next run do.
 const attention = `CASE
  WHEN NOT a.active OR a.removed THEN 'account'
- WHEN EXISTS(SELECT FROM job_sources s
+ WHEN json_array_length(j.settings->'tasks')<>(SELECT count(*) FROM job_sources WHERE job_id=j.job_id) OR EXISTS(SELECT FROM job_sources s
   LEFT JOIN workspace_objects o ON s.kind<>'queries' AND o.object_id::text=s.object_id
   LEFT JOIN workspace_versions v ON v.object_id=o.object_id AND v.version=o.current_version
   LEFT JOIN queries q ON s.kind='queries' AND q.query_id=s.object_id AND q.trashed_at IS NULL
@@ -71,7 +72,7 @@ const level = `(SELECT level FROM object_levels WHERE kind='jobs' AND rank=acces
 
 // runColumns are those that summary reads.
 const runColumns = `r.id,CASE WHEN r.ended IS NULL THEN r.phase ELSE r.result END,r.message,r.due_at,r.started,r.ended,
- (SELECT key FROM (SELECT DISTINCT ON (key) key,id,result FROM job_steps WHERE run_id=r.id ORDER BY key,id DESC) t WHERE result IN ('FAILED','TIMEDOUT') ORDER BY id LIMIT 1)`
+ (SELECT key FROM (SELECT DISTINCT ON (key) key,id,result,ended FROM job_steps WHERE run_id=r.id ORDER BY key,id DESC) t WHERE result IN ('FAILED','TIMEDOUT') ORDER BY ended,id LIMIT 1)`
 
 type summary struct {
 	ID                  *int64
@@ -137,12 +138,24 @@ func name(of any) string {
 	return hex.EncodeToString(sum[:12])
 }
 
-func (j job) state() string { return name([]any{j.Settings, j.RunAs}) }
+func (j job) state() string { return name([]any{j.Settings, j.RunAs, j.Changed.UnixMicro()}) }
 
-func (s *Service) details(ctx context.Context, tx pgx.Tx, u auth.User, id int64) (out api.JobDetails, err error) {
-	j, err := one(ctx, tx, u.ID, id, view)
+// details are those of a job. If next isn't nil, its sources are as that account would find
+// them, so that whoever takes the job over sees what they confirm.
+func (s *Service) details(ctx context.Context, tx pgx.Tx, u auth.User, id int64, next *runAs) (out api.JobDetails, err error) {
+	needs := view
+	if next != nil {
+		needs = manage
+	}
+	j, err := one(ctx, tx, u.ID, id, needs)
 	if err != nil {
 		return out, err
+	}
+	account := j.RunAs
+	if next != nil {
+		if account, err = choose(ctx, tx, u, next, j.RunAs); err != nil {
+			return out, err
+		}
 	}
 	out = api.JobDetails{JobId: id, State: j.state(), Name: j.Settings.Name, Service: j.Service, Creator: j.Creator, Created: j.Created, Next: j.Next, Sources: []api.JobSource{}}
 	if err := json.Unmarshal([]byte(text(j.answer(false, true)["settings"])), &out.Settings); err != nil {
@@ -157,7 +170,7 @@ func (s *Service) details(ctx context.Context, tx pgx.Tx, u auth.User, id int64)
 	// Someone who may not manage the job can't change it, even if it runs as them.
 	out.Decides = out.Decides && (out.Level == string(manage) || out.Level == "IS_OWNER")
 	for _, t := range j.Settings.Tasks {
-		one, err := t.now(ctx, tx, u.ID, id, j.RunAs)
+		one, err := t.now(ctx, tx, u.ID, id, account)
 		if err != nil {
 			return out, err
 		}
@@ -219,8 +232,18 @@ func (t task) now(ctx context.Context, tx pgx.Tx, person, job, account int64) (o
 
 func (s *Service) page(w http.ResponseWriter, r *http.Request, u auth.User) error {
 	var out api.JobDetails
-	if err := s.snapshot(r.Context(), func(tx pgx.Tx) (err error) {
-		out, err = s.details(r.Context(), tx, u, inPath(r, "id"))
+	var next *runAs
+	look := s.snapshot
+	if service, asked := r.URL.Query()["service"]; asked || r.URL.Query().Get("take_over") == "true" {
+		next = &runAs{UserName: u.Email}
+		if asked {
+			next = &runAs{ServicePrincipalName: service[0]}
+		}
+		// Choosing an account locks it, which a snapshot can't.
+		look = func(ctx context.Context, do func(tx pgx.Tx) error) error { return pgx.BeginFunc(ctx, s.DB, do) }
+	}
+	if err := look(r.Context(), func(tx pgx.Tx) (err error) {
+		out, err = s.details(r.Context(), tx, u, inPath(r, "id"), next)
 		return err
 	}); err != nil {
 		return err
@@ -260,21 +283,23 @@ func (s *Service) savePage(w http.ResponseWriter, r *http.Request, u auth.User) 
 		if err != nil {
 			return err
 		}
-		keep := []string{}
+		keep := map[string]string{}
 		if in.TakeOver && next.RunAs == nil {
 			next.RunAs = &runAs{UserName: u.Email}
 		}
 		if !in.TakeOver {
-			for _, was := range j.Settings.Tasks {
-				if slices.ContainsFunc(next.Tasks, func(t task) bool { return t.Key == was.Key && t.source() == was.source() }) {
-					keep = append(keep, was.Key)
+			for _, t := range next.Tasks {
+				for _, was := range j.Settings.Tasks { // also if the task has another name now
+					if t.source() == was.source() && (keep[t.Key] == "" || t.Key == was.Key) {
+						keep[t.Key] = was.Key
+					}
 				}
 			}
 		}
-		if err := s.save(ctx, tx, u, j, next, in.TakeOver, keep...); err != nil {
+		if err := s.save(ctx, tx, u, j, next, in.TakeOver, keep); err != nil {
 			return err
 		}
-		out, err = s.details(ctx, tx, u, j.ID)
+		out, err = s.details(ctx, tx, u, j.ID, nil)
 		// Whoever takes it over confirms everything, so they must have seen it. After that,
 		// because someone could save a notebook until then.
 		if err == nil && in.TakeOver && out.SourcesState != in.Sources {
@@ -335,7 +360,7 @@ func (s *Service) confirmOne(w http.ResponseWriter, r *http.Request, u auth.User
 		if _, err := tx.Exec(ctx, "UPDATE jobs SET changed_at=now() WHERE job_id=$1", j.ID); err != nil {
 			return err
 		}
-		out, err = s.details(ctx, tx, u, j.ID)
+		out, err = s.details(ctx, tx, u, j.ID, nil)
 		return err
 	}); err != nil {
 		return err
@@ -399,7 +424,8 @@ func (s *Service) runPage(w http.ResponseWriter, r *http.Request, u auth.User) e
 			}
 			out.Parameters = append(out.Parameters, api.JobRunParameter{Name: p.Name, Value: v})
 		}
-		rows, err := tx.Query(ctx, "SELECT key,id,attempt,repair,CASE WHEN ended IS NULL THEN phase ELSE result END,message,started,ended FROM job_steps WHERE run_id=$1 ORDER BY id", id)
+		rows, err := tx.Query(ctx, `SELECT key,id,attempt,repair,CASE WHEN ended IS NULL THEN phase ELSE result END,message,started,ended
+ FROM (SELECT *,row_number() OVER (PARTITION BY key ORDER BY id DESC) AS n FROM job_steps WHERE run_id=$1) t WHERE n<=20 ORDER BY id`, id)
 		if err != nil {
 			return err
 		}
@@ -454,8 +480,8 @@ func seeRun(ctx context.Context, tx pgx.Tx, person, run int64) error {
 	return err
 }
 
-// mostOutput is how much one answer has. A cell is never split, and never larger than what
-// one cell may show.
+// mostOutput is how much one answer has, unless its first cell alone has more. A cell is
+// never split.
 const mostOutput = 4 << 20
 
 func (s *Service) stepOutputs(w http.ResponseWriter, r *http.Request, u auth.User) error {
@@ -479,8 +505,8 @@ func (s *Service) stepOutputs(w http.ResponseWriter, r *http.Request, u auth.Use
 			return missingRun
 		}
 		rows, err := tx.Query(ctx, `SELECT cell,data FROM (
- SELECT cell,data,sum(octet_length(data::text)) OVER (ORDER BY cell)-octet_length(data::text) AS before,row_number() OVER (ORDER BY cell) AS n
- FROM (SELECT cell,data FROM job_results WHERE step=$1 AND cell>$2 ORDER BY cell LIMIT 101) next) sized WHERE n=1 OR before<$3 AND n<=100 ORDER BY cell`, step, after, mostOutput)
+ SELECT cell,data,sum(octet_length(data::text)) OVER (ORDER BY cell) AS size,row_number() OVER (ORDER BY cell) AS n
+ FROM (SELECT cell,data FROM job_results WHERE step=$1 AND cell>$2 ORDER BY cell LIMIT 101) next) sized WHERE n=1 OR size<=$3 AND n<=100 ORDER BY cell`, step, after, mostOutput)
 		if err != nil {
 			return err
 		}

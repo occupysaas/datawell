@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -27,11 +26,26 @@ type what struct {
 // the versions that they have now. Whoever calls it has the say over what the job does.
 // must is false if the tasks are the same as before. Then what is missing by now doesn't keep
 // anyone from changing the rest of the job, but it isn't confirmed any more.
-// keep names tasks whose confirmation stays as it is.
-func confirm(ctx context.Context, tx pgx.Tx, job, account int64, s settings, must bool, keep ...string) error {
+// keep names tasks that take over the confirmation of a task from before, which usually has
+// the same name.
+func confirm(ctx context.Context, tx pgx.Tx, job, account int64, s settings, must bool, keep map[string]string) error {
 	keys := []string{}
+	if len(keep) > 0 {
+		var to, from []string
+		for t, f := range keep {
+			to, from = append(to, t), append(from, f)
+		}
+		// Together, because two tasks can have swapped their names.
+		if _, err := tx.Exec(ctx, `WITH old AS (SELECT * FROM job_sources WHERE job_id=$1),
+ gone AS (DELETE FROM job_sources WHERE job_id=$1 AND task_key=ANY($2) AND NOT EXISTS(SELECT FROM old JOIN unnest($2::text[],$3::text[]) k(t,f) ON k.f=old.task_key WHERE k.t=job_sources.task_key))
+ INSERT INTO job_sources(job_id,task_key,kind,object_id,version,content_hash)
+ SELECT $1,k.t,old.kind,old.object_id,old.version,old.content_hash FROM old JOIN unnest($2::text[],$3::text[]) k(t,f) ON k.f=old.task_key
+ ON CONFLICT (job_id,task_key) DO UPDATE SET kind=excluded.kind,object_id=excluded.object_id,version=excluded.version,content_hash=excluded.content_hash`, job, to, from); err != nil {
+			return err
+		}
+	}
 	for _, t := range s.Tasks {
-		if slices.Contains(keep, t.Key) {
+		if _, kept := keep[t.Key]; kept {
 			keys = append(keys, t.Key)
 			if must {
 				if err := t.allowed(ctx, tx, account); err != nil {
@@ -125,7 +139,7 @@ func (t task) find(ctx context.Context, tx pgx.Tx, account int64) (what, error) 
 	default:
 		path, ending = t.SQL.File.Path, ".sql"
 	}
-	src, err := workspace.Source(ctx, tx, account, path)
+	src, err := workspace.Find(ctx, tx, account, path)
 	if known := (*httpapi.Error)(nil); errors.As(err, &known) && known.Status != http.StatusBadRequest {
 		return what{}, bad("There is nothing at %s, or the job's account may not run it.", path)
 	}

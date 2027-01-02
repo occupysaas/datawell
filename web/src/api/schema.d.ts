@@ -1277,7 +1277,7 @@ export interface components {
             /** Format: date-time */
             next?: string;
             /**
-             * @description Why it needs someone: its account is turned off, someone else changed or removed what it runs, or its schedule starts it no more.
+             * @description Why it needs someone: its account is turned off, someone else changed or removed what it runs, or its schedule starts it no more. This doesn't notice that a path leads to something else by now. The job itself does.
              * @enum {string}
              */
             attention: "" | "account" | "changed" | "schedule";
@@ -1306,7 +1306,7 @@ export interface components {
             started: string;
             /** Format: date-time */
             ended?: string;
-            /** @description The first step that failed. */
+            /** @description Of the steps that still failed after all repairs, the one that did first. */
             failed?: string;
         };
         JobRunList: {
@@ -1399,7 +1399,7 @@ export interface components {
             label?: string;
             depends_on: string[];
             run_if?: string;
-            /** @description Oldest first. Empty if it hasn't got that far. */
+            /** @description The latest 20, oldest first. Empty if it hasn't got that far. */
             tries: components["schemas"]["JobTry"][];
         };
         JobRunDetails: {
@@ -4541,7 +4541,12 @@ export interface operations {
     };
     getJobPage: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Shows what the job would run for this person, for taking it over. */
+                take_over?: boolean;
+                /** @description The same for a service account, by its application ID. */
+                service?: string;
+            };
             header?: never;
             path: {
                 id: number;
@@ -4561,6 +4566,15 @@ export interface operations {
             };
             /** @description Unauthorized */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

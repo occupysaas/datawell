@@ -3625,6 +3625,24 @@
               "type": "integer",
               "format": "int64"
             }
+          },
+          {
+            "name": "take_over",
+            "in": "query",
+            "required": false,
+            "description": "Shows what the job would run for this person, for taking it over.",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "service",
+            "in": "query",
+            "required": false,
+            "description": "The same for a service account, by its application ID.",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -3650,6 +3668,16 @@
           },
           "404": {
             "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
             "content": {
               "application/json": {
                 "schema": {
@@ -5804,7 +5832,7 @@
               "changed",
               "schedule"
             ],
-            "description": "Why it needs someone: its account is turned off, someone else changed or removed what it runs, or its schedule starts it no more."
+            "description": "Why it needs someone: its account is turned off, someone else changed or removed what it runs, or its schedule starts it no more. This doesn't notice that a path leads to something else by now. The job itself does."
           },
           "level": {
             "type": "string",
@@ -5876,7 +5904,7 @@
           },
           "failed": {
             "type": "string",
-            "description": "The first step that failed."
+            "description": "Of the steps that still failed after all repairs, the one that did first."
           }
         }
       },
@@ -6150,7 +6178,7 @@
             "items": {
               "$ref": "#/components/schemas/JobTry"
             },
-            "description": "Oldest first. Empty if it hasn't got that far."
+            "description": "The latest 20, oldest first. Empty if it hasn't got that far."
           }
         }
       },

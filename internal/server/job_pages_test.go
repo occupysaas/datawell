@@ -82,7 +82,7 @@ func TestJobPageRights(t *testing.T) {
 		cells = append(cells, "|")
 		after = "?after=" + cells[len(cells)-2]
 	}
-	equal(t, "cells", strings.Join(cells, " "), "0 1 2 | 3 4")
+	equal(t, "cells", strings.Join(cells, " "), "0 1 | 2 3 4")
 	// A step belongs to its run.
 	other := number(mei.want(200, "POST", jobPath+"run-now", `{"job_id":`+job+`}`).at("run_id"))
 	mei.want(404, "GET", ownJobs+"/runs/"+other+"/steps/"+step+"/outputs", "")
@@ -170,16 +170,52 @@ func TestJobPageSaves(t *testing.T) {
 	edit(mei, "print(4)") // her own changes are fine
 	attention("")
 
-	// Taking it over needs the rights, and what one saw.
-	state, sources := page(noam).at("state"), page(noam).at("sources_state")
+	// Nor by giving the step another name, or swapping two.
+	edit(noam, "print(5)")
+	whole := func(task string) string {
+		return s.one("SELECT coalesce(max(object_id||' '||version), 'none') FROM job_sources WHERE job_id=$1 AND task_key=$2", job, task)
+	}
+	kept, others := whole("first"), whole("second")
+	task := func(name, path string) string {
+		return `{"task_key":"` + name + `","notebook_task":{"notebook_path":"` + path + `"}}`
+	}
+	save(mei, 200, page(mei).at("state"), `"remove":["tasks/first"],"set":{"tasks":[`+task("renamed", path)+`]}`)
+	equal(t, "confirmed by another name", whole("renamed"), kept)
+	save(mei, 200, page(mei).at("state"), `"set":{"tasks":[`+task("renamed", second)+`,`+task("second", path)+`]}`)
+	equal(t, "confirmed by swapping", whole("second"), kept)
+	equal(t, "the other one", whole("renamed"), others)
+	attention("changed")
+	save(mei, 200, page(mei).at("state"), `"set":{"tasks":[`+task("second", second)+`,`+task("first", path)+`]},"remove":["tasks/renamed"]`)
+	equal(t, "confirmed by swapping back", whole("first"), kept)
+	equal(t, "the other one", whole("second"), others)
+	s.exec("DELETE FROM job_sources WHERE job_id=$1 AND task_key='first'", job)
+	attention("changed")
+	confirm(mei, 200, number(page(mei).at("sources", 1, "version")))
+	attention("")
+
+	// Who saves the same as before still changed it in between.
+	state = page(noam).at("state")
+	save(mei, 200, page(mei).at("state"), `"set":{"description":"x"}`)
+	save(mei, 200, page(mei).at("state"), `"set":{"description":"by mei"}`)
+	save(noam, 409, state, `"set":{"name":"Lost"}`)
+
+	// Taking it over needs the rights, and what one saw. It works after the account lost its
+	// own, which is when someone has to.
+	seenBy := func(c *client) any { return c.want(200, "GET", url+"?take_over=true", "").at("sources_state") }
+	state, sources := page(noam).at("state"), seenBy(noam)
+	ada.want(400, "GET", url+"?service=nobody", "")
+	noam.want(403, "GET", url+"?service=nobody", "")
 	save(noam, 400, state, `"take_over":true,"sources_state":"`+sources.(string)+`"`) // may not run code yet
 	s.exec("INSERT INTO entitlements (name, user_id) SELECT 'allow-cluster-create', user_id FROM users WHERE email='noam@example.com'")
 	other := s.one("SELECT object_id FROM job_sources WHERE job_id=$1 AND task_key='second'", job)
 	mei.want(200, "PATCH", "/api/2.0/permissions/notebooks/"+other, `{"access_control_list":[{"user_name":"noam@example.com","permission_level":"CAN_RUN"}]}`)
-	edit(mei, "print(5)")
+	edit(mei, "print(6)")
 	save(noam, 409, state, `"take_over":true,"sources_state":"`+sources.(string)+`"`)
 	equal(t, "account", page(noam).at("account"), "mei@example.com")
-	got := save(noam, 200, state, `"take_over":true,"sources_state":"`+page(noam).at("sources_state").(string)+`"`)
+	s.exec("UPDATE users SET active=false WHERE email='mei@example.com'")
+	s.exec("DELETE FROM object_grants WHERE kind='notebooks' AND user_id=(SELECT user_id FROM users WHERE email='mei@example.com')")
+	got := save(noam, 200, state, `"take_over":true,"sources_state":"`+seenBy(noam).(string)+`"`)
+	s.exec("UPDATE users SET active=true WHERE email='mei@example.com'")
 	equal(t, "account", got.at("account"), "noam@example.com")
 	equal(t, "decides", got.at("decides"), true)
 	equal(t, "mei decides", page(mei).at("decides"), false)
@@ -190,5 +226,5 @@ func TestJobPageSaves(t *testing.T) {
 	attention("account")
 	equal(t, "account_active", page(mei).at("account_active"), false)
 	mei.want(200, "POST", wsCompat+"delete", `{"path":"`+second+`"}`)
-	equal(t, "deleted", page(mei).at("sources", 1, "problem"), "missing")
+	equal(t, "deleted", page(mei).at("sources", 0, "problem"), "missing")
 }
