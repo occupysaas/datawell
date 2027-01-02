@@ -387,8 +387,8 @@ func tell(ctx context.Context, tx pgx.Tx, s settings) error {
 }
 
 // save gives a job new settings. whole says that they came complete, which taking over needs.
-// keep is for confirm.
-func (s *Service) save(ctx context.Context, tx pgx.Tx, u auth.User, j job, next settings, whole bool, keep map[string]string) error {
+// before is for confirm.
+func (s *Service) save(ctx context.Context, tx pgx.Tx, u auth.User, j job, next settings, whole bool, before []task) error {
 	if err := next.check(); err != nil {
 		return err
 	}
@@ -431,7 +431,7 @@ func (s *Service) save(ctx context.Context, tx pgx.Tx, u auth.User, j job, next 
 	if !may {
 		return nil
 	}
-	return confirm(ctx, tx, j.ID, account, next, moves || changes, keep)
+	return confirm(ctx, tx, j.ID, account, next, moves || changes, before)
 }
 
 func (s *Service) reset(w http.ResponseWriter, r *http.Request, u auth.User) error {

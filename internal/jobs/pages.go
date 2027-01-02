@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/occupysaas/datawell/internal/access"
 	"github.com/occupysaas/datawell/internal/api"
 	"github.com/occupysaas/datawell/internal/auth"
 	"github.com/occupysaas/datawell/internal/httpapi"
@@ -199,8 +201,15 @@ func (t task) now(ctx context.Context, tx pgx.Tx, person, job, account int64) (o
 	case t.SQL.File != nil:
 		out.Label = t.SQL.File.Path
 	default: // its name belongs to those who may see it
-		if err := tx.QueryRow(ctx, "SELECT coalesce((SELECT name FROM queries WHERE query_id=$2 AND access_rank($1,'queries',$2)>0),$2)", person, t.SQL.Query.ID).Scan(&out.Label); err != nil {
+		out.Label = t.SQL.Query.ID
+		may, err := access.Entitled(ctx, tx, person, "databricks-sql-access")
+		if err != nil {
 			return out, err
+		}
+		if may {
+			if err := tx.QueryRow(ctx, "SELECT coalesce((SELECT name FROM queries WHERE query_id=$2 AND trashed_at IS NULL AND access_rank($1,'queries',$2)>0),$2)", person, t.SQL.Query.ID).Scan(&out.Label); err != nil {
+				return out, err
+			}
 		}
 	}
 	found, err := t.find(ctx, tx, account)
@@ -239,8 +248,14 @@ func (s *Service) page(w http.ResponseWriter, r *http.Request, u auth.User) erro
 		if asked {
 			next = &runAs{ServicePrincipalName: service[0]}
 		}
-		// Choosing an account locks it, which a snapshot can't.
-		look = func(ctx context.Context, do func(tx pgx.Tx) error) error { return pgx.BeginFunc(ctx, s.DB, do) }
+		// Choosing an account locks it, so this can't be read-only.
+		look = func(ctx context.Context, do func(tx pgx.Tx) error) error {
+			err := pgx.BeginTxFunc(ctx, s.DB, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, do)
+			if known := (*pgconn.PgError)(nil); errors.As(err, &known) && known.Code == "40001" {
+				return conflict
+			}
+			return err
+		}
 	}
 	if err := look(r.Context(), func(tx pgx.Tx) (err error) {
 		out, err = s.details(r.Context(), tx, u, inPath(r, "id"), next)
@@ -283,20 +298,14 @@ func (s *Service) savePage(w http.ResponseWriter, r *http.Request, u auth.User) 
 		if err != nil {
 			return err
 		}
-		keep := map[string]string{}
-		if in.TakeOver && next.RunAs == nil {
-			next.RunAs = &runAs{UserName: u.Email}
-		}
-		if !in.TakeOver {
-			for _, t := range next.Tasks {
-				for _, was := range j.Settings.Tasks { // also if the task has another name now
-					if t.source() == was.source() && (keep[t.Key] == "" || t.Key == was.Key) {
-						keep[t.Key] = was.Key
-					}
-				}
+		before := j.Settings.Tasks
+		if in.TakeOver {
+			before = nil
+			if next.RunAs == nil {
+				next.RunAs = &runAs{UserName: u.Email}
 			}
 		}
-		if err := s.save(ctx, tx, u, j, next, in.TakeOver, keep); err != nil {
+		if err := s.save(ctx, tx, u, j, next, in.TakeOver, before); err != nil {
 			return err
 		}
 		out, err = s.details(ctx, tx, u, j.ID, nil)
@@ -353,7 +362,7 @@ func (s *Service) confirmOne(w http.ResponseWriter, r *http.Request, u auth.User
 		if found.ID != in.ObjectId || found.Version != in.Version {
 			return conflict
 		}
-		if err := confirmed(ctx, tx, j.ID, in.TaskKey, found); err != nil {
+		if err := confirmed(ctx, tx, j.ID, in.TaskKey, approval{what: found}); err != nil {
 			return err
 		}
 		// Which puts it into the history, with the person's name.
@@ -480,7 +489,7 @@ func seeRun(ctx context.Context, tx pgx.Tx, person, run int64) error {
 	return err
 }
 
-// mostOutput is how much one answer has, unless its first cell alone has more. A cell is
+// mostOutput is how much stored output one answer has, unless its first cell alone has more. A cell is
 // never split.
 const mostOutput = 4 << 20
 

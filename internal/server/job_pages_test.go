@@ -188,6 +188,21 @@ func TestJobPageSaves(t *testing.T) {
 	save(mei, 200, page(mei).at("state"), `"set":{"tasks":[`+task("second", second)+`,`+task("first", path)+`]},"remove":["tasks/renamed"]`)
 	equal(t, "confirmed by swapping back", whole("first"), kept)
 	equal(t, "the other one", whole("second"), others)
+	// Nor by another way to write its path, or beside another step that was confirmed since.
+	save(mei, 200, page(mei).at("state"), `"set":{"tasks":[`+task("first", "/Workspace"+path)+`]}`)
+	equal(t, "confirmed by another path", whole("first"), kept)
+	save(mei, 200, page(mei).at("state"), `"set":{"tasks":[`+task("first", path)+`,`+task("twin", path)+`]}`)
+	equal(t, "confirmed by a twin", whole("twin"), kept)
+	confirm(mei, 200, number(page(mei).at("sources", 1, "version")))
+	save(mei, 200, page(mei).at("state"), `"set":{"tasks":[`+task("other", path)+`]},"remove":["tasks/twin"]`)
+	equal(t, "confirmed like the newer one", whole("other"), kept)
+	s.exec("DELETE FROM job_sources WHERE job_id=$1 AND task_key='other'", job)
+	save(mei, 200, page(mei).at("state"), `"set":{"tasks":[`+task("another", path)+`]},"remove":["tasks/other"]`)
+	equal(t, "confirmed for the first time", whole("another"), "none")
+	save(mei, 200, page(mei).at("state"), `"remove":["tasks/another"]`)
+	for _, broken := range []string{`{"task_key":"x"}`, `{"task_key":"x","sql_task":{}}`} {
+		save(mei, 400, page(mei).at("state"), `"set":{"tasks":[`+broken+`]}`)
+	}
 	s.exec("DELETE FROM job_sources WHERE job_id=$1 AND task_key='first'", job)
 	attention("changed")
 	confirm(mei, 200, number(page(mei).at("sources", 1, "version")))

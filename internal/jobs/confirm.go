@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -26,26 +27,16 @@ type what struct {
 // the versions that they have now. Whoever calls it has the say over what the job does.
 // must is false if the tasks are the same as before. Then what is missing by now doesn't keep
 // anyone from changing the rest of the job, but it isn't confirmed any more.
-// keep names tasks that take over the confirmation of a task from before, which usually has
-// the same name.
-func confirm(ctx context.Context, tx pgx.Tx, job, account int64, s settings, must bool, keep map[string]string) error {
+// before are the tasks until now, if only what is new to the job may be confirmed by the way.
+// nil confirms everything.
+func confirm(ctx context.Context, tx pgx.Tx, job, account int64, s settings, must bool, before []task) error {
 	keys := []string{}
-	if len(keep) > 0 {
-		var to, from []string
-		for t, f := range keep {
-			to, from = append(to, t), append(from, f)
-		}
-		// Together, because two tasks can have swapped their names.
-		if _, err := tx.Exec(ctx, `WITH old AS (SELECT * FROM job_sources WHERE job_id=$1),
- gone AS (DELETE FROM job_sources WHERE job_id=$1 AND task_key=ANY($2) AND NOT EXISTS(SELECT FROM old JOIN unnest($2::text[],$3::text[]) k(t,f) ON k.f=old.task_key WHERE k.t=job_sources.task_key))
- INSERT INTO job_sources(job_id,task_key,kind,object_id,version,content_hash)
- SELECT $1,k.t,old.kind,old.object_id,old.version,old.content_hash FROM old JOIN unnest($2::text[],$3::text[]) k(t,f) ON k.f=old.task_key
- ON CONFLICT (job_id,task_key) DO UPDATE SET kind=excluded.kind,object_id=excluded.object_id,version=excluded.version,content_hash=excluded.content_hash`, job, to, from); err != nil {
-			return err
-		}
+	old, err := earlier(ctx, tx, job, account, before)
+	if err != nil {
+		return err
 	}
 	for _, t := range s.Tasks {
-		if _, kept := keep[t.Key]; kept {
+		if slices.ContainsFunc(before, func(was task) bool { return was.Key == t.Key && was.source() == t.source() }) {
 			keys = append(keys, t.Key)
 			if must {
 				if err := t.allowed(ctx, tx, account); err != nil {
@@ -65,12 +56,19 @@ func confirm(ctx context.Context, tx pgx.Tx, job, account int64, s settings, mus
 		case err != nil:
 			return inTask(t.Key, err)
 		}
+		kept, ran := old.of(t.Key, found)
+		if ran && kept == nil {
+			continue // it waits for someone to confirm it, and still does
+		}
 		keys = append(keys, t.Key)
-		if err := confirmed(ctx, tx, job, t.Key, found); err != nil {
+		if !ran {
+			kept = &approval{what: found}
+		}
+		if err := confirmed(ctx, tx, job, t.Key, *kept); err != nil {
 			return err
 		}
 	}
-	_, err := tx.Exec(ctx, "DELETE FROM job_sources WHERE job_id = $1 AND task_key <> ALL($2)", job, keys)
+	_, err = tx.Exec(ctx, "DELETE FROM job_sources WHERE job_id = $1 AND task_key <> ALL($2)", job, keys)
 	return err
 }
 
@@ -82,12 +80,84 @@ func inTask(key string, err error) error {
 	return err
 }
 
-func confirmed(ctx context.Context, tx pgx.Tx, job int64, key string, found what) error {
+// approval is what was confirmed for a task. Hash is nil for a query.
+type approval struct {
+	what
+	Hash []byte
+}
+
+// past is what a job's tasks ran until now: what each leads to, and what was confirmed.
+type past struct {
+	leads     map[string]what
+	confirmed map[string]approval
+}
+
+func earlier(ctx context.Context, tx pgx.Tx, job, account int64, before []task) (h past, err error) {
+	if before == nil {
+		return h, nil
+	}
+	h = past{map[string]what{}, map[string]approval{}}
+	for _, t := range before {
+		found, err := t.find(ctx, tx, account)
+		if known := (*httpapi.Error)(nil); errors.As(err, &known) {
+			continue
+		}
+		if err != nil {
+			return h, err
+		}
+		h.leads[t.Key] = found
+	}
+	rows, err := tx.Query(ctx, "SELECT task_key,kind,object_id,version,content_hash FROM job_sources WHERE job_id=$1", job)
+	if err != nil {
+		return h, err
+	}
+	var key string
+	var s approval
+	_, err = pgx.ForEachRow(rows, []any{&key, &s.Kind, &s.ID, &s.Version, &s.Hash}, func() error {
+		h.confirmed[key], s = s, approval{}
+		return nil
+	})
+	return h, err
+}
+
+// of says whether the job ran the same thing already, and what was confirmed of it: by the
+// task with this name, or else the oldest. It is nil if any of those tasks waits for its
+// first confirmation. So neither another name nor another way to write a path confirms it.
+func (h past) of(key string, now what) (kept *approval, ran bool) {
+	same := func(w what) bool { return w.Kind == now.Kind && w.ID == now.ID }
+	keys := map[string]bool{}
+	for k, w := range h.leads {
+		if same(w) {
+			keys[k] = true
+		}
+	}
+	for k, s := range h.confirmed {
+		if same(s.what) {
+			keys[k] = true
+		}
+	}
+	if keys[key] {
+		keys = map[string]bool{key: true}
+	}
+	for k := range keys {
+		s, ok := h.confirmed[k]
+		if !ok || !same(s.what) {
+			return nil, true
+		}
+		if kept == nil || s.Version < kept.Version {
+			kept = &s
+		}
+	}
+	return kept, len(keys) > 0
+}
+
+// confirmed writes down what a job may run. Without a hash, it takes the version's.
+func confirmed(ctx context.Context, tx pgx.Tx, job int64, key string, s approval) error {
 	_, err := tx.Exec(ctx, `INSERT INTO job_sources (job_id, task_key, kind, object_id, version, content_hash)
-		VALUES ($1, $2, $3, $4, $5, (SELECT content_hash FROM workspace_versions
-			WHERE object_id = (CASE WHEN $3::text IN ('notebooks','files') THEN $4::text END)::bigint AND version = $5))
+		VALUES ($1, $2, $3, $4, $5, coalesce($6, (SELECT content_hash FROM workspace_versions
+			WHERE object_id = (CASE WHEN $3::text IN ('notebooks','files') THEN $4::text END)::bigint AND version = $5)))
 		ON CONFLICT (job_id, task_key) DO UPDATE SET kind = excluded.kind, object_id = excluded.object_id, version = excluded.version, content_hash = excluded.content_hash`,
-		job, key, found.Kind, found.ID, found.Version)
+		job, key, s.Kind, s.ID, s.Version, s.Hash)
 	return err
 }
 
