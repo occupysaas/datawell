@@ -34,7 +34,11 @@ type node struct {
 }
 
 func newWords(all []string) words {
-	w := words{{}}
+	most := 1
+	for _, word := range all {
+		most += len(word)
+	}
+	w := make(words, 1, most) // at once, because growing would take several times as much
 	for _, word := range all {
 		at := int32(0)
 		for i := range len(word) {
@@ -49,7 +53,7 @@ func newWords(all []string) words {
 		w[at].ends = w[at].depth
 	}
 	// One length after the other, because each needs the shorter ones.
-	line := []int32{0}
+	line := make([]int32, 1, len(w))
 	for i := 0; i < len(line); i++ {
 		at := line[i]
 		for to := w[at].child; to != 0; to = w[to].next {
