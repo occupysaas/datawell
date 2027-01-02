@@ -59,6 +59,39 @@ Check for partial writes before repeating work. If the server lost contact with 
 
 This repeats failed, timed out and canceled tasks and tasks skipped because of them. To choose tasks yourself, replace `rerun_all_failed_tasks` with `"rerun_tasks":["load"]`. Add `"rerun_dependent_tasks":true` to repeat even successful downstream tasks. The repair uses the original settings and packages. Changes in `job_parameters` and `notebook_params` carry forward. Send the returned `repair_id` as `latest_repair_id` next time. Find earlier task IDs in `repair_history` and read their output with `runs/get-output`.
 
+## Start a job on a schedule
+
+Add one of these to a job. The first starts it every night at 2:00 in Berlin, the second every 6 hours.
+
+```json
+{"schedule":{"quartz_cron_expression":"0 0 2 * * ?","timezone_id":"Europe/Berlin"}}
+```
+
+```json
+{"trigger":{"periodic":{"interval":6,"unit":"HOURS"}}}
+```
+
+The expression has six parts: second, minute, hour, day of the month, month and day of the week. A seventh for the year is optional. One of the two days must be `?`. `0 30 7 ? * MON-FRI` means 7:30 on working days, and `0 0 3 L * ?` 3:00 on the last day of each month. Its times must be at least a minute apart.
+
+- **See when it starts next:** `GET /datawell/1/jobs/42/schedule` gives the next five times to whoever can view job 42. Look there after each change.
+- **Pause it:** send the schedule again with `"pause_status":"PAUSED"`, and later with `"UNPAUSED"`. Runs during a pause aren't made up for. Whoever can manage the job can do this. You can still start it yourself.
+- **The server was off:** when it is back, the job starts once, however many runs were missed. That can be shortly before its next usual time.
+- **The run before still goes on:** the new one is skipped, which counts as a failure for messages. With `"queue":{"enabled":true}` it waits, but only one scheduled run at a time.
+- **The clocks change:** a job for 2:30 runs once that night, at 3:00 if 2:30 is left out. A job for every hour follows the clock, so it runs in both hours if one comes twice.
+
+DataWell can't tell you that it is off. Let something outside its computer look at `/healthz` and warn you.
+
+## Hear when a job takes too long
+
+This sends one message if a run takes longer than an hour. The run goes on.
+
+```json
+{"health":{"rules":[{"metric":"RUN_DURATION_SECONDS","op":"GREATER_THAN","value":3600}]},
+ "email_notifications":{"on_duration_warning_threshold_exceeded":["team@example.com"]}}
+```
+
+The time begins when someone or the schedule starts the run, so waiting for another run counts. A repair begins anew. You can add both fields to a task too. Its time begins when the task does, for each try. To stop a run that takes too long, use `timeout_seconds`.
+
 ## Messages
 
 Add this field to a job, a task or a one-off submission.
@@ -69,8 +102,8 @@ Add this field to a job, a task or a one-off submission.
 
 You can also choose `on_start` and `on_success`. For a saved destination use `"webhook_notifications":{"on_failure":[{"id":"…"}]}`. A manager can change recipients during a run. Each event uses the current list for the job or matching task key. A message about a task names it after the job, such as `Count orders › load`. Messages leave out errors, parameters and output.
 
-A queued run sends its start when it begins. A run that cannot start sends only a failure. Timeouts, partial failures, cancellations and skips count as failures. This includes a step excluded by its condition. In `notification_settings`, set `no_alert_for_skipped_runs` or `no_alert_for_canceled_runs` to true to silence those events. Each try sends messages. Set `alert_on_last_attempt` on a task to hear only its first start and final outcome. A repair begins a new round.
+A queued run sends its start when it begins. A run that cannot start sends no start, only a failure. Timeouts, partial failures, cancellations and skips count as failures. This includes a step excluded by its condition. In `notification_settings`, set `no_alert_for_skipped_runs` or `no_alert_for_canceled_runs` to true to silence those events. Each try sends messages. Set `alert_on_last_attempt` on a task to hear only its first start and final outcome, and when a try takes too long. A repair begins a new round.
 
 Anyone who can view run 12 can read `GET /datawell/1/jobs/runs/12/messages`. Check there for delivery failures. They are listed for seven days. Those to a destination go earlier if it is deleted.
 
-There are no schedules, duration alerts or job pages yet.
+There are no job pages yet.

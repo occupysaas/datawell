@@ -14,6 +14,9 @@ import (
 	"github.com/occupysaas/datawell/internal/notifications"
 )
 
+// late stands for a run that goes on, among the results that it can end with.
+const late = "LATE"
+
 func (s settings) recipients(key, result string, attempt int, again bool) (notifications.Event, notifications.To) {
 	e, w, q := s.EmailNotifications, s.WebhookNotifications, s.NotificationSettings
 	if key != "" {
@@ -41,6 +44,8 @@ func (s settings) recipients(key, result string, attempt int, again bool) (notif
 			return notifications.Started, none
 		}
 		return notifications.Started, recipients(e.OnStart, w.OnStart)
+	case late:
+		return notifications.Late, recipients(e.OnLate, w.OnLate)
 	case "SUCCESS":
 		return notifications.Succeeded, recipients(e.OnSuccess, w.OnSuccess)
 	case "CANCELED":
@@ -69,7 +74,8 @@ func recipients(addresses []string, hooks []webhook) notifications.To {
 	return to
 }
 
-func notify(ctx context.Context, tx pgx.Tx, id, step int64, result string, again bool) error {
+// notify queues the messages about a change. config replaces the job's present settings.
+func notify(ctx context.Context, tx pgx.Tx, id, step int64, result string, again bool, config *settings) error {
 	m := notifications.Run{RunID: id, At: time.Now()}
 	var s settings
 	var attempt int
@@ -78,6 +84,9 @@ func notify(ctx context.Context, tx pgx.Tx, id, step int64, result string, again
  FROM job_runs r JOIN jobs j USING(job_id) LEFT JOIN job_steps t ON t.id=$2 AND t.run_id=r.id WHERE r.id=$1`, id, step).Scan(&m.JobID, &submitted, &m.JobName, &s, &m.Step, &attempt)
 	if err != nil {
 		return err
+	}
+	if config != nil {
+		s = *config
 	}
 	event, to := s.recipients(m.Step, result, attempt, again)
 	if len(to.Emails)+len(to.Destinations) == 0 {
@@ -89,7 +98,18 @@ func notify(ctx context.Context, tx pgx.Tx, id, step int64, result string, again
 	if submitted { // its job is only ours
 		m.JobID, m.JobPath, m.Path = 0, "", ""
 	}
-	err = pgx.BeginFunc(ctx, tx, func(inner pgx.Tx) error { return notifications.Queue(ctx, inner, m, to) })
+	err = pgx.BeginFunc(ctx, tx, func(inner pgx.Tx) error {
+		// Someone may be changing a destination. The run mustn't wait for that until it
+		// loses its server or its result.
+		if _, err := inner.Exec(ctx, "SET LOCAL lock_timeout='2s'"); err != nil {
+			return err
+		}
+		if err := notifications.Queue(ctx, inner, m, to); err != nil {
+			return err // which also takes the limit back
+		}
+		_, err := inner.Exec(ctx, "SET LOCAL lock_timeout TO DEFAULT")
+		return err
+	})
 	if err == nil || transactionFailed(ctx, tx, err) {
 		return err
 	}

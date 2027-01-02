@@ -3508,6 +3508,54 @@
           }
         }
       }
+    },
+    "/datawell/1/jobs/{id}/schedule": {
+      "get": {
+        "operationId": "getJobTimes",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "When the job starts next by itself.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobTimes"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -5180,6 +5228,30 @@
             "items": {
               "$ref": "#/components/schemas/RunMessage"
             }
+          }
+        }
+      },
+      "JobTimes": {
+        "type": "object",
+        "required": [
+          "paused",
+          "next"
+        ],
+        "properties": {
+          "paused": {
+            "type": "boolean"
+          },
+          "next": {
+            "description": "Up to five times, in the schedule's time zone.",
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "problem": {
+            "description": "Why the schedule doesn't work any more.",
+            "type": "string"
           }
         }
       }

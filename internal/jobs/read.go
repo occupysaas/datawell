@@ -240,8 +240,10 @@ func (s *Service) readRun(w http.ResponseWriter, r *http.Request, u auth.User) e
 			var name string
 			var config settings
 			var in inputs
-			err := tx.QueryRow(ctx, `SELECT r.id,r.phase,r.result,r.message,r.started,r.ended,r.job_id,j.name,coalesce(r.settings,j.settings),r.inputs,j.submitted
- FROM job_runs r JOIN jobs j USING(job_id) WHERE (r.id=$1 OR r.id=(SELECT run_id FROM job_steps WHERE id=$1)) AND access_rank($2,'jobs',r.job_id::text)>0`, id, u.ID).Scan(&row.ID, &row.Phase, &row.Result, &row.Message, &row.Started, &row.Ended, &job, &name, &config, &in, &submitted)
+			var due *time.Time
+			var cause *cron
+			err := tx.QueryRow(ctx, `SELECT r.id,r.phase,r.result,r.message,r.started,r.ended,r.job_id,j.name,coalesce(r.settings,j.settings),r.inputs,j.submitted,r.due_at,r.schedule
+ FROM job_runs r JOIN jobs j USING(job_id) WHERE (r.id=$1 OR r.id=(SELECT run_id FROM job_steps WHERE id=$1)) AND access_rank($2,'jobs',r.job_id::text)>0`, id, u.ID).Scan(&row.ID, &row.Phase, &row.Result, &row.Message, &row.Started, &row.Ended, &job, &name, &config, &in, &submitted, &due, &cause)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return missingRun
 			}
@@ -279,6 +281,13 @@ func (s *Service) readRun(w http.ResponseWriter, r *http.Request, u auth.User) e
 			out["run_type"] = "JOB_RUN"
 			if submitted {
 				out["run_type"] = "SUBMIT_RUN"
+			}
+			out["trigger"] = "ONE_TIME"
+			if due != nil {
+				out["trigger"] = "PERIODIC"
+			}
+			if cause != nil {
+				out["schedule"] = cause
 			}
 			out["original_attempt_run_id"] = row.ID
 			out["number_in_job"] = row.ID

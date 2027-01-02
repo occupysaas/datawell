@@ -1,6 +1,6 @@
 {
   "name": "jobs",
-  "about": "Make and change a notebook job, start it twice with one token, inspect and cancel the run, request repair and submit a separate run",
+  "about": "Make and change a notebook job, give it a schedule, start it twice with one token, inspect and cancel the run, request repair and submit a separate run",
   "sources": [
     "https://github.com/databricks/databricks-sdk-go/blob/v0.218.0/service/jobs/impl.go"
   ],
@@ -75,6 +75,53 @@
       "keep": [
         "settings.max_concurrent_runs"
       ]
+    },
+    {
+      "name": "give it a paused schedule",
+      "call": "POST /api/2.2/jobs/update",
+      "body": {
+        "job_id": "{{#job}}",
+        "new_settings": {
+          "schedule": {
+            "quartz_cron_expression": "0 0 2 * * ?",
+            "timezone_id": "Europe/Berlin",
+            "pause_status": "PAUSED"
+          },
+          "health": {
+            "rules": [
+              {
+                "metric": "RUN_DURATION_SECONDS",
+                "op": "GREATER_THAN",
+                "value": 3600
+              }
+            ]
+          }
+        }
+      },
+      "readOnly": true
+    },
+    {
+      "name": "read its schedule",
+      "call": "GET /api/2.2/jobs/get?job_id={{job}}",
+      "keep": [
+        "settings.schedule",
+        "settings.health"
+      ]
+    },
+    {
+      "name": "give it a schedule without ?",
+      "call": "POST /api/2.2/jobs/update",
+      "body": {
+        "job_id": "{{#job}}",
+        "new_settings": {
+          "schedule": {
+            "quartz_cron_expression": "0 0 2 * * *",
+            "timezone_id": "Europe/Berlin",
+            "pause_status": "PAUSED"
+          }
+        }
+      },
+      "readOnly": true
     },
     {
       "name": "list by name",

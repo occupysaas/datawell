@@ -444,6 +444,16 @@ type Invitation struct {
 	Name          string `json:"name"`
 }
 
+// JobTimes defines model for JobTimes.
+type JobTimes struct {
+	// Next Up to five times, in the schedule's time zone.
+	Next   []time.Time `json:"next"`
+	Paused bool        `json:"paused"`
+
+	// Problem Why the schedule doesn't work any more.
+	Problem *string `json:"problem,omitempty"`
+}
+
 // LibrarySettings defines model for LibrarySettings.
 type LibrarySettings struct {
 	Accepted       []string `json:"accepted"`

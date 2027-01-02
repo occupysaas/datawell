@@ -49,4 +49,41 @@ func TestDatabricksSDKGoJobs(t *testing.T) {
 	if run.State == nil || run.State.ResultState != jobs.RunResultStateSuccess {
 		t.Errorf("unexpected run state: %v", run.State)
 	}
+
+	// Now every minute, until the first of these runs is there.
+	every := func(pause jobs.PauseStatus) {
+		t.Helper()
+		if err := w.Jobs.Update(ctx, jobs.UpdateJob{JobId: job.JobId, NewSettings: &jobs.JobSettings{
+			Schedule: &jobs.CronSchedule{QuartzCronExpression: "0 * * * * ?", TimezoneId: "Europe/Berlin", PauseStatus: pause},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	every(jobs.PauseStatusUnpaused)
+	var found jobs.BaseRun
+	for end := time.Now().Add(3 * time.Minute); found.RunId == 0; time.Sleep(time.Second) {
+		if time.Now().After(end) {
+			t.Fatal("the schedule started nothing")
+		}
+		runs, err := w.Jobs.ListRunsAll(ctx, jobs.ListRunsRequest{JobId: job.JobId})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range runs {
+			if r.Trigger == jobs.TriggerTypePeriodic {
+				found = r
+			}
+		}
+	}
+	every(jobs.PauseStatusPaused)
+	if found.Schedule == nil || found.Schedule.TimezoneId != "Europe/Berlin" {
+		t.Errorf("unexpected schedule: %+v", found.Schedule)
+	}
+	run, err = w.Jobs.WaitGetRunJobTerminatedOrSkipped(ctx, found.RunId, 5*time.Minute, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.State == nil || run.State.ResultState != jobs.RunResultStateSuccess {
+		t.Errorf("unexpected state of the scheduled run: %v", run.State)
+	}
 }

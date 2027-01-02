@@ -39,6 +39,7 @@ type Service struct {
 // Routes adds the operations. Client libraries use either of the two versions.
 func (s *Service) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /datawell/1/jobs/runs/{id}/messages", s.Auth.Require(s.readRun))
+	mux.HandleFunc("GET /datawell/1/jobs/{id}/schedule", s.Auth.Require(s.times))
 	for _, base := range []string{"/api/2.1/jobs/", "/api/2.2/jobs/"} {
 		for _, op := range []string{"run-now", "runs/cancel", "runs/cancel-all", "runs/repair", "runs/delete"} {
 			mux.HandleFunc("POST "+base+op, s.Auth.Require(s.changeRun))
@@ -63,10 +64,11 @@ type job struct {
 	Account, Creator string // names
 	Service          bool   // whether RunAs is a service account
 	Created          time.Time
+	Next             *time.Time // when it starts by itself
 }
 
 const selectJobs = `SELECT j.job_id, j.settings, j.run_as, coalesce(a.email::text, a.application_id::text, ''), coalesce(c.email::text, c.application_id::text, ''),
-	a.application_id IS NOT NULL, j.created_at FROM jobs j JOIN users a ON a.user_id = j.run_as JOIN users c ON c.user_id = j.creator WHERE `
+	a.application_id IS NOT NULL, j.created_at, j.next_at FROM jobs j JOIN users a ON a.user_id = j.run_as JOIN users c ON c.user_id = j.creator WHERE `
 
 func read(ctx context.Context, db access.Querier, where string, args ...any) ([]job, error) {
 	rows, err := db.Query(ctx, selectJobs+where, args...)
@@ -75,7 +77,7 @@ func read(ctx context.Context, db access.Querier, where string, args ...any) ([]
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (j job, err error) {
 		var raw []byte
-		if err := row.Scan(&j.ID, &raw, &j.RunAs, &j.Account, &j.Creator, &j.Service, &j.Created); err != nil {
+		if err := row.Scan(&j.ID, &raw, &j.RunAs, &j.Account, &j.Creator, &j.Service, &j.Created, &j.Next); err != nil {
 			return j, err
 		}
 		return j, json.Unmarshal(raw, &j.Settings)
@@ -109,6 +111,13 @@ func (j job) answer(list, tasks bool) map[string]any {
 		s.Tasks, s.JobClusters = nil, nil
 	}
 	out := map[string]any{"job_id": j.ID, "created_time": j.Created.UnixMilli(), "creator_user_name": j.Creator, "settings": s}
+	if t := s.Trigger; t != nil {
+		state := map[string]any{"pause_status": t.Pause}
+		if j.Next != nil {
+			state["periodic"] = map[string]any{"next_run_time": j.Next.UnixMilli()}
+		}
+		out["trigger_details"] = []any{map[string]any{"state": state}}
+	}
 	if !list {
 		out["run_as_user_name"] = j.Account
 	}
@@ -204,6 +213,7 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request, u auth.User) er
 			Tasks                []task                               `json:"tasks"`
 			RunAs                *runAs                               `json:"run_as"`
 			Queue                *queue                               `json:"queue"`
+			Health               *health                              `json:"health"`
 			Token                *string                              `json:"idempotency_token"`
 			Access               []compatible.IamAccessControlRequest `json:"access_control_list"`
 		}
@@ -211,7 +221,7 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request, u auth.User) er
 			return err
 		}
 		in.settings = settings{
-			Name: request.Name, Tasks: request.Tasks, RunAs: request.RunAs, Queue: request.Queue,
+			Name: request.Name, Tasks: request.Tasks, RunAs: request.RunAs, Queue: request.Queue, Health: request.Health,
 			EmailNotifications: request.EmailNotifications, WebhookNotifications: request.WebhookNotifications,
 			NotificationSettings: request.NotificationSettings,
 		}
@@ -253,6 +263,9 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request, u auth.User) er
 		if err := tx.QueryRow(ctx, "INSERT INTO jobs (name, settings, run_as, creator,submitted) VALUES ($1, $2, $3, $4,$5) RETURNING job_id", in.Name, text(in.settings), account, u.ID, submit).Scan(&id); err != nil {
 			return err
 		}
+		if err := plan(ctx, tx, id, in.settings); err != nil {
+			return err
+		}
 		if err := access.New(ctx, tx, kind, strconv.FormatInt(id, 10), u.ID, in.Access); err != nil {
 			return err
 		}
@@ -265,7 +278,7 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request, u auth.User) er
  VALUES ('jobs',$1,'CAN_MANAGE',$2) ON CONFLICT DO NOTHING`, strconv.FormatInt(id, 10), u.ID); err != nil {
 				return err
 			}
-			id, err = (inputs{Job: id, Token: token}).admit(ctx, tx, job{ID: id, Settings: in.settings, RunAs: account}, u.ID)
+			id, err = (inputs{Job: id, Token: token}).admit(ctx, tx, job{ID: id, Settings: in.settings, RunAs: account}, u.ID, nil)
 			if err == nil && token != nil {
 				_, err = tx.Exec(ctx, "UPDATE job_tokens SET submitted=true WHERE run_id=$1", id)
 			}
@@ -392,7 +405,7 @@ func (s *Service) save(ctx context.Context, tx pgx.Tx, u auth.User, j job, next 
 	}
 	if (moves || changes) && !may {
 		return httpapi.Fail(http.StatusForbidden, "Only the account that this job runs as can change what it does, or an administrator if that is a service account. "+
-			"You can change its name, description, tags, messages and access, or take it over by sending all of its settings with yourself as run_as.")
+			"You can change its name, description, tags, schedule, messages and access, or take it over by sending all of its settings with yourself as run_as.")
 	}
 	if moves || text(next.told()) != text(j.Settings.told()) {
 		if err := tell(ctx, tx, next); err != nil {
@@ -406,6 +419,12 @@ func (s *Service) save(ctx context.Context, tx pgx.Tx, u auth.User, j job, next 
 	}
 	if _, err := tx.Exec(ctx, "UPDATE jobs SET name = $2, settings = $3, taken_over = CASE WHEN run_as <> $4 THEN now() ELSE taken_over END, run_as = $4, changed_at = now() WHERE job_id = $1", j.ID, next.Name, text(next), account); err != nil {
 		return err
+	}
+	// Only then, so that other changes don't delay a job.
+	if text([]any{next.Schedule, next.Trigger}) != text([]any{j.Settings.Schedule, j.Settings.Trigger}) {
+		if err := plan(ctx, tx, j.ID, next); err != nil {
+			return err
+		}
 	}
 	if !may {
 		return nil
