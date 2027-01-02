@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -171,20 +172,26 @@ func TestMadeUpRequestsForSecrets(t *testing.T) {
 func TestTooManySecretsToHide(t *testing.T) {
 	t.Parallel()
 	p := &Python{}
-	value := func(i int) []byte { return bytes.Repeat([]byte(fmt.Sprintf("%08d", i)), 16<<10) }
+	all := make([][]byte, 101)
+	for i := range all {
+		raw := make([]byte, 64<<10)
+		_, _ = rand.Read(raw)
+		all[i] = []byte(hex.EncodeToString(raw))
+	}
+	value := func(i int) []byte { return all[i] }
 	taken := 0
 	for p.conceal(value(taken)) {
-		if taken++; taken > 100 {
+		if taken++; taken == 100 {
 			t.Fatal("there is no limit")
 		}
 	}
-	if taken == 0 || p.size > mostHidden {
+	if taken < 2 || p.size > mostHidden {
 		t.Errorf("%d secrets with %d bytes", taken, p.size)
 	}
 	// The largest that can be saved has room in a new Python, whatever is in it.
 	random := make([]byte, 128<<10)
 	_, _ = rand.Read(random)
-	for name, one := range map[string][]byte{"bytes": random, "a file": append(bytes.Repeat([]byte("0123456789abcde\n"), 8<<10)[:128<<10-2], "\n\n"...)} {
+	for name, one := range map[string][]byte{"bytes": random, "quotes": []byte(strings.Repeat(`"`, 128<<10-20) + " a/b & >>> \x01é c"), "a file": append(bytes.Repeat([]byte("0123456789abcde\n"), 8<<10)[:128<<10-2], "\n\n"...)} {
 		if fresh := (&Python{}); !fresh.conceal(one) {
 			t.Errorf("the largest of %s has no room", name)
 		}

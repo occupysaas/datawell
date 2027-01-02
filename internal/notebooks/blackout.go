@@ -21,7 +21,8 @@ import (
 const (
 	blacked    = "██████"
 	leastRunes = 4       // shorter ones would make results unreadable
-	mostHidden = 3 << 20 // bytes of everything that one Python looks for
+	mostHidden = 3 << 20 // bytes of everything that one Python looks for, except for its first secret
+	mostPiece  = 1 << 10 // bytes that are looked for at once, so that little is held back
 )
 
 // words is an automaton as Aho and Corasick describe it. After each byte, it is at the
@@ -127,7 +128,8 @@ type blackout struct {
 	at     []int32 // in each group
 	from   int     // where held begins
 	held   []byte
-	spans  []span // that end in held, in order, and none overlaps another
+	spans  []span // that end in held, in order, and none touches another
+	black  int    // where the last blocks that were shown end, or 0
 }
 
 // look changes the words that it looks for, also in what it holds back.
@@ -142,7 +144,7 @@ func (b *blackout) look(groups []group) {
 	slices.SortStableFunc(all, func(x, y span) int { return cmp.Compare(x.from, y.from) })
 	b.spans = nil
 	for _, one := range all {
-		if last := len(b.spans) - 1; last >= 0 && one.from < b.spans[last].to {
+		if last := len(b.spans) - 1; last >= 0 && one.from <= b.spans[last].to {
 			b.spans[last].to = max(b.spans[last].to, one.to)
 			b.spans[last].begun = b.spans[last].begun || one.begun
 		} else {
@@ -162,9 +164,12 @@ func (b *blackout) read(text string) {
 		if size > 0 {
 			to := b.from + len(b.held)
 			found := span{from: to - int(size), to: to}
-			for last := len(b.spans) - 1; last >= 0 && b.spans[last].to > found.from; last-- {
+			for last := len(b.spans) - 1; last >= 0 && b.spans[last].to >= found.from; last-- {
 				found.from, found.begun = min(found.from, b.spans[last].from), b.spans[last].begun
 				b.spans = b.spans[:last]
+			}
+			if b.black > 0 && found.from == b.black { // one long secret comes in several pieces
+				found.begun = true
 			}
 			b.spans = append(b.spans, found)
 		}
@@ -209,7 +214,8 @@ func (b *blackout) show(size int) string {
 			out.WriteString(blacked)
 			one.begun = true
 		}
-		if at = min(one.to, until); one.to > until {
+		at = min(one.to, until)
+		if b.black = at; one.to > until {
 			break
 		}
 		gone++
@@ -229,9 +235,14 @@ func disguises(value []byte) []string {
 	var all []string
 	known := map[string]bool{}
 	add := func(s string) {
-		if utf8.RuneCountInString(s) >= leastRunes && !known[s] {
-			known[s] = true
-			all = append(all, s)
+		if utf8.RuneCountInString(s) < leastRunes {
+			return
+		}
+		for _, piece := range pieces(s) {
+			if !known[piece] {
+				known[piece] = true
+				all = append(all, piece)
+			}
 		}
 	}
 	html := func(quote, apostrophe string) *strings.Replacer {
@@ -241,11 +252,8 @@ func disguises(value []byte) []string {
 	// Often a file ends with a new line that its user then takes away.
 	forms := [][]byte{bytes.TrimSpace(value), value}
 	large := len(value) > 4<<10
-	if large { // the forms of both are nearly the same, and take much room
+	if large && utf8.RuneCount(forms[0]) >= leastRunes { // the forms of both are nearly the same, and take much room
 		forms = forms[:1]
-		if utf8.Valid(value) {
-			add(string(value))
-		}
 	}
 	for _, v := range forms {
 		if utf8.RuneCount(v) < leastRunes {
@@ -273,6 +281,9 @@ func disguises(value []byte) []string {
 		add(inPython(text, false))
 		add(inJSON(text, false))
 		add(inJSON(text, true))
+		if large { // nobody has an address of this length, and HTML mostly shows its lines as they are
+			continue
+		}
 		address := url.QueryEscape(text)
 		add(address)
 		address = strings.ReplaceAll(address, "+", "%20")
@@ -288,6 +299,27 @@ func disguises(value []byte) []string {
 		}
 	}
 	return all
+}
+
+// pieces cuts what is long, between characters. The last one begins earlier instead of
+// being short, so that it isn't found where it means nothing.
+func pieces(s string) (all []string) {
+	for len(s) > mostPiece {
+		size := mostPiece
+		for !utf8.RuneStart(s[size]) {
+			size--
+		}
+		all = append(all, s[:size])
+		if len(s)-size < mostPiece {
+			from := len(s) - mostPiece
+			for !utf8.RuneStart(s[from]) {
+				from++
+			}
+			return append(all, s[from:])
+		}
+		s = s[size:]
+	}
+	return append(all, s)
 }
 
 // inPython writes text or bytes as Python's repr does, without the quotes around them.

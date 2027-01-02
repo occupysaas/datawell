@@ -239,11 +239,11 @@ func (p *Python) Run(ctx context.Context, c Cell, each func(Output) error) (stat
 	defer stop()
 	// Python waits for each answer before it asks again, unless a cell was interrupted. So
 	// there is room for all that it means, and what is made up finds none and is dropped.
-	asked, requests := 0, make(chan func(), 8)
+	asked, requests := 0, make(chan question, 8)
 	defer close(requests)
 	go func() {
-		for answer := range requests {
-			answer()
+		for q := range requests {
+			p.answer(asking, q)
 		}
 	}()
 	for {
@@ -261,13 +261,8 @@ func (p *Python) Run(ctx context.Context, c Cell, each func(Output) error) (stat
 				if len(requests) == cap(requests) { // only this puts something in
 					continue
 				}
-				ask := c.Secrets
-				if asked++; asked > mostAsked {
-					ask = func(context.Context, Asked) Answer {
-						return Answer{Why: "failed", Problem: "One cell can ask for secrets 1,000 times. Keep them in a variable."}
-					}
-				}
-				requests <- func() { p.answer(asking, ask, m) }
+				asked++
+				requests <- newQuestion(m, c.Secrets, asked > mostAsked)
 				continue
 			}
 			if err := s.take(m); err != nil {

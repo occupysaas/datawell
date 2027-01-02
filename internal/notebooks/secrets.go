@@ -32,22 +32,43 @@ type Answer struct {
 	Problem string   `json:"problem,omitempty"`
 }
 
-// answer passes a request of the cell that runs on to ask, and hides the value before
-// Python has it.
-func (p *Python) answer(ctx context.Context, ask func(context.Context, Asked) Answer, m message) {
+// question is what waits for an answer. It has only what that needs, because a made-up
+// message can be large.
+type question struct {
+	number int64
+	asked  Asked
+	ask    func(context.Context, Asked) Answer
+	no     string // why there is no answer
+	why    string
+}
+
+func newQuestion(m message, ask func(context.Context, Asked) Answer, late bool) question {
+	q := question{number: m.Ask, why: "failed"}
+	switch {
+	case late:
+		q.no = "One cell can ask for secrets 1,000 times. Keep them in a variable."
+	case ask == nil:
+		q.no = "Secrets can't be used here."
+	case len(m.Scope) > mostName || len(m.Key) > mostName:
+		q.no, q.why = "There is no secret with such a long name.", "missing"
+	case m.What != "get" && m.What != "list" && m.What != "scopes":
+		q.no = "DataWell doesn't know this request."
+	default:
+		q.asked, q.ask = m.Asked, ask
+	}
+	return q
+}
+
+// answer asks for what a cell wants to know, and hides the value before Python has it.
+func (p *Python) answer(ctx context.Context, q question) {
 	if ctx.Err() != nil { // the cell has ended
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, answering)
 	defer cancel()
-	var out Answer
-	switch {
-	case ask == nil:
-		out = Answer{Why: "failed", Problem: "Secrets can't be used here."}
-	case len(m.Scope) > mostName || len(m.Key) > mostName:
-		out = Answer{Why: "missing", Problem: "There is no secret with such a long name."}
-	default:
-		out = ask(ctx, m.Asked)
+	out := Answer{Why: q.why, Problem: q.no}
+	if q.ask != nil {
+		out = q.ask(ctx, q.asked)
 	}
 	if out.Why == "" && len(out.Value) > 0 && !p.conceal(out.Value) {
 		out = Answer{Why: "failed", Problem: "This Python already has as many secrets as it can hide in its results. Restart it to use others."}
@@ -56,10 +77,11 @@ func (p *Python) answer(ctx context.Context, ask func(context.Context, Asked) An
 		Do  string `json:"do"`
 		Ask int64  `json:"ask"`
 		Answer
-	}{"secret", m.Ask, out})
+	}{"secret", q.number, out})
 }
 
 // conceal keeps a secret out of results until Python ends. It says no if there is no room.
+// The first one always has room, whatever is in it.
 func (p *Python) conceal(value []byte) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -70,7 +92,7 @@ func (p *Python) conceal(value []byte) bool {
 			size += len(word)
 		}
 	}
-	if size > mostHidden {
+	if size > mostHidden && p.size > 0 && len(fresh) > 0 {
 		return false
 	}
 	if len(fresh) > 0 {
@@ -115,8 +137,6 @@ func (h *held) secret(ctx context.Context, in Asked) (out Answer) {
 		}
 	case "scopes":
 		out.Names, err = h.Secrets.Scopes(ctx, h.person)
-	default:
-		return Answer{Why: "failed", Problem: "DataWell doesn't know this request."}
 	}
 	var known *httpapi.Error
 	switch {
