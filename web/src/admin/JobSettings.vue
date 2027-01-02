@@ -9,6 +9,7 @@ import EmptyState from '../ui/EmptyState.vue'
 import FormField from '../ui/FormField.vue'
 import LoadingSpinner from '../ui/LoadingSpinner.vue'
 import TextInput from '../ui/TextInput.vue'
+import { deletedBefore } from './keep'
 
 // How long the runs of jobs are kept.
 const { t, locale } = useI18n()
@@ -24,14 +25,10 @@ const error = ref('')
 const wanted = computed(() => (/^\d{1,3}$/.test(days.value.trim()) ? Number(days.value) : 0))
 const valid = computed(() => wanted.value >= 7 && wanted.value <= 365)
 const today = ref(new Date())
-/** The day before which every run goes, if fewer days would delete some. The server counts
- * from the minute, so runs of the day that it is in the middle of go until tonight too. */
-const from = computed(() => {
-  if (!valid.value || wanted.value >= before.value!) return ''
-  const day = new Date(today.value)
-  day.setDate(day.getDate() - wanted.value + 1)
-  return day.toLocaleDateString(locale.value, { dateStyle: 'long' })
-})
+/** From which day on runs stay, if fewer days would delete some. */
+const from = computed(() => (valid.value && wanted.value < before.value!
+  ? deletedBefore(today.value, wanted.value).toLocaleDateString(locale.value, { dateStyle: 'long' })
+  : ''))
 
 async function load() {
   failed.value = false
