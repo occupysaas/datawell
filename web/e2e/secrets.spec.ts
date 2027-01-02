@@ -21,7 +21,7 @@ test('making a scope, and saving, replacing, sharing and deleting a secret', asy
   await page.getByLabel('Name').fill(scope)
   await checkPage(page)
   await page.getByLabel('Name').press('Enter')
-  await expect(page).toHaveURL(`/secrets/${scope}`)
+  await expect(page).toHaveURL(`/secrets?scope=${scope}`)
   await expect(page.getByText('This scope has no secrets yet.')).toBeVisible()
   await checkPage(page)
 
@@ -67,6 +67,10 @@ test('making a scope, and saving, replacing, sharing and deleting a secret', asy
   await page.getByLabel('Email address or application ID').fill('nobody@example.com')
   await share.click()
   await expect(page.getByText('Enter the email address of someone with an account here')).toBeVisible()
+  // Everyone is a group, and sharing with it has a question of its own.
+  await page.getByLabel('Email address or application ID').fill('users')
+  await share.click()
+  await expect(page.getByText('Enter the email address of someone with an account here')).toBeVisible()
   await page.getByLabel('Share with').selectOption({ label: 'Everyone' })
   await expect(share).toBeDisabled()
   await page.getByLabel('Everyone with an account here may use these secrets').check()
@@ -93,12 +97,34 @@ test('making a scope, and saving, replacing, sharing and deleting a secret', asy
   await expect(page.getByRole('link', { name: scope })).toHaveCount(0)
 })
 
+test('while the page catches up, nothing else can begin or get lost', async ({ page }) => {
+  const scope = unique('slow')
+  await page.request.post('/api/2.0/secrets/scopes/create', { data: { scope } })
+  await open(page, `/secrets?scope=${scope}`)
+  await page.getByRole('button', { name: 'Add secret' }).click()
+  await page.getByLabel('Name').fill('one')
+  const field = page.getByRole('textbox', { name: 'Value' })
+  await field.fill('the value')
+  let go = () => {}
+  const wait = new Promise<void>((resolve) => (go = resolve))
+  await page.route('**/datawell/1/secrets/scope?*', async (route) => { await wait; await route.continue() })
+  const reading = page.waitForRequest('**/datawell/1/secrets/scope?*')
+  await page.getByRole('button', { name: 'Save' }).click()
+  await reading
+  await expect(field).toHaveAttribute('readonly')
+  await page.keyboard.press('Escape')
+  await expect(field).toBeVisible()
+  go()
+  await expect(field).toBeHidden()
+  await expect(page.getByText(`dbutils.secrets.get("${scope}", "one")`)).toBeVisible()
+})
+
 /** A made-up scope, for what a person with fewer rights or another server sees. */
 async function pretend(page: Page, level: string, ready = true, secrets = 1) {
   await page.route('**/datawell/1/secrets', (route) => route.fulfill({ json: { mayAdd: level === 'MANAGE', scopes: Array.from({ length: 101 }, (_, i) => ({ name: `scope-${i}`, level, secrets })) } }))
-  await page.route('**/datawell/1/secrets/scope-0', (route) => route.fulfill({ json: {
+  await page.route('**/datawell/1/secrets/scope?*', (route) => route.fulfill({ json: {
     name: 'scope-0', level, ready, secrets: Array.from({ length: secrets }, (_, i) => ({ key: `key-${i}`, updated: '2027-01-01T11:00:00Z' })),
-    access: level === 'MANAGE' ? [{ principal: 'mei@example.com', name: 'Mei', everyone: false, level: 'READ' }] : undefined,
+    access: level === 'MANAGE' ? [{ principal: 'mei@example.com', name: 'Mei', everyone: false, group: false, level: 'READ' }] : undefined,
   } }))
 }
 
@@ -118,14 +144,14 @@ test('who may only use a scope sees no buttons to change it', async ({ page }) =
 
 test('without the key of the server, the page says what to do', async ({ page }) => {
   await pretend(page, 'MANAGE', false)
-  await open(page, '/secrets/scope-0')
+  await open(page, '/secrets?scope=scope-0')
   await expect(page.getByText('DATAWELL_ENCRYPTION_KEY')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Add secret' })).toBeDisabled()
   await expect(page.getByRole('button', { name: 'Delete', exact: true })).toBeEnabled()
 })
 
 test('a scope that is not there, and a server that does not answer', async ({ page }) => {
-  await open(page, `/secrets/${unique('none')}`)
+  await open(page, `/secrets?scope=${unique('none')}`)
   await expect(page.getByText('This scope doesn’t exist, or you may not see it.')).toBeVisible()
   await checkPage(page)
   await page.keyboard.press('Escape')
@@ -141,7 +167,7 @@ for (const [locale, theme, width] of [['he', 'dark', 1280], ['de', 'light', 320]
     await pretend(page, 'MANAGE')
     await open(page, '/secrets', locale, theme)
     await checkPage(page)
-    await open(page, '/secrets/scope-0', locale, theme)
+    await open(page, '/secrets?scope=scope-0', locale, theme)
     await checkPage(page)
     await page.getByRole('tab').nth(1).click()
     await expect(page.getByText('mei@example.com')).toBeVisible()

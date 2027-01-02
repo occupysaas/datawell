@@ -271,13 +271,13 @@ func TestThePageOfSecrets(t *testing.T) {
 		t.Errorf("Mei has %v", got.body)
 	}
 	ada.want(200, "POST", secretPath+"scopes/create", `{"scope":"Shop"}`)
-	if got := ada.want(200, "GET", page+"/shop", ""); got.at("ready") != false || len(got.at("secrets").([]any)) != 0 {
+	if got := ada.want(200, "GET", page+"/scope?name=shop", ""); got.at("ready") != false || len(got.at("secrets").([]any)) != 0 {
 		t.Errorf("without a key it is %v", got.body)
 	}
 	withWebhooks(s)
 	ada.want(200, "POST", secretPath+"put", `{"scope":"Shop","key":"salt","string_value":"TOPSECRET"}`)
-	missing := fmt.Sprint(mei.want(404, "GET", page+"/Shop", "").body)
-	if got := fmt.Sprint(mei.want(404, "GET", page+"/none", "").body); got != missing {
+	missing := fmt.Sprint(mei.want(404, "GET", page+"/scope?name=Shop", "").body)
+	if got := fmt.Sprint(mei.want(404, "GET", page+"/scope?name=none", "").body); got != missing {
 		t.Errorf("a stranger learns that it is there: %v, %v", missing, got)
 	}
 	ada.want(200, "POST", secretPath+"acls/put", `{"scope":"Shop","principal":"users","permission":"READ"}`)
@@ -291,7 +291,7 @@ func TestThePageOfSecrets(t *testing.T) {
 		if got := list.at("scopes", 0, "level"); got != one.level || list.at("scopes", 0, "secrets") != 1.0 || list.at("scopes", 0, "name") != "Shop" {
 			t.Errorf("%s: the list is %v", one.level, list.body)
 		}
-		got := one.c.want(200, "GET", page+"/SHOP", "")
+		got := one.c.want(200, "GET", page+"/scope?name=SHOP", "")
 		if got.at("name") != "Shop" || got.at("level") != one.level || got.at("ready") != true || got.at("secrets", 0, "key") != "salt" || got.at("secrets", 0, "updated") == nil {
 			t.Errorf("%s: it is %v", one.level, got.body)
 		}
@@ -303,8 +303,47 @@ func TestThePageOfSecrets(t *testing.T) {
 			t.Error("the page gets a value")
 		}
 	}
-	got := ada.want(200, "GET", page+"/Shop", "")
+	got := ada.want(200, "GET", page+"/scope?name=Shop", "")
 	if got.at("access", 0, "principal") != "ada@example.com" || got.at("access", 0, "everyone") != false || got.at("access", 1, "everyone") != true || got.at("access", 1, "principal") != "users" {
 		t.Errorf("access is %v", got.at("access"))
 	}
+}
+
+func TestChangesOnThePageOfSecrets(t *testing.T) {
+	t.Parallel()
+	s := newSite(t)
+	withWebhooks(s)
+	const page = "/datawell/1/secrets/"
+	ada, mei := s.signIn("ada@example.com"), s.signIn("mei@example.com")
+	s.exec("INSERT INTO entitlements (name, user_id) SELECT 'allow-cluster-create', user_id FROM users WHERE email = 'mei@example.com'")
+	for _, name := range []string{"team", ".."} { // the second is a valid name too
+		mei.want(200, "POST", secretPath+"scopes/create", `{"scope":"`+name+`"}`)
+	}
+	mei.want(200, "GET", page+"scope?name=..", "")
+
+	// Two people who add the same name don't replace each other's value.
+	mei.want(204, "POST", page+"secret", `{"scope":"team","key":"k","value":"first"}`)
+	ada.want(409, "POST", page+"secret", `{"scope":"team","key":"K","value":"second"}`)
+	if got := mei.want(200, "GET", secretPath+"get?scope=team&key=k", "").at("value"); got != base64.StdEncoding.EncodeToString([]byte("first")) {
+		t.Errorf("the value is %v", got)
+	}
+	// Everyone is a group, and isn't meant by a name in the field for a person.
+	mei.want(400, "PUT", page+"access", `{"scope":"team","principal":"users","group":false,"level":"READ"}`)
+	mei.want(400, "PUT", page+"access", `{"scope":"team","principal":"mei@example.com","group":true,"level":"READ"}`)
+	mei.want(400, "PUT", page+"access", `{"scope":"team","principal":"users","group":true,"level":"ALL"}`)
+	mei.want(404, "PUT", page+"access", `{"scope":"none","principal":"users","group":true,"level":"READ"}`)
+	// Nobody locks themself out, directly or through a group. An administrator can't be.
+	mei.want(409, "PUT", page+"access", `{"scope":"team","principal":"mei@example.com","group":false,"level":"READ"}`)
+	mei.want(409, "PUT", page+"access", `{"scope":"team","principal":"mei@example.com","group":false}`)
+	mei.want(204, "PUT", page+"access", `{"scope":"team","principal":"users","group":true,"level":"MANAGE"}`)
+	mei.want(204, "PUT", page+"access", `{"scope":"team","principal":"mei@example.com","group":false}`)
+	mei.want(409, "PUT", page+"access", `{"scope":"team","principal":"users","group":true}`)
+	mei.want(409, "PUT", page+"access", `{"scope":"team","principal":"users","group":true,"level":"WRITE"}`)
+	mei.want(200, "GET", secretPath+"acls/list?scope=team", "")
+	ada.want(204, "PUT", page+"access", `{"scope":"team","principal":"users","group":true,"level":"READ"}`)
+	mei.want(403, "PUT", page+"access", `{"scope":"team","principal":"mei@example.com","group":false,"level":"MANAGE"}`)
+	mei.want(403, "POST", page+"secret", `{"scope":"team","key":"other","value":"x"}`)
+	ada.want(204, "PUT", page+"access", `{"scope":"team","principal":"users","group":true}`)
+	mei.want(404, "POST", page+"secret", `{"scope":"team","key":"other","value":"x"}`)
+	mei.want(404, "PUT", page+"access", `{"scope":"team","principal":"users","group":true,"level":"READ"}`)
 }

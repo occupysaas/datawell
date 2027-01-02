@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { api, compatible, type Schemas } from '../api/client'
@@ -30,10 +30,13 @@ const start = ref(0)
 const size = 100
 const canCopy = !!navigator.clipboard // only on HTTPS and on this computer
 const copied = ref('')
+const uncopied = ref(false)
 const writes = computed(() => scope.value?.level !== 'READ')
 const manages = computed(() => scope.value?.level === 'MANAGE')
 const tabs = computed(() => [{ key: 'secrets', label: t('secrets.title') }, ...(manages.value ? [{ key: 'access', label: t('catalog.access') }] : [])])
 const page = computed(() => scope.value?.secrets.slice(start.value, start.value + size) ?? [])
+const accessStart = ref(0)
+const accessPage = computed(() => scope.value?.access?.slice(accessStart.value, accessStart.value + size) ?? [])
 
 /** An empty name adds a secret. */
 const editing = ref<string>()
@@ -42,32 +45,43 @@ const sharing = ref(false)
 const asking = ref<{ secret?: string; access?: Schemas['SecretAccess'] }>()
 const question = computed(() => asking.value?.secret ? 'secrets.deleteTitle' : asking.value?.access ? 'share.remove' : 'secrets.deleteScope')
 
+let latest = 0
 async function load() {
+  const mine = ++latest
   problem.value = ''
   try {
-    const { data, response } = await api.GET('/datawell/1/secrets/{scope}', { params: { path: { scope: props.name } } })
+    const { data, response } = await api.GET('/datawell/1/secrets/scope', { params: { query: { name: props.name } } })
+    if (mine !== latest) return
     scope.value = data
     if (!data) problem.value = response.status === 404 ? 'secrets.missing' : 'error.title'
-    else if (start.value >= data.secrets.length) start.value = 0
+    else {
+      if (start.value >= data.secrets.length) start.value = 0
+      if (accessStart.value >= (data.access?.length ?? 0)) accessStart.value = 0
+    }
   } catch {
+    if (mine !== latest) return
     scope.value = undefined
     problem.value = 'error.title'
   }
 }
 onMounted(load)
+/** The dialog that made the change stays busy until the page shows it. */
 async function saved(what: string) {
-  editing.value = undefined
-  sharing.value = false
   notice.value = what
   await load()
+  editing.value = asking.value = undefined
+  sharing.value = false
   emit('changed')
 }
 async function copy(key: string) {
+  copied.value = ''
+  uncopied.value = false
+  await nextTick() // so that a second copy is read out too
   try {
     await navigator.clipboard.writeText(code(scope.value!.name, key))
     copied.value = key
   } catch {
-    // Not allowed. The line can still be selected.
+    uncopied.value = true // not allowed
   }
 }
 function ask(what: typeof asking.value) {
@@ -82,17 +96,15 @@ async function remove() {
   failed.value = ''
   try {
     const { response } = key ? await compatible.POST('/api/2.0/secrets/delete', { body: { ...body, key } })
-      : access ? await compatible.POST('/api/2.0/secrets/acls/delete', { body: { ...body, principal: access.principal } })
+      : access ? await api.PUT('/datawell/1/secrets/access', { body: { ...body, principal: access.principal, group: access.group } })
         : await compatible.POST('/api/2.0/secrets/scopes/delete', { body })
     // 404: somebody else was faster, which is just as good.
-    if (!response.ok && response.status !== 404) failed.value = response.status === 403 ? 'notebooks.refused' : 'error.save'
+    if (!response.ok && response.status !== 404) failed.value = response.status === 409 ? 'secrets.lockout' : response.status === 403 ? 'notebooks.refused' : 'error.save'
+    else if (key || access) await saved(key ? 'secrets.deleted' : 'secrets.unshared')
     else {
       asking.value = undefined
-      if (key || access) await saved(key ? 'secrets.deleted' : 'secrets.unshared')
-      else {
-        emit('changed')
-        close()
-      }
+      emit('changed')
+      void close()
     }
   } catch {
     failed.value = 'error.save'
@@ -102,7 +114,7 @@ async function remove() {
 }
 const close = () => router.push('/secrets')
 /** Nobody locks themself out by accident. */
-const own = (who: Schemas['SecretAccess']) => who.principal.toLowerCase() === session.user?.emailAddress?.toLowerCase()
+const own = (who: Schemas['SecretAccess']) => !who.group && who.principal.toLowerCase() === session.user?.emailAddress?.toLowerCase()
 </script>
 
 <template>
@@ -137,19 +149,21 @@ const own = (who: Schemas['SecretAccess']) => who.principal.toLowerCase() === se
         </ul>
         <AppPager v-model:start="start" :total="scope.secrets.length" :size="size" />
         <p role="status" class="sr-only">{{ copied ? t('tokens.copied') : '' }}</p>
+        <p role="alert" class="font-bold text-accent">{{ uncopied ? t('secrets.uncopied') : '' }}</p>
       </TabPanel>
       <TabPanel v-if="manages" tab="access">
         <p class="mb-4 max-w-prose">{{ t('secrets.exposed') }}</p>
         <AppButton class="mb-4" @click="sharing = true">{{ t('share.title') }}</AppButton>
         <ul>
-          <li v-for="(who, i) in scope.access" :key="who.principal" class="flex flex-wrap items-center gap-2 border-t border-hair py-2 wrap-anywhere">
+          <li v-for="(who, i) in accessPage" :key="`${who.group} ${who.principal}`" class="flex flex-wrap items-center gap-2 border-t border-hair py-2 wrap-anywhere">
             <p class="min-w-0 grow"><span :id="`access-${i}`"><bdi class="font-bold">{{ who.everyone ? t('share.everyone') : who.name }}</bdi><template v-if="!who.everyone && who.principal !== who.name"> · <bdi>{{ who.principal }}</bdi></template></span><br><span class="text-sm text-muted">{{ t(levelNames[who.level]) }}</span></p>
             <AppButton v-if="!own(who)" :aria-describedby="`access-${i}`" @click="ask({ access: who })">{{ t('share.remove') }}</AppButton>
           </li>
         </ul>
+        <AppPager v-model:start="accessStart" :total="scope.access?.length ?? 0" :size="size" />
       </TabPanel>
-      <SecretForm v-if="editing !== undefined" :scope="scope.name" :secret="editing || undefined" :taken="scope.secrets.map((one) => one.key)" @close="editing = undefined" @saved="saved('secrets.saved')" />
-      <ShareScope v-if="sharing" :scope="scope.name" @close="sharing = false" @saved="saved('secrets.shared')" />
+      <SecretForm v-if="editing !== undefined" :scope="scope.name" :secret="editing || undefined" :done="() => saved('secrets.saved')" @close="editing = undefined" />
+      <ShareScope v-if="sharing" :scope="scope.name" :done="() => saved('secrets.shared')" @close="sharing = false" />
       <AppDialog v-if="asking" :open="true" :busy="busy" :title="t(question)" @update:open="asking = undefined">
         <p class="mb-3 font-bold wrap-anywhere"><bdi>{{ asking.secret ?? (asking.access ? asking.access.everyone ? t('share.everyone') : asking.access.name : scope.name) }}</bdi></p>
         <p v-if="!asking.access">{{ t(asking.secret ? 'secrets.deleteText' : 'secrets.deleteScopeText') }}</p>

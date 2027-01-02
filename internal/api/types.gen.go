@@ -424,6 +424,27 @@ func (e SecretAccessLevel) Valid() bool {
 	}
 }
 
+// Defines values for SecretAccessChangeLevel.
+const (
+	SecretAccessChangeLevelMANAGE SecretAccessChangeLevel = "MANAGE"
+	SecretAccessChangeLevelREAD   SecretAccessChangeLevel = "READ"
+	SecretAccessChangeLevelWRITE  SecretAccessChangeLevel = "WRITE"
+)
+
+// Valid indicates whether the value is a known member of the SecretAccessChangeLevel enum.
+func (e SecretAccessChangeLevel) Valid() bool {
+	switch e {
+	case SecretAccessChangeLevelMANAGE:
+		return true
+	case SecretAccessChangeLevelREAD:
+		return true
+	case SecretAccessChangeLevelWRITE:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for SecretScopeLevel.
 const (
 	SecretScopeLevelMANAGE SecretScopeLevel = "MANAGE"
@@ -938,6 +959,13 @@ type NewSavedQuery struct {
 	WarehouseId string `json:"warehouseId"`
 }
 
+// NewSecret defines model for NewSecret.
+type NewSecret struct {
+	Key   string `json:"key"`
+	Scope string `json:"scope"`
+	Value string `json:"value"`
+}
+
 // NotebookCells defines model for NotebookCells.
 type NotebookCells struct {
 	Cells []struct {
@@ -1195,6 +1223,7 @@ type SavedQueryChange struct {
 // SecretAccess defines model for SecretAccess.
 type SecretAccess struct {
 	Everyone bool              `json:"everyone"`
+	Group    bool              `json:"group"`
 	Level    SecretAccessLevel `json:"level"`
 	Name     string            `json:"name"`
 
@@ -1204,6 +1233,21 @@ type SecretAccess struct {
 
 // SecretAccessLevel defines model for SecretAccess.Level.
 type SecretAccessLevel string
+
+// SecretAccessChange defines model for SecretAccessChange.
+type SecretAccessChange struct {
+	Group bool `json:"group"`
+
+	// Level Left out, the access ends.
+	Level *SecretAccessChangeLevel `json:"level,omitempty"`
+
+	// Principal An email address or application ID, or a group's name if group is true.
+	Principal string `json:"principal"`
+	Scope     string `json:"scope"`
+}
+
+// SecretAccessChangeLevel Left out, the access ends.
+type SecretAccessChangeLevel string
 
 // SecretScope defines model for SecretScope.
 type SecretScope struct {
@@ -1514,6 +1558,11 @@ type FindSavedQueriesParams struct {
 // FindSavedQueriesParamsScope defines parameters for FindSavedQueries.
 type FindSavedQueriesParamsScope string
 
+// GetSecretScopeParams defines parameters for GetSecretScope.
+type GetSecretScopeParams struct {
+	Name string `form:"name" json:"name"`
+}
+
 // StopSharingParams defines parameters for StopSharing.
 type StopSharingParams struct {
 	// UserName Name one person, group or service account.
@@ -1604,6 +1653,12 @@ type AddSavedQueryJSONRequestBody = NewSavedQuery
 
 // SaveSavedQueryJSONRequestBody defines body for SaveSavedQuery for application/json ContentType.
 type SaveSavedQueryJSONRequestBody = SavedQueryChange
+
+// SetSecretAccessJSONRequestBody defines body for SetSecretAccess for application/json ContentType.
+type SetSecretAccessJSONRequestBody = SecretAccessChange
+
+// AddSecretJSONRequestBody defines body for AddSecret for application/json ContentType.
+type AddSecretJSONRequestBody = NewSecret
 
 // SignInJSONRequestBody defines body for SignIn for application/json ContentType.
 type SignInJSONRequestBody = SignInDetails

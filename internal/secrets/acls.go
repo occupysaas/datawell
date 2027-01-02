@@ -28,17 +28,43 @@ func rowACL(row pgx.CollectableRow) (out compatible.WorkspaceAclItem, err error)
 }
 
 // principal finds the one that a name means: a person first, then a service account, then
-// a group. Until tx ends, nobody can remove the account.
+// a group.
 func principal(ctx context.Context, tx pgx.Tx, name string) (user, group *int64, err error) {
-	err = tx.QueryRow(ctx, `SELECT user_id FROM users WHERE NOT removed AND (email_matches(email, $1) OR application_id::text = lower($1))
-		ORDER BY email IS NULL LIMIT 1 FOR SHARE`, name).Scan(&user)
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = tx.QueryRow(ctx, "SELECT group_id FROM groups g WHERE lower(group_name(g)) = lower($1)", name).Scan(&group)
+	if user, err = account(ctx, tx, name); errors.Is(err, noPrincipal) {
+		group, err = groupNamed(ctx, tx, name)
 	}
+	return user, group, err
+}
+
+// account finds a person or service account, which nobody can remove until tx ends.
+func account(ctx context.Context, tx pgx.Tx, name string) (id *int64, err error) {
+	err = tx.QueryRow(ctx, `SELECT user_id FROM users WHERE NOT removed AND (email_matches(email, $1) OR application_id::text = lower($1))
+		ORDER BY email IS NULL LIMIT 1 FOR SHARE`, name).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = noPrincipal
 	}
-	return user, group, err
+	return id, err
+}
+
+func groupNamed(ctx context.Context, tx pgx.Tx, name string) (id *int64, err error) {
+	err = tx.QueryRow(ctx, "SELECT group_id FROM groups g WHERE lower(group_name(g)) = lower($1)", name).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = noPrincipal
+	}
+	return id, err
+}
+
+// grant gives one of both the level, in place of what it had.
+func grant(ctx context.Context, tx pgx.Tx, scope int64, level string, user, group *int64) error {
+	_, err := tx.Exec(ctx, `INSERT INTO object_grants (kind, id, level, user_id, group_id) VALUES ($1, $2::bigint::text, $3, $4, $5)
+		ON CONFLICT (kind, id, user_id, group_id) DO UPDATE SET level = excluded.level`, kind, scope, level, user, group)
+	return err
+}
+
+// ungrant takes away what one of both has of its own, and says whether that was anything.
+func ungrant(ctx context.Context, tx pgx.Tx, scope int64, user, group *int64) (bool, error) {
+	gone, err := tx.Exec(ctx, "DELETE FROM object_grants WHERE kind = $1 AND id = $2::bigint::text AND (user_id = $3 OR group_id = $4)", kind, scope, user, group)
+	return gone.RowsAffected() > 0, err
 }
 
 func (s *Service) acls(w http.ResponseWriter, r *http.Request, u auth.User) error {
@@ -110,9 +136,7 @@ func (s *Service) share(w http.ResponseWriter, r *http.Request, u auth.User) err
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO object_grants (kind, id, level, user_id, group_id) VALUES ($1, $2::bigint::text, $3, $4, $5)
-			ON CONFLICT (kind, id, user_id, group_id) DO UPDATE SET level = excluded.level`, kind, id, string(in.Permission), user, group)
-		return err
+		return grant(ctx, tx, id, string(in.Permission), user, group)
 	}))
 }
 
@@ -131,8 +155,8 @@ func (s *Service) unshare(w http.ResponseWriter, r *http.Request, u auth.User) e
 		if err != nil {
 			return err
 		}
-		gone, err := tx.Exec(ctx, "DELETE FROM object_grants WHERE kind = $1 AND id = $2::bigint::text AND (user_id = $3 OR group_id = $4)", kind, id, user, group)
-		if err == nil && gone.RowsAffected() == 0 {
+		had, err := ungrant(ctx, tx, id, user, group)
+		if err == nil && !had {
 			return noACL
 		}
 		return err

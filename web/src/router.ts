@@ -37,7 +37,7 @@ export const router = createRouter({
     { path: '/catalog/:open(open)?', meta: { title: 'nav.catalog' }, component: () => import('./catalog/CatalogPage.vue') },
     { path: '/jobs/:id?/:tab(runs|steps|settings|access)?', meta: { title: 'nav.jobs' }, component: () => import('./jobs/JobsPage.vue') },
     { path: '/jobs/:id/runs/:run', meta: { title: 'nav.jobs' }, component: () => import('./jobs/RunPage.vue') },
-    { path: '/secrets/:scope?', meta: { title: 'secrets.title' }, component: () => import('./secrets/SecretsPage.vue') },
+    { path: '/secrets', meta: { title: 'secrets.title' }, component: () => import('./secrets/SecretsPage.vue') },
     { path: '/account', meta: { title: 'account.title', dialog: 'account' }, component: HomePage },
     { path: `/administration/:tab(${adminTabs.join('|')})?`, meta: { title: 'admin.title', dialog: 'administration' }, component: HomePage },
     { path: '/forgotten-password', meta: { title: 'signIn.forgotten', public: true }, component: () => import('./pages/ForgottenPasswordPage.vue') },

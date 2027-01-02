@@ -41,7 +41,7 @@ async function save() {
 <template>
   <AppDialog :open="true" :busy="busy" :title="t('secrets.newScope')" :dirty="!!name" @update:open="emit('close')">
     <form id="scope" novalidate @submit.prevent="save">
-      <FormField :label="t('field.name')" :hint="t('secrets.private')" :error="problem ? t(problem, { signs: '. _ - @' }) : ''"><TextInput v-model="name" dir="ltr" autocomplete="off" /></FormField>
+      <FormField :label="t('field.name')" :hint="t('secrets.private')" :error="problem ? t(problem, { signs: '. _ - @' }) : ''"><TextInput v-model="name" :readonly="busy" dir="ltr" autocomplete="off" /></FormField>
       <p role="alert" class="font-bold text-accent">{{ failed ? t('error.save') : '' }}</p>
     </form>
     <template #footer="{ close }">

@@ -4284,13 +4284,13 @@
         "x-source": "DataWell's own operation"
       }
     },
-    "/datawell/1/secrets/{scope}": {
+    "/datawell/1/secrets/scope": {
       "get": {
         "operationId": "getSecretScope",
         "parameters": [
           {
-            "name": "scope",
-            "in": "path",
+            "name": "name",
+            "in": "query",
             "required": true,
             "schema": {
               "type": "string"
@@ -4320,6 +4320,158 @@
           },
           "404": {
             "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-source": "DataWell's own operation"
+      }
+    },
+    "/datawell/1/secrets/secret": {
+      "post": {
+        "operationId": "addSecret",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewSecret"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "It is saved. 409 means that the scope has one with this name, which stays as it is."
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-source": "DataWell's own operation"
+      }
+    },
+    "/datawell/1/secrets/access": {
+      "put": {
+        "operationId": "setSecretAccess",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SecretAccessChange"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "It is changed. 409 means that the person who asks could no longer manage the scope, so nothing changed."
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
             "content": {
               "application/json": {
                 "schema": {
@@ -6721,6 +6873,7 @@
           "principal",
           "name",
           "everyone",
+          "group",
           "level"
         ],
         "properties": {
@@ -6741,6 +6894,57 @@
               "WRITE",
               "MANAGE"
             ]
+          },
+          "group": {
+            "type": "boolean"
+          }
+        }
+      },
+      "NewSecret": {
+        "type": "object",
+        "required": [
+          "scope",
+          "key",
+          "value"
+        ],
+        "properties": {
+          "scope": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        }
+      },
+      "SecretAccessChange": {
+        "type": "object",
+        "required": [
+          "scope",
+          "principal",
+          "group"
+        ],
+        "properties": {
+          "scope": {
+            "type": "string"
+          },
+          "principal": {
+            "type": "string",
+            "description": "An email address or application ID, or a group's name if group is true."
+          },
+          "group": {
+            "type": "boolean"
+          },
+          "level": {
+            "type": "string",
+            "enum": [
+              "READ",
+              "WRITE",
+              "MANAGE"
+            ],
+            "description": "Left out, the access ends."
           }
         }
       }
