@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/occupysaas/datawell/internal/httpapi"
@@ -88,7 +89,7 @@ func (p *Python) conceal(value []byte) bool {
 	size, fresh := p.size, []string{}
 	for _, word := range disguises(value) {
 		if !p.secrets[word] {
-			fresh = append(fresh, word)
+			fresh = append(fresh, strings.Clone(word)) // it is a piece of a text that can be much longer
 			size += len(word)
 		}
 	}

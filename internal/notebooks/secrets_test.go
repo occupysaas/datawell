@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -292,4 +293,25 @@ func TestWhoseSecretsACellGets(t *testing.T) {
 			t.Errorf("a step with somebody else's: %q", got)
 		}
 	}
+}
+
+// Secrets that are nearly the same need little room, also for what they were cut from.
+func TestAlikeSecretsNeedLittleMemory(t *testing.T) { // alone, because it looks at the whole memory
+	p := &Python{}
+	room := func() uint64 {
+		var m runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&m)
+		return m.HeapAlloc
+	}
+	before := room()
+	for i := range 100 {
+		if !p.conceal([]byte(fmt.Sprintf("%08d", i) + strings.Repeat("A", 128<<10-8))) {
+			t.Fatalf("no room for %d", i)
+		}
+	}
+	if after := room(); after > before+64<<20 {
+		t.Errorf("they take %d MiB", (after-before)>>20)
+	}
+	runtime.KeepAlive(p)
 }
