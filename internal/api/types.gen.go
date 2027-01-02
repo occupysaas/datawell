@@ -49,6 +49,138 @@ func (e EmailSettingsSignIn) Valid() bool {
 	}
 }
 
+// Defines values for JobRunDetailsTrigger.
+const (
+	JobRunDetailsTriggerONETIME  JobRunDetailsTrigger = "ONE_TIME"
+	JobRunDetailsTriggerPERIODIC JobRunDetailsTrigger = "PERIODIC"
+)
+
+// Valid indicates whether the value is a known member of the JobRunDetailsTrigger enum.
+func (e JobRunDetailsTrigger) Valid() bool {
+	switch e {
+	case JobRunDetailsTriggerONETIME:
+		return true
+	case JobRunDetailsTriggerPERIODIC:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for JobRunSummaryTrigger.
+const (
+	JobRunSummaryTriggerONETIME  JobRunSummaryTrigger = "ONE_TIME"
+	JobRunSummaryTriggerPERIODIC JobRunSummaryTrigger = "PERIODIC"
+)
+
+// Valid indicates whether the value is a known member of the JobRunSummaryTrigger enum.
+func (e JobRunSummaryTrigger) Valid() bool {
+	switch e {
+	case JobRunSummaryTriggerONETIME:
+		return true
+	case JobRunSummaryTriggerPERIODIC:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for JobSourceKind.
+const (
+	JobSourceKindEmpty     JobSourceKind = ""
+	JobSourceKindFiles     JobSourceKind = "files"
+	JobSourceKindNotebooks JobSourceKind = "notebooks"
+	JobSourceKindQueries   JobSourceKind = "queries"
+)
+
+// Valid indicates whether the value is a known member of the JobSourceKind enum.
+func (e JobSourceKind) Valid() bool {
+	switch e {
+	case JobSourceKindEmpty:
+		return true
+	case JobSourceKindFiles:
+		return true
+	case JobSourceKindNotebooks:
+		return true
+	case JobSourceKindQueries:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for JobSourceProblem.
+const (
+	JobSourceProblemChanged  JobSourceProblem = "changed"
+	JobSourceProblemEmpty    JobSourceProblem = ""
+	JobSourceProblemMissing  JobSourceProblem = "missing"
+	JobSourceProblemReplaced JobSourceProblem = "replaced"
+)
+
+// Valid indicates whether the value is a known member of the JobSourceProblem enum.
+func (e JobSourceProblem) Valid() bool {
+	switch e {
+	case JobSourceProblemChanged:
+		return true
+	case JobSourceProblemEmpty:
+		return true
+	case JobSourceProblemMissing:
+		return true
+	case JobSourceProblemReplaced:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for JobStepKind.
+const (
+	JobStepKindNotebook JobStepKind = "notebook"
+	JobStepKindPython   JobStepKind = "python"
+	JobStepKindQuery    JobStepKind = "query"
+	JobStepKindSql      JobStepKind = "sql"
+)
+
+// Valid indicates whether the value is a known member of the JobStepKind enum.
+func (e JobStepKind) Valid() bool {
+	switch e {
+	case JobStepKindNotebook:
+		return true
+	case JobStepKindPython:
+		return true
+	case JobStepKindQuery:
+		return true
+	case JobStepKindSql:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for JobSummaryAttention.
+const (
+	JobSummaryAttentionAccount  JobSummaryAttention = "account"
+	JobSummaryAttentionChanged  JobSummaryAttention = "changed"
+	JobSummaryAttentionEmpty    JobSummaryAttention = ""
+	JobSummaryAttentionSchedule JobSummaryAttention = "schedule"
+)
+
+// Valid indicates whether the value is a known member of the JobSummaryAttention enum.
+func (e JobSummaryAttention) Valid() bool {
+	switch e {
+	case JobSummaryAttentionAccount:
+		return true
+	case JobSummaryAttentionChanged:
+		return true
+	case JobSummaryAttentionEmpty:
+		return true
+	case JobSummaryAttentionSchedule:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for NotebookCellsCellsLanguage.
 const (
 	NotebookCellsCellsLanguagePYTHON NotebookCellsCellsLanguage = "PYTHON"
@@ -444,6 +576,181 @@ type Invitation struct {
 	Name          string `json:"name"`
 }
 
+// JobChange defines model for JobChange.
+type JobChange struct {
+	// Remove As fields_to_remove of jobs/update.
+	Remove *[]string `json:"remove,omitempty"`
+
+	// Set As new_settings of jobs/update.
+	Set          *map[string]any `json:"set,omitempty"`
+	SourcesState *string         `json:"sources_state,omitempty"`
+	State        string          `json:"state"`
+
+	// TakeOver The job runs as this person from now on, or as the run_as that is set. This confirms all that it runs.
+	TakeOver *bool `json:"take_over,omitempty"`
+}
+
+// JobConfirmation defines model for JobConfirmation.
+type JobConfirmation struct {
+	ObjectId string `json:"object_id"`
+	TaskKey  string `json:"task_key"`
+	Version  int    `json:"version"`
+}
+
+// JobDetails defines model for JobDetails.
+type JobDetails struct {
+	Account       string    `json:"account"`
+	AccountActive bool      `json:"account_active"`
+	Created       time.Time `json:"created"`
+	Creator       string    `json:"creator"`
+
+	// Decides Whether the person may change what the job does.
+	Decides bool       `json:"decides"`
+	JobId   int64      `json:"job_id"`
+	Level   string     `json:"level"`
+	Name    string     `json:"name"`
+	Next    *time.Time `json:"next,omitempty"`
+
+	// Service Whether the account is a service account.
+	Service bool `json:"service"`
+
+	// Settings As jobs/get gives them.
+	Settings map[string]any `json:"settings"`
+	Sources  []JobSource    `json:"sources"`
+
+	// SourcesState Names these versions. Send it back to take the job over.
+	SourcesState string `json:"sources_state"`
+
+	// State Names these settings. Send it back to save.
+	State string `json:"state"`
+}
+
+// JobList defines model for JobList.
+type JobList struct {
+	Jobs  []JobSummary `json:"jobs"`
+	Total int          `json:"total"`
+}
+
+// JobRunDetails defines model for JobRunDetails.
+type JobRunDetails struct {
+	Account      string            `json:"account"`
+	Due          *time.Time        `json:"due,omitempty"`
+	Ended        *time.Time        `json:"ended,omitempty"`
+	JobId        int64             `json:"job_id"`
+	LatestRepair int64             `json:"latest_repair"`
+	Level        string            `json:"level"`
+	Message      string            `json:"message"`
+	Name         string            `json:"name"`
+	Parameters   []JobRunParameter `json:"parameters"`
+	RunId        int64             `json:"run_id"`
+	Started      time.Time         `json:"started"`
+	State        string            `json:"state"`
+	Steps        []JobStep         `json:"steps"`
+
+	// Submitted Whether a program sent it without a job.
+	Submitted bool `json:"submitted"`
+
+	// Trigger PERIODIC if its schedule started it.
+	Trigger JobRunDetailsTrigger `json:"trigger"`
+}
+
+// JobRunDetailsTrigger PERIODIC if its schedule started it.
+type JobRunDetailsTrigger string
+
+// JobRunList defines model for JobRunList.
+type JobRunList struct {
+	Runs  []JobRunSummary `json:"runs"`
+	Total int             `json:"total"`
+}
+
+// JobRunParameter defines model for JobRunParameter.
+type JobRunParameter struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+// JobRunSummary defines model for JobRunSummary.
+type JobRunSummary struct {
+	Due   *time.Time `json:"due,omitempty"`
+	Ended *time.Time `json:"ended,omitempty"`
+
+	// Failed Of the steps that still failed after all repairs, the one that did first.
+	Failed  *string   `json:"failed,omitempty"`
+	Message string    `json:"message"`
+	RunId   int64     `json:"run_id"`
+	Started time.Time `json:"started"`
+
+	// State The result of a run that ended, or its phase.
+	State string `json:"state"`
+
+	// Trigger PERIODIC if its schedule started it.
+	Trigger JobRunSummaryTrigger `json:"trigger"`
+}
+
+// JobRunSummaryTrigger PERIODIC if its schedule started it.
+type JobRunSummaryTrigger string
+
+// JobSource defines model for JobSource.
+type JobSource struct {
+	At *time.Time `json:"at,omitempty"`
+	By *string    `json:"by,omitempty"`
+
+	// Kind Empty if nothing was found.
+	Kind JobSourceKind `json:"kind"`
+
+	// Label Its path, or the name of a query if the person may see that.
+	Label    string `json:"label"`
+	ObjectId string `json:"object_id"`
+
+	// Problem Why the next run stops here.
+	Problem JobSourceProblem `json:"problem"`
+	TaskKey string           `json:"task_key"`
+	Version int              `json:"version"`
+}
+
+// JobSourceKind Empty if nothing was found.
+type JobSourceKind string
+
+// JobSourceProblem Why the next run stops here.
+type JobSourceProblem string
+
+// JobStep defines model for JobStep.
+type JobStep struct {
+	DependsOn []string `json:"depends_on"`
+
+	// Kind sql is a file.
+	Kind    JobStepKind `json:"kind"`
+	Label   *string     `json:"label,omitempty"`
+	RunIf   *string     `json:"run_if,omitempty"`
+	TaskKey string      `json:"task_key"`
+
+	// Tries The latest 20, oldest first. Empty if it hasn't got that far.
+	Tries []JobTry `json:"tries"`
+}
+
+// JobStepKind sql is a file.
+type JobStepKind string
+
+// JobSummary defines model for JobSummary.
+type JobSummary struct {
+	// Account Whose access its runs use.
+	Account string `json:"account"`
+
+	// Attention Why it needs someone: its account is turned off, someone else changed or removed what it runs, or its schedule starts it no more. This doesn't notice that a path leads to something else by now. The job itself does.
+	Attention JobSummaryAttention `json:"attention"`
+	JobId     int64               `json:"job_id"`
+	Last      *JobRunSummary      `json:"last,omitempty"`
+
+	// Level What the person may do: CAN_VIEW, CAN_MANAGE_RUN, CAN_MANAGE or IS_OWNER.
+	Level  string     `json:"level"`
+	Name   string     `json:"name"`
+	Next   *time.Time `json:"next,omitempty"`
+	Paused bool       `json:"paused"`
+}
+
+// JobSummaryAttention Why it needs someone: its account is turned off, someone else changed or removed what it runs, or its schedule starts it no more. This doesn't notice that a path leads to something else by now. The job itself does.
+type JobSummaryAttention string
+
 // JobTimes defines model for JobTimes.
 type JobTimes struct {
 	// Next Up to five times, in the schedule's time zone.
@@ -452,6 +759,23 @@ type JobTimes struct {
 
 	// Problem Why the schedule doesn't work any more.
 	Problem *string `json:"problem,omitempty"`
+}
+
+// JobTiming defines model for JobTiming.
+type JobTiming struct {
+	Schedule *map[string]any `json:"schedule,omitempty"`
+	Trigger  *map[string]any `json:"trigger,omitempty"`
+}
+
+// JobTry defines model for JobTry.
+type JobTry struct {
+	Attempt int        `json:"attempt"`
+	Ended   *time.Time `json:"ended,omitempty"`
+	Message string     `json:"message"`
+	Repair  int64      `json:"repair"`
+	Started *time.Time `json:"started,omitempty"`
+	State   string     `json:"state"`
+	StepId  int64      `json:"step_id"`
 }
 
 // LibrarySettings defines model for LibrarySettings.
@@ -848,6 +1172,18 @@ type SignedOut struct {
 	Url string `json:"url"`
 }
 
+// StepCell defines model for StepCell.
+type StepCell struct {
+	Cell    int              `json:"cell"`
+	Outputs []NotebookOutput `json:"outputs"`
+}
+
+// StepOutputs defines model for StepOutputs.
+type StepOutputs struct {
+	Cells []StepCell `json:"cells"`
+	More  bool       `json:"more"`
+}
+
 // User defines model for User.
 type User struct {
 	Active      bool   `json:"active"`
@@ -949,6 +1285,31 @@ type ListGroupMembersParams struct {
 	MaxResults *int    `form:"maxResults,omitempty" json:"maxResults,omitempty"`
 }
 
+// ListJobPagesParams defines parameters for ListJobPages.
+type ListJobPagesParams struct {
+	Name  *string `form:"name,omitempty" json:"name,omitempty"`
+	Start *int    `form:"start,omitempty" json:"start,omitempty"`
+}
+
+// ListStepOutputsParams defines parameters for ListStepOutputs.
+type ListStepOutputsParams struct {
+	After *int `form:"after,omitempty" json:"after,omitempty"`
+}
+
+// GetJobPageParams defines parameters for GetJobPage.
+type GetJobPageParams struct {
+	// TakeOver Shows what the job would run for this person, for taking it over.
+	TakeOver *bool `form:"take_over,omitempty" json:"take_over,omitempty"`
+
+	// Service The same for a service account, by its application ID.
+	Service *string `form:"service,omitempty" json:"service,omitempty"`
+}
+
+// ListJobRunsParams defines parameters for ListJobRuns.
+type ListJobRunsParams struct {
+	Start *int `form:"start,omitempty" json:"start,omitempty"`
+}
+
 // SetLanguageJSONBody defines body for SetLanguage for application/json ContentType.
 type SetLanguageJSONBody = string
 
@@ -1021,6 +1382,15 @@ type CreateGroupJSONRequestBody = GroupChange
 
 // RenameGroupJSONRequestBody defines body for RenameGroup for application/json ContentType.
 type RenameGroupJSONRequestBody = GroupChange
+
+// PreviewJobTimesJSONRequestBody defines body for PreviewJobTimes for application/json ContentType.
+type PreviewJobTimesJSONRequestBody = JobTiming
+
+// SaveJobJSONRequestBody defines body for SaveJob for application/json ContentType.
+type SaveJobJSONRequestBody = JobChange
+
+// ConfirmJobSourceJSONRequestBody defines body for ConfirmJobSource for application/json ContentType.
+type ConfirmJobSourceJSONRequestBody = JobConfirmation
 
 // SetLanguageJSONRequestBody defines body for SetLanguage for application/json ContentType.
 type SetLanguageJSONRequestBody = SetLanguageJSONBody

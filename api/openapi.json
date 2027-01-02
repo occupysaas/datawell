@@ -3556,6 +3556,546 @@
           }
         }
       }
+    },
+    "/datawell/1/jobs": {
+      "get": {
+        "operationId": "listJobPages",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "start",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The jobs that the person may see, by name.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-source": "DataWell's own operation"
+      }
+    },
+    "/datawell/1/jobs/{id}": {
+      "get": {
+        "operationId": "getJobPage",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "take_over",
+            "in": "query",
+            "required": false,
+            "description": "Shows what the job would run for this person, for taking it over.",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "service",
+            "in": "query",
+            "required": false,
+            "description": "The same for a service account, by its application ID.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A job with what the person may do with it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-source": "DataWell's own operation"
+      },
+      "put": {
+        "operationId": "saveJob",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Saved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-source": "DataWell's own operation",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JobChange"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/datawell/1/jobs/{id}/confirm": {
+      "post": {
+        "operationId": "confirmJobSource",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Confirmed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-source": "DataWell's own operation",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JobConfirmation"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/datawell/1/jobs/{id}/runs": {
+      "get": {
+        "operationId": "listJobRuns",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "start",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The job's runs, newest first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobRunList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-source": "DataWell's own operation"
+      }
+    },
+    "/datawell/1/jobs/runs/{id}/details": {
+      "get": {
+        "operationId": "getJobRun",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A run with its steps and tries.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobRunDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-source": "DataWell's own operation"
+      }
+    },
+    "/datawell/1/jobs/runs/{id}/steps/{step}/outputs": {
+      "get": {
+        "operationId": "listStepOutputs",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "step",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What a try of a step showed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepOutputs"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-source": "DataWell's own operation"
+      }
+    },
+    "/datawell/1/jobs/times": {
+      "post": {
+        "operationId": "previewJobTimes",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "When a schedule would start a job.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobTimes"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-source": "DataWell's own operation",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JobTiming"
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -5252,6 +5792,540 @@
           "problem": {
             "description": "Why the schedule doesn't work any more.",
             "type": "string"
+          }
+        }
+      },
+      "JobSummary": {
+        "type": "object",
+        "required": [
+          "job_id",
+          "name",
+          "account",
+          "paused",
+          "attention",
+          "level"
+        ],
+        "properties": {
+          "job_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "account": {
+            "type": "string",
+            "description": "Whose access its runs use."
+          },
+          "paused": {
+            "type": "boolean"
+          },
+          "next": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "attention": {
+            "type": "string",
+            "enum": [
+              "",
+              "account",
+              "changed",
+              "schedule"
+            ],
+            "description": "Why it needs someone: its account is turned off, someone else changed or removed what it runs, or its schedule starts it no more. This doesn't notice that a path leads to something else by now. The job itself does."
+          },
+          "level": {
+            "type": "string",
+            "description": "What the person may do: CAN_VIEW, CAN_MANAGE_RUN, CAN_MANAGE or IS_OWNER."
+          },
+          "last": {
+            "$ref": "#/components/schemas/JobRunSummary"
+          }
+        }
+      },
+      "JobList": {
+        "type": "object",
+        "required": [
+          "jobs",
+          "total"
+        ],
+        "properties": {
+          "jobs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JobSummary"
+            }
+          },
+          "total": {
+            "type": "integer"
+          }
+        }
+      },
+      "JobRunSummary": {
+        "type": "object",
+        "required": [
+          "run_id",
+          "state",
+          "message",
+          "trigger",
+          "started"
+        ],
+        "properties": {
+          "run_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "state": {
+            "type": "string",
+            "description": "The result of a run that ended, or its phase."
+          },
+          "message": {
+            "type": "string"
+          },
+          "trigger": {
+            "type": "string",
+            "enum": [
+              "ONE_TIME",
+              "PERIODIC"
+            ],
+            "description": "PERIODIC if its schedule started it."
+          },
+          "due": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "started": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "ended": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "failed": {
+            "type": "string",
+            "description": "Of the steps that still failed after all repairs, the one that did first."
+          }
+        }
+      },
+      "JobRunList": {
+        "type": "object",
+        "required": [
+          "runs",
+          "total"
+        ],
+        "properties": {
+          "runs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JobRunSummary"
+            }
+          },
+          "total": {
+            "type": "integer"
+          }
+        }
+      },
+      "JobSource": {
+        "type": "object",
+        "required": [
+          "task_key",
+          "kind",
+          "object_id",
+          "label",
+          "version",
+          "problem"
+        ],
+        "properties": {
+          "task_key": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "",
+              "notebooks",
+              "files",
+              "queries"
+            ],
+            "description": "Empty if nothing was found."
+          },
+          "object_id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string",
+            "description": "Its path, or the name of a query if the person may see that."
+          },
+          "version": {
+            "type": "integer"
+          },
+          "problem": {
+            "type": "string",
+            "enum": [
+              "",
+              "missing",
+              "replaced",
+              "changed"
+            ],
+            "description": "Why the next run stops here."
+          },
+          "by": {
+            "type": "string"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "JobDetails": {
+        "type": "object",
+        "required": [
+          "job_id",
+          "state",
+          "name",
+          "account",
+          "service",
+          "account_active",
+          "creator",
+          "created",
+          "level",
+          "decides",
+          "settings",
+          "sources",
+          "sources_state"
+        ],
+        "properties": {
+          "job_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "state": {
+            "type": "string",
+            "description": "Names these settings. Send it back to save."
+          },
+          "name": {
+            "type": "string"
+          },
+          "account": {
+            "type": "string"
+          },
+          "service": {
+            "type": "boolean",
+            "description": "Whether the account is a service account."
+          },
+          "account_active": {
+            "type": "boolean"
+          },
+          "creator": {
+            "type": "string"
+          },
+          "created": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "level": {
+            "type": "string"
+          },
+          "decides": {
+            "type": "boolean",
+            "description": "Whether the person may change what the job does."
+          },
+          "settings": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "As jobs/get gives them."
+          },
+          "next": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JobSource"
+            }
+          },
+          "sources_state": {
+            "type": "string",
+            "description": "Names these versions. Send it back to take the job over."
+          }
+        }
+      },
+      "JobChange": {
+        "type": "object",
+        "required": [
+          "state"
+        ],
+        "properties": {
+          "state": {
+            "type": "string"
+          },
+          "set": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "As new_settings of jobs/update."
+          },
+          "remove": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "As fields_to_remove of jobs/update."
+          },
+          "take_over": {
+            "type": "boolean",
+            "description": "The job runs as this person from now on, or as the run_as that is set. This confirms all that it runs."
+          },
+          "sources_state": {
+            "type": "string"
+          }
+        }
+      },
+      "JobConfirmation": {
+        "type": "object",
+        "required": [
+          "task_key",
+          "object_id",
+          "version"
+        ],
+        "properties": {
+          "task_key": {
+            "type": "string"
+          },
+          "object_id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          }
+        }
+      },
+      "JobTry": {
+        "type": "object",
+        "required": [
+          "step_id",
+          "attempt",
+          "repair",
+          "state",
+          "message"
+        ],
+        "properties": {
+          "step_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "attempt": {
+            "type": "integer"
+          },
+          "repair": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "state": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "started": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "ended": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "JobStep": {
+        "type": "object",
+        "required": [
+          "task_key",
+          "kind",
+          "depends_on",
+          "tries"
+        ],
+        "properties": {
+          "task_key": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "notebook",
+              "python",
+              "query",
+              "sql"
+            ],
+            "description": "sql is a file."
+          },
+          "label": {
+            "type": "string"
+          },
+          "depends_on": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "run_if": {
+            "type": "string"
+          },
+          "tries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JobTry"
+            },
+            "description": "The latest 20, oldest first. Empty if it hasn't got that far."
+          }
+        }
+      },
+      "JobRunDetails": {
+        "type": "object",
+        "required": [
+          "run_id",
+          "job_id",
+          "name",
+          "state",
+          "message",
+          "trigger",
+          "started",
+          "account",
+          "level",
+          "submitted",
+          "latest_repair",
+          "parameters",
+          "steps"
+        ],
+        "properties": {
+          "run_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "job_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "trigger": {
+            "type": "string",
+            "enum": [
+              "ONE_TIME",
+              "PERIODIC"
+            ],
+            "description": "PERIODIC if its schedule started it."
+          },
+          "due": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "started": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "ended": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "account": {
+            "type": "string"
+          },
+          "level": {
+            "type": "string"
+          },
+          "submitted": {
+            "type": "boolean",
+            "description": "Whether a program sent it without a job."
+          },
+          "latest_repair": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "parameters": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JobRunParameter"
+            }
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JobStep"
+            }
+          }
+        }
+      },
+      "JobRunParameter": {
+        "type": "object",
+        "required": [
+          "name",
+          "value"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        }
+      },
+      "StepCell": {
+        "type": "object",
+        "required": [
+          "cell",
+          "outputs"
+        ],
+        "properties": {
+          "cell": {
+            "type": "integer"
+          },
+          "outputs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NotebookOutput"
+            }
+          }
+        }
+      },
+      "StepOutputs": {
+        "type": "object",
+        "required": [
+          "cells",
+          "more"
+        ],
+        "properties": {
+          "cells": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StepCell"
+            }
+          },
+          "more": {
+            "type": "boolean"
+          }
+        }
+      },
+      "JobTiming": {
+        "type": "object",
+        "properties": {
+          "schedule": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "trigger": {
+            "type": "object",
+            "additionalProperties": true
           }
         }
       }

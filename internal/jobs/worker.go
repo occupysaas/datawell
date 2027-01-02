@@ -247,28 +247,14 @@ func (r *run) copySources(ctx context.Context, tx pgx.Tx) error {
 		if err := r.allowed(ctx, tx, t, object); err != nil {
 			return err
 		}
-		var same, confirmed bool
-		var by string
-		err := tx.QueryRow(ctx, `SELECT coalesce(s.kind=$3 AND s.object_id=$4,false),
- coalesce(s.version=$5 OR s.content_hash=$6,false),
- coalesce(u.email::text,u.application_id::text,u.display_name,'an unknown author')
- FROM (SELECT 1) x LEFT JOIN job_sources s ON s.job_id=$1 AND s.task_key=$2
- LEFT JOIN users u ON u.user_id=$7`, r.Job, t.Key, src.Kind, object, src.Version, hash, src.SavedBy).Scan(&same, &confirmed, &by)
-		if err != nil {
+		problem, by, err := trust(ctx, tx, r.Job, r.account, t.Key, what{src.Kind, object, src.Version}, hash, src.SavedBy)
+		switch {
+		case err != nil:
 			return err
-		}
-		// A replacement at the same path may also have been saved by this account.
-		if !same {
+		case problem == "replaced":
 			return bad("%s isn't the same object the job confirmed. Save the job again to confirm it.", label)
-		}
-		if !confirmed {
-			allowed, err := decides(ctx, tx, src.SavedBy, r.account)
-			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				return err
-			}
-			if !allowed {
-				return bad("%s was changed by %s. Save the job again to confirm it.", label, by)
-			}
+		case problem != "":
+			return bad("%s was changed by %s. Save the job again to confirm it.", label, by)
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO job_steps(repair,run_id,key,object_id,version,language,content,kind,content_hash,query_defaults) SELECT repair,id,$3,$4,$5,$6,$7,$8,$9,$10 FROM job_runs WHERE id=$1 AND holder=$2`, r.id, r.holder, t.Key, object, src.Version, src.Language, src.Content, src.Kind, hash, base)
 		if err != nil {

@@ -40,6 +40,7 @@ type Service struct {
 func (s *Service) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /datawell/1/jobs/runs/{id}/messages", s.Auth.Require(s.readRun))
 	mux.HandleFunc("GET /datawell/1/jobs/{id}/schedule", s.Auth.Require(s.times))
+	s.pageRoutes(mux)
 	for _, base := range []string{"/api/2.1/jobs/", "/api/2.2/jobs/"} {
 		for _, op := range []string{"run-now", "runs/cancel", "runs/cancel-all", "runs/repair", "runs/delete"} {
 			mux.HandleFunc("POST "+base+op, s.Auth.Require(s.changeRun))
@@ -63,12 +64,12 @@ type job struct {
 	RunAs            int64
 	Account, Creator string // names
 	Service          bool   // whether RunAs is a service account
-	Created          time.Time
+	Created, Changed time.Time
 	Next             *time.Time // when it starts by itself
 }
 
 const selectJobs = `SELECT j.job_id, j.settings, j.run_as, coalesce(a.email::text, a.application_id::text, ''), coalesce(c.email::text, c.application_id::text, ''),
-	a.application_id IS NOT NULL, j.created_at, j.next_at FROM jobs j JOIN users a ON a.user_id = j.run_as JOIN users c ON c.user_id = j.creator WHERE `
+	a.application_id IS NOT NULL, j.created_at, j.changed_at, j.next_at FROM jobs j JOIN users a ON a.user_id = j.run_as JOIN users c ON c.user_id = j.creator WHERE `
 
 func read(ctx context.Context, db access.Querier, where string, args ...any) ([]job, error) {
 	rows, err := db.Query(ctx, selectJobs+where, args...)
@@ -77,7 +78,7 @@ func read(ctx context.Context, db access.Querier, where string, args ...any) ([]
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (j job, err error) {
 		var raw []byte
-		if err := row.Scan(&j.ID, &raw, &j.RunAs, &j.Account, &j.Creator, &j.Service, &j.Created, &j.Next); err != nil {
+		if err := row.Scan(&j.ID, &raw, &j.RunAs, &j.Account, &j.Creator, &j.Service, &j.Created, &j.Changed, &j.Next); err != nil {
 			return j, err
 		}
 		return j, json.Unmarshal(raw, &j.Settings)
@@ -269,7 +270,7 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request, u auth.User) er
 		if err := access.New(ctx, tx, kind, strconv.FormatInt(id, 10), u.ID, in.Access); err != nil {
 			return err
 		}
-		if err := confirm(ctx, tx, id, account, in.settings, true); err != nil {
+		if err := confirm(ctx, tx, id, account, in.settings, true, nil); err != nil {
 			return err
 		}
 		if submit {
@@ -386,7 +387,8 @@ func tell(ctx context.Context, tx pgx.Tx, s settings) error {
 }
 
 // save gives a job new settings. whole says that they came complete, which taking over needs.
-func (s *Service) save(ctx context.Context, tx pgx.Tx, u auth.User, j job, next settings, whole bool) error {
+// before is for confirm.
+func (s *Service) save(ctx context.Context, tx pgx.Tx, u auth.User, j job, next settings, whole bool, before []task) error {
 	if err := next.check(); err != nil {
 		return err
 	}
@@ -429,7 +431,7 @@ func (s *Service) save(ctx context.Context, tx pgx.Tx, u auth.User, j job, next 
 	if !may {
 		return nil
 	}
-	return confirm(ctx, tx, j.ID, account, next, moves || changes)
+	return confirm(ctx, tx, j.ID, account, next, moves || changes, before)
 }
 
 func (s *Service) reset(w http.ResponseWriter, r *http.Request, u auth.User) error {
@@ -448,7 +450,7 @@ func (s *Service) reset(w http.ResponseWriter, r *http.Request, u auth.User) err
 		if in.Settings == nil {
 			return bad("new_settings is missing.")
 		}
-		return s.save(r.Context(), tx, u, j, *in.Settings, true)
+		return s.save(r.Context(), tx, u, j, *in.Settings, true, nil)
 	}); err != nil {
 		return err
 	}
@@ -477,7 +479,7 @@ func (s *Service) update(w http.ResponseWriter, r *http.Request, u auth.User) er
 		if err != nil {
 			return err
 		}
-		return s.save(r.Context(), tx, u, j, next, false)
+		return s.save(r.Context(), tx, u, j, next, false, nil)
 	}); err != nil {
 		return err
 	}
