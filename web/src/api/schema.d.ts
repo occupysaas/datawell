@@ -1610,10 +1610,10 @@ export interface components {
             principal: string;
             group: boolean;
             /**
-             * @description Left out, the access ends.
+             * @description NONE ends the access.
              * @enum {string}
              */
-            level?: "READ" | "WRITE" | "MANAGE";
+            level: "NONE" | "READ" | "WRITE" | "MANAGE";
         };
     };
     responses: never;

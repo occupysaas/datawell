@@ -124,12 +124,13 @@ func (s *Service) setAccess(w http.ResponseWriter, r *http.Request, u auth.User)
 		if err != nil {
 			return err
 		}
-		if in.Level == nil {
+		switch in.Level {
+		case "NONE":
 			_, err = ungrant(ctx, tx, id, user, group)
-		} else if !in.Level.Valid() {
-			return bad("level is READ, WRITE or MANAGE.")
-		} else {
-			err = grant(ctx, tx, id, string(*in.Level), user, group)
+		case "READ", "WRITE", "MANAGE":
+			err = grant(ctx, tx, id, string(in.Level), user, group)
+		default: // also if it is missing
+			return bad("level is NONE, READ, WRITE or MANAGE.")
 		}
 		if err != nil {
 			return err

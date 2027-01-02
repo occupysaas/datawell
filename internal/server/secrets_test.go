@@ -331,19 +331,22 @@ func TestChangesOnThePageOfSecrets(t *testing.T) {
 	mei.want(400, "PUT", page+"access", `{"scope":"team","principal":"users","group":false,"level":"READ"}`)
 	mei.want(400, "PUT", page+"access", `{"scope":"team","principal":"mei@example.com","group":true,"level":"READ"}`)
 	mei.want(400, "PUT", page+"access", `{"scope":"team","principal":"users","group":true,"level":"ALL"}`)
+	for _, level := range []string{"", `,"level":null`, `,"level":""`} { // nothing ends by leaving something out
+		mei.want(400, "PUT", page+"access", `{"scope":"team","principal":"mei@example.com","group":false`+level+`}`)
+	}
 	mei.want(404, "PUT", page+"access", `{"scope":"none","principal":"users","group":true,"level":"READ"}`)
 	// Nobody locks themself out, directly or through a group. An administrator can't be.
 	mei.want(409, "PUT", page+"access", `{"scope":"team","principal":"mei@example.com","group":false,"level":"READ"}`)
-	mei.want(409, "PUT", page+"access", `{"scope":"team","principal":"mei@example.com","group":false}`)
+	mei.want(409, "PUT", page+"access", `{"scope":"team","principal":"mei@example.com","group":false,"level":"NONE"}`)
 	mei.want(204, "PUT", page+"access", `{"scope":"team","principal":"users","group":true,"level":"MANAGE"}`)
-	mei.want(204, "PUT", page+"access", `{"scope":"team","principal":"mei@example.com","group":false}`)
-	mei.want(409, "PUT", page+"access", `{"scope":"team","principal":"users","group":true}`)
+	mei.want(204, "PUT", page+"access", `{"scope":"team","principal":"mei@example.com","group":false,"level":"NONE"}`)
+	mei.want(409, "PUT", page+"access", `{"scope":"team","principal":"users","group":true,"level":"NONE"}`)
 	mei.want(409, "PUT", page+"access", `{"scope":"team","principal":"users","group":true,"level":"WRITE"}`)
 	mei.want(200, "GET", secretPath+"acls/list?scope=team", "")
 	ada.want(204, "PUT", page+"access", `{"scope":"team","principal":"users","group":true,"level":"READ"}`)
 	mei.want(403, "PUT", page+"access", `{"scope":"team","principal":"mei@example.com","group":false,"level":"MANAGE"}`)
 	mei.want(403, "POST", page+"secret", `{"scope":"team","key":"other","value":"x"}`)
-	ada.want(204, "PUT", page+"access", `{"scope":"team","principal":"users","group":true}`)
+	ada.want(204, "PUT", page+"access", `{"scope":"team","principal":"users","group":true,"level":"NONE"}`)
 	mei.want(404, "POST", page+"secret", `{"scope":"team","key":"other","value":"x"}`)
 	mei.want(404, "PUT", page+"access", `{"scope":"team","principal":"users","group":true,"level":"READ"}`)
 }

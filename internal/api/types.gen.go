@@ -427,6 +427,7 @@ func (e SecretAccessLevel) Valid() bool {
 // Defines values for SecretAccessChangeLevel.
 const (
 	SecretAccessChangeLevelMANAGE SecretAccessChangeLevel = "MANAGE"
+	SecretAccessChangeLevelNONE   SecretAccessChangeLevel = "NONE"
 	SecretAccessChangeLevelREAD   SecretAccessChangeLevel = "READ"
 	SecretAccessChangeLevelWRITE  SecretAccessChangeLevel = "WRITE"
 )
@@ -435,6 +436,8 @@ const (
 func (e SecretAccessChangeLevel) Valid() bool {
 	switch e {
 	case SecretAccessChangeLevelMANAGE:
+		return true
+	case SecretAccessChangeLevelNONE:
 		return true
 	case SecretAccessChangeLevelREAD:
 		return true
@@ -1238,15 +1241,15 @@ type SecretAccessLevel string
 type SecretAccessChange struct {
 	Group bool `json:"group"`
 
-	// Level Left out, the access ends.
-	Level *SecretAccessChangeLevel `json:"level,omitempty"`
+	// Level NONE ends the access.
+	Level SecretAccessChangeLevel `json:"level"`
 
 	// Principal An email address or application ID, or a group's name if group is true.
 	Principal string `json:"principal"`
 	Scope     string `json:"scope"`
 }
 
-// SecretAccessChangeLevel Left out, the access ends.
+// SecretAccessChangeLevel NONE ends the access.
 type SecretAccessChangeLevel string
 
 // SecretScope defines model for SecretScope.

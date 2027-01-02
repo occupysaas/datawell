@@ -73,15 +73,17 @@ async function saved(what: string) {
   sharing.value = false
   emit('changed')
 }
+let copies = 0
 async function copy(key: string) {
+  const mine = ++copies
   copied.value = ''
   uncopied.value = false
   await nextTick() // so that a second copy is read out too
   try {
     await navigator.clipboard.writeText(code(scope.value!.name, key))
-    copied.value = key
+    if (mine === copies) copied.value = key
   } catch {
-    uncopied.value = true // not allowed
+    if (mine === copies) uncopied.value = true // not allowed
   }
 }
 function ask(what: typeof asking.value) {
@@ -96,10 +98,11 @@ async function remove() {
   failed.value = ''
   try {
     const { response } = key ? await compatible.POST('/api/2.0/secrets/delete', { body: { ...body, key } })
-      : access ? await api.PUT('/datawell/1/secrets/access', { body: { ...body, principal: access.principal, group: access.group } })
+      : access ? await api.PUT('/datawell/1/secrets/access', { body: { ...body, principal: access.principal, group: access.group, level: 'NONE' } })
         : await compatible.POST('/api/2.0/secrets/scopes/delete', { body })
-    // 404: somebody else was faster, which is just as good.
-    if (!response.ok && response.status !== 404) failed.value = response.status === 409 ? 'secrets.lockout' : response.status === 403 ? 'notebooks.refused' : 'error.save'
+    // 404: somebody else was faster, which is just as good. But for access, it is about
+    // the scope, and nothing was taken away.
+    if (!response.ok && (access || response.status !== 404)) failed.value = response.status === 409 ? 'secrets.lockout' : response.status === 403 || response.status === 404 ? 'notebooks.refused' : 'error.save'
     else if (key || access) await saved(key ? 'secrets.deleted' : 'secrets.unshared')
     else {
       asking.value = undefined

@@ -142,6 +142,17 @@ test('who may only use a scope sees no buttons to change it', async ({ page }) =
   await expect(page.getByRole('tab', { name: 'Access' })).toHaveCount(0)
 })
 
+test('access that could not be taken away does not look as if it was', async ({ page }) => {
+  await pretend(page, 'MANAGE')
+  await page.route('**/datawell/1/secrets/access', (route) => route.fulfill({ status: 404, json: {} }))
+  await open(page, '/secrets?scope=scope-0')
+  await page.getByRole('tab', { name: 'Access' }).click()
+  await page.getByRole('button', { name: 'Stop sharing' }).click()
+  await dialog(page).getByRole('button', { name: 'Stop sharing' }).click()
+  await expect(dialog(page).getByRole('alert')).not.toBeEmpty()
+  await expect(page.getByText('This access is removed.')).toHaveCount(0)
+})
+
 test('without the key of the server, the page says what to do', async ({ page }) => {
   await pretend(page, 'MANAGE', false)
   await open(page, '/secrets?scope=scope-0')

@@ -6924,7 +6924,8 @@
         "required": [
           "scope",
           "principal",
-          "group"
+          "group",
+          "level"
         ],
         "properties": {
           "scope": {
@@ -6940,11 +6941,12 @@
           "level": {
             "type": "string",
             "enum": [
+              "NONE",
               "READ",
               "WRITE",
               "MANAGE"
             ],
-            "description": "Left out, the access ends."
+            "description": "NONE ends the access."
           }
         }
       }
