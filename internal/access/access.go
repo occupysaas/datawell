@@ -491,6 +491,9 @@ func (s *Service) levels(w http.ResponseWriter, r *http.Request, u auth.User) er
 }
 
 func permissionObject(ctx context.Context, tx pgx.Tx, person int64, kind, id string) error {
+	if kind == "secret-scopes" { // they have operations of their own, with other levels
+		return missing
+	}
 	if kind == "jobs" {
 		var hidden bool
 		if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM jobs WHERE submitted AND job_id::text=$1)", id).Scan(&hidden); err != nil {
