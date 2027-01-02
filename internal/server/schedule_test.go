@@ -110,6 +110,10 @@ func TestDue(t *testing.T) {
 			s.due()
 			equal(t, "runs too early", s.runs(job), "0")
 			off(job, ago)
+			// The answer has the run that is missing once, and then later ones.
+			for i, v := range mei.want(200, "GET", "/datawell/1/jobs/"+job+"/schedule", "").at("next").([]any) {
+				equal(t, fmt.Sprintf("time %d is later", i), s.one("SELECT ($1::timestamptz>now())::text", v.(string)), strconv.FormatBool(i > 0))
+			}
 			was := s.one("SELECT next_at::text FROM jobs WHERE job_id=$1", job)
 			s.due()
 			s.due()
@@ -121,9 +125,8 @@ func TestDue(t *testing.T) {
 			equal(t, "has a schedule", run["schedule"] != nil, settings == nightly)
 			if settings == often {
 				equal(t, "keeps its rhythm", s.one("SELECT (extract(epoch FROM next_at-$2::timestamptz)::bigint % (7*3600))::text FROM jobs WHERE job_id=$1", job, was), "0")
-				if mei.setting(job).at("trigger_details", 0, "state", "periodic", "next_run_time") == nil {
-					t.Error("jobs/get doesn't say when it starts next")
-				}
+				equal(t, "next_run_time", number(mei.setting(job).at("trigger_details", 0, "state", "periodic", "next_run_time")),
+					s.one("SELECT floor(extract(epoch FROM next_at)*1000)::bigint::text FROM jobs WHERE job_id=$1", job))
 			}
 			// What would have run during a pause isn't made up for.
 			off(job, ago)
@@ -158,7 +161,6 @@ func TestDueAtOnce(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	s.due() // for those that were passed over
 	for _, id := range ids {
 		equal(t, "runs", s.runs(id), "1")
 	}
@@ -180,6 +182,43 @@ func TestDueAtOnce(t *testing.T) {
 	s.exec("DROP TRIGGER fail ON job_runs")
 	s.due()
 	equal(t, "runs once it works", s.runs(ids[0]), "2")
+}
+
+// Jobs that hang or can't start don't keep others from their turn.
+func TestDueBesideOthers(t *testing.T) {
+	t.Parallel()
+	s, _, _, mei, noam := newComputeSite(t)
+	const path = "/Users/mei@example.com/load"
+	mei.notebook(path)
+	noam.notebook("/Users/noam@example.com/load")
+	s.exec("INSERT INTO entitlements (name, user_id) SELECT 'allow-cluster-create', user_id FROM users WHERE email='noam@example.com'")
+	stuck, job := noam.job(`{`+nightly+`,`+steps("/Users/noam@example.com/load")+`}`), mei.job(`{`+nightly+`,`+steps(path)+`}`)
+	// These have no place among the objects, so they never start.
+	s.exec("INSERT INTO jobs(name,settings,run_as,creator,next_at) SELECT 'broken',settings,run_as,creator,now()-interval '1 day' FROM jobs, generate_series(1,150) WHERE job_id=$1", job)
+	s.exec("UPDATE jobs SET next_at=now()-interval '2 days' WHERE job_id=$1", stuck)
+	s.exec("UPDATE jobs SET next_at=now()-interval '1 hour' WHERE job_id=$1", job)
+	hold, err := s.db.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold.Rollback(t.Context())
+	if _, err := hold.Exec(t.Context(), "SELECT FROM users WHERE email='noam@example.com' FOR UPDATE"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- jobs.Due(t.Context(), s.db) }()
+	for s.runs(job) != "1" { // until the limit for all tests, if it never starts
+		time.Sleep(10 * time.Millisecond)
+	}
+	equal(t, "runs of the one that hangs", s.runs(stuck), "0")
+	if err := hold.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	s.due()
+	equal(t, "runs of the one that hung", s.runs(stuck), "1")
 }
 
 func TestSlowerThanItsSchedule(t *testing.T) {

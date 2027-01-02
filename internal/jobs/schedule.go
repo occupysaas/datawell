@@ -2,14 +2,13 @@ package jobs
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/occupysaas/datawell/internal/auth"
 	"github.com/occupysaas/datawell/internal/httpapi"
@@ -60,7 +59,7 @@ func (s *settings) checkTimes() error {
 		if units[p.Unit] == 0 {
 			return bad("unit must be MINUTES, HOURS, DAYS or WEEKS.")
 		}
-		if p.Interval < 1 || p.Interval > mostMinutes || p.every() > mostMinutes*time.Minute {
+		if p.Interval < 1 || p.Interval > int(mostMinutes*time.Minute/units[p.Unit]) {
 			return bad("interval must be at least 1, and no longer than 366 days.")
 		}
 		pause = s.Trigger.Pause
@@ -127,9 +126,10 @@ func plan(ctx context.Context, tx pgx.Tx, id int64, s settings) error {
 	return err
 }
 
-// Due starts the jobs whose time has come. What was missed gives one run.
+// Due starts the jobs whose time has come. What was missed gives one run. One that
+// fails or hangs doesn't keep the others from their turn.
 func Due(ctx context.Context, db *pgxpool.Pool) error {
-	rows, err := db.Query(ctx, "SELECT job_id FROM jobs WHERE next_at<=now() ORDER BY next_at LIMIT 100")
+	rows, err := db.Query(ctx, "SELECT job_id FROM jobs WHERE next_at<=now() ORDER BY next_at")
 	if err != nil {
 		return err
 	}
@@ -137,22 +137,32 @@ func Due(ctx context.Context, db *pgxpool.Pool) error {
 	if err != nil {
 		return err
 	}
-	for _, id := range ids {
-		err := startDue(ctx, db, id)
-		var conflict *pgconn.PgError
-		if errors.As(err, &conflict) && conflict.Code == "40001" {
-			continue // Another server or a person was faster. The next pass looks again.
-		}
-		if err != nil && ctx.Err() == nil {
-			slog.Error("starting a job that is due", "job", id, "error", err)
-		}
+	todo := make(chan int64)
+	var group sync.WaitGroup
+	for range min(len(ids), 4) {
+		group.Go(func() {
+			for id := range todo {
+				limited, cancel := context.WithTimeout(ctx, 10*time.Second)
+				err := startDue(limited, db, id)
+				cancel()
+				if err != nil && ctx.Err() == nil {
+					slog.Error("starting a job that is due", "job", id, "error", err)
+				}
+			}
+		})
 	}
+	for _, id := range ids {
+		todo <- id
+	}
+	close(todo)
+	group.Wait()
 	return ctx.Err()
 }
 
 func startDue(ctx context.Context, db *pgxpool.Pool, id int64) error {
-	return pgx.BeginTxFunc(ctx, db, pgx.TxOptions{IsoLevel: pgx.Serializable}, func(tx pgx.Tx) error {
-		// In the same order as everywhere. Whoever holds it changes the job or starts it.
+	return pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+		// In the same order as everywhere. Whoever holds it changes the job or starts it, and
+		// each later statement sees what they did.
 		tag, err := tx.Exec(ctx, "SELECT FROM objects WHERE kind='jobs' AND id=$1 FOR UPDATE SKIP LOCKED", strconv.FormatInt(id, 10))
 		if err != nil || tag.RowsAffected() == 0 {
 			return err
@@ -185,9 +195,12 @@ func (s *Service) times(w http.ResponseWriter, r *http.Request, u auth.User) err
 		return httpapi.Fail(http.StatusNotFound, "There is no such object, or you may not see it.")
 	}
 	var j job
+	var now time.Time
 	if err := pgx.BeginTxFunc(r.Context(), s.DB, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		j, err = one(r.Context(), tx, u.ID, id, view)
-		return err
+		if j, err = one(r.Context(), tx, u.ID, id, view); err != nil {
+			return err
+		}
+		return tx.QueryRow(r.Context(), "SELECT now()").Scan(&now)
 	}); err != nil {
 		return err
 	}
@@ -208,7 +221,10 @@ func (s *Service) times(w http.ResponseWriter, r *http.Request, u auth.User) err
 	}
 	for at := j.Next; at != nil && out.Problem == "" && len(out.Next) < 5; {
 		out.Next = append(out.Next, at.In(zone))
-		if at, err = j.Settings.next(*at, *at); err != nil {
+		if at.After(now) {
+			now = *at
+		}
+		if at, err = j.Settings.next(*at, now); err != nil {
 			return err
 		}
 	}

@@ -52,6 +52,17 @@ func Tidy(ctx context.Context, s *notebooks.Service) error {
 func Run(ctx context.Context, s *notebooks.Service) {
 	var workers sync.WaitGroup
 	defer workers.Wait()
+	workers.Go(func() {
+		for ctx.Err() == nil {
+			if err := Due(ctx, s.DB); err != nil && ctx.Err() == nil {
+				slog.Error("looking for jobs that are due", "error", err)
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(time.Second):
+			}
+		}
+	})
 	var next time.Time
 	for ctx.Err() == nil {
 		if time.Now().After(next) {
@@ -59,9 +70,6 @@ func Run(ctx context.Context, s *notebooks.Service) {
 				slog.Error("tidying job runs", "error", err)
 			}
 			next = time.Now().Add(time.Hour)
-		}
-		if err := Due(ctx, s.DB); err != nil && ctx.Err() == nil {
-			slog.Error("looking for jobs that are due", "error", err)
 		}
 		rows, err := s.DB.Query(ctx, `SELECT r.id FROM job_runs r JOIN jobs j USING(job_id)
  WHERE r.ended IS NULL AND (heartbeat IS NULL OR heartbeat<now()-interval '1 minute')

@@ -71,11 +71,11 @@ Add one of these to a job. The first starts it every night at 2:00 in Berlin, th
 {"trigger":{"periodic":{"interval":6,"unit":"HOURS"}}}
 ```
 
-The expression has six parts: second, minute, hour, day of the month, month and day of the week. One of the two days must be `?`. `0 30 7 ? * MON-FRI` means 7:30 on working days, and `0 0 3 L * ?` 3:00 on the last day of each month. A job starts once a minute at most.
+The expression has six parts: second, minute, hour, day of the month, month and day of the week. A seventh for the year is optional. One of the two days must be `?`. `0 30 7 ? * MON-FRI` means 7:30 on working days, and `0 0 3 L * ?` 3:00 on the last day of each month. Its times must be at least a minute apart.
 
 - **See when it starts next:** `GET /datawell/1/jobs/42/schedule` gives the next five times to whoever can view job 42. Look there after each change.
 - **Pause it:** send the schedule again with `"pause_status":"PAUSED"`, and later with `"UNPAUSED"`. Runs during a pause aren't made up for. Whoever can manage the job can do this. You can still start it yourself.
-- **The server was off:** when it is back, the job starts once, however many runs were missed.
+- **The server was off:** when it is back, the job starts once, however many runs were missed. That can be shortly before its next usual time.
 - **The run before still goes on:** the new one is skipped, which counts as a failure for messages. With `"queue":{"enabled":true}` it waits, but only one scheduled run at a time.
 - **The clocks change:** a job for 2:30 runs once that night, at 3:00 if 2:30 is left out. A job for every hour follows the clock, so it runs in both hours if one comes twice.
 
