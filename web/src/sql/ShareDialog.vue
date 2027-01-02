@@ -18,21 +18,21 @@ import TextInput from '../ui/TextInput.vue'
 type Level = NonNullable<CompatibleSchemas['IamPermission']['permission_level']>
 type Who = Pick<CompatibleSchemas['IamAccessControlRequest'], 'user_name' | 'group_name' | 'service_principal_name'>
 interface Entry { key: string; who: Who; name: string; email: string; level: Level }
-const props = defineProps<{ query: Schemas['SavedQuery'] }>()
+const props = defineProps<{ query?: Schemas['SavedQuery']; job?: Schemas['JobDetails'] }>()
 const open = defineModel<boolean>('open', { required: true })
 const { t } = useI18n()
 const session = useSessionStore()
-const at = { request_object_type: 'queries', request_object_id: props.query.id }
+const at = { request_object_type: props.job ? 'jobs' : 'queries', request_object_id: props.query?.id ?? String(props.job?.job_id) }
 const PATH = '/api/2.0/permissions/{request_object_type}/{request_object_id}'
-const names: Partial<Record<Level, string>> = { CAN_READ: 'share.read', CAN_RUN: 'share.use', CAN_EDIT: 'share.edit', CAN_MANAGE: 'share.manage' }
-const levels = computed(() => (['CAN_RUN', 'CAN_EDIT', 'CAN_MANAGE'] as const).map((value) => ({ value, label: t(names[value]!) })))
+const names: Partial<Record<Level, string>> = { CAN_VIEW: 'share.read', CAN_MANAGE_RUN: 'jobs.start', IS_OWNER: 'catalog.owner', CAN_READ: 'share.read', CAN_RUN: 'share.use', CAN_EDIT: 'share.edit', CAN_MANAGE: 'share.manage' }
+const levels = computed(() => (props.job ? ['CAN_VIEW','CAN_MANAGE_RUN','CAN_MANAGE'] as const : ['CAN_RUN', 'CAN_EDIT', 'CAN_MANAGE'] as const).map((value) => ({ value, label: t(names[value]!) })))
 
 const list = ref<Entry[]>()
 const groups = ref<Schemas['SharingGroup'][]>([])
 const problem = ref(false)
 const choice = ref('')
 const email = ref('')
-const level = ref<string>('CAN_RUN')
+const level = ref<string>(props.job ? 'CAN_VIEW' : 'CAN_RUN')
 const emailError = ref('')
 const failed = ref('')
 const message = ref('')
@@ -66,7 +66,8 @@ async function load() {
 watch(open, (now) => { if (now) void load() }, { immediate: true })
 
 const reasonFor = (status: number) => (status === 403 || status === 404 ? 'notebooks.refused' : 'error.save')
-async function add() {
+const asking = ref(false)
+async function add(approved = false) {
   if (busy.value) return
   const user = email.value.trim()
   emailError.value = failed.value = message.value = ''
@@ -74,6 +75,11 @@ async function add() {
     emailError.value = 'share.emailWrong'
     return focusError('#share')
   }
+  if (props.job && !approved && groups.value.some(g => g.everyone && g.name === choice.value)) {
+    asking.value = true
+    return
+  }
+  asking.value = false
   busy.value = 'add'
   const who: Who = choice.value ? { group_name: choice.value } : { user_name: user }
   try {
@@ -97,7 +103,7 @@ async function remove(entry: Entry) {
   emailError.value = failed.value = message.value = ''
   try {
     const { user_name: userName, group_name: groupName, service_principal_name: servicePrincipalName } = entry.who
-    const { response } = await api.DELETE('/datawell/1/sharing/{kind}/{objectId}', { params: { path: { kind: 'queries', objectId: props.query.id }, query: { userName, groupName, servicePrincipalName } } })
+    const { response } = await api.DELETE('/datawell/1/sharing/{kind}/{objectId}', { params: { path: { kind: at.request_object_type, objectId: at.request_object_id }, query: { userName, groupName, servicePrincipalName } } })
     if (response.ok) {
       const now = await compatible.GET(PATH, { params: { path: at } })
       // The server keeps the owner, who can be someone else by now.
@@ -112,17 +118,17 @@ async function remove(entry: Entry) {
   busy.value = ''
 }
 /** Whoever shares it stays able to, and so does the owner. */
-const fixed = (entry: Entry) => !!entry.email && [session.user?.emailAddress, props.query.owner].some((e) => e?.toLowerCase() === entry.email.toLowerCase())
+const fixed = (entry: Entry) => !!props.job && entry.level === 'IS_OWNER' || !!entry.email && [session.user?.emailAddress, props.query?.owner].some((e) => e?.toLowerCase() === entry.email.toLowerCase())
 </script>
 
 <template>
   <AppDialog v-model:open="open" wide :title="t('share.title')" :dirty="!!email">
-    <p class="mb-2 wrap-anywhere"><bdi class="font-bold">{{ query.name }}</bdi></p>
-    <p class="mb-4 max-w-prose text-muted">{{ t('share.about') }}</p>
+    <p class="mb-2 wrap-anywhere"><bdi class="font-bold">{{ query?.name ?? job?.name }}</bdi></p>
+    <p class="mb-4 max-w-prose text-muted">{{ t(job ? 'edit.results' : 'share.about') }}</p>
     <EmptyState v-if="problem" :title="t('error.title')" :text="t('error.text')"><AppButton @click="load">{{ t('error.retry') }}</AppButton></EmptyState>
     <LoadingSpinner v-else-if="!list" />
     <template v-else>
-      <form id="share" novalidate @submit.prevent="add">
+      <form id="share" novalidate @submit.prevent="add()">
         <FormRow>
           <FormField :label="t('share.with')"><SelectInput v-model="choice" :options="choices" /></FormField>
           <FormField v-if="!choice" :label="t('signIn.email')" :error="emailError ? t(emailError) : ''"><TextInput v-model="email" type="email" dir="ltr" autocomplete="off" /></FormField>
@@ -130,6 +136,10 @@ const fixed = (entry: Entry) => !!entry.email && [session.user?.emailAddress, pr
           <FormActions><AppButton type="submit" variant="primary" :busy="busy === 'add'" :disabled="!!busy && busy !== 'add'">{{ t('share.title') }}</AppButton></FormActions>
         </FormRow>
       </form>
+      <AppDialog v-if="asking" v-model:open="asking" :title="t('share.everyone')">
+        <p>{{ t('edit.results') }}</p>
+        <AppButton variant="primary" @click="add(true)">{{ t('share.title') }} · {{ t('share.everyone') }}</AppButton>
+      </AppDialog>
       <p role="status" class="font-bold wrap-anywhere">{{ message }}</p>
       <p role="alert" class="font-bold text-accent">{{ failed ? t(failed) : '' }}</p>
       <ul>
