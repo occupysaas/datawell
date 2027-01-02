@@ -243,3 +243,39 @@ func TestJobPageSaves(t *testing.T) {
 	mei.want(200, "POST", wsCompat+"delete", `{"path":"`+second+`"}`)
 	equal(t, "deleted", page(mei).at("sources", 0, "problem"), "missing")
 }
+
+// A query that comes back from the trash at the worst moment isn't confirmed by the way.
+func TestJobPageTiming(t *testing.T) {
+	t.Parallel()
+	s, _, ada, mei, _, warehouse := newSQLSite(t)
+	const path = "/Users/mei@example.com/load"
+	mei.notebook(path)
+	query := mei.want(200, "POST", queryPath, `{"query":{"display_name":"q","query_text":"SELECT 1","warehouse_id":"`+warehouse+`"}}`).at("id").(string)
+	ada.want(200, "PATCH", "/api/2.0/permissions/queries/"+query, `{"access_control_list":[{"user_name":"ada@example.com","permission_level":"CAN_RUN"}]}`)
+	task := func(name string) string {
+		return `{"task_key":"` + name + `","sql_task":{"warehouse_id":"` + warehouse + `","query":{"query_id":"` + query + `"}}}`
+	}
+	job := mei.job(`{"name":"Nightly","tasks":[` + task("first") + `]}`)
+	url := ownJobs + "/" + job
+	trash := func() { s.exec("UPDATE queries SET trashed_at=now() WHERE query_id=$1", query) }
+	s.exec(`CREATE FUNCTION untrash() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN UPDATE queries SET trashed_at=NULL; RETURN NULL; END'`)
+	s.exec(`CREATE FUNCTION trash() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN UPDATE queries SET trashed_at=now(); RETURN NULL; END'`)
+
+	trash()
+	s.exec("DELETE FROM job_sources WHERE job_id=$1", job)
+	s.exec("CREATE TRIGGER back AFTER INSERT ON job_sources EXECUTE FUNCTION untrash()")
+	mei.want(200, "PUT", url, fmt.Sprintf(`{"state":%q,"remove":["tasks/first"],"set":{"tasks":[{"task_key":"new","notebook_task":{"notebook_path":"%s"}},%s]}}`,
+		mei.want(200, "GET", url, "").at("state"), path, task("renamed")))
+	equal(t, "confirmed the new one", s.confirmed(job, "new"), "1")
+	equal(t, "confirmed the query", s.confirmed(job, "renamed"), "0")
+	s.exec("DROP TRIGGER back ON job_sources")
+
+	job = mei.job(`{"name":"Other","tasks":[` + task("first") + `]}`)
+	url = ownJobs + "/" + job
+	trash()
+	seen := ada.want(200, "GET", url+"?take_over=true", "")
+	s.exec("CREATE TRIGGER back AFTER UPDATE ON jobs EXECUTE FUNCTION untrash()")
+	s.exec("CREATE TRIGGER away AFTER INSERT OR UPDATE ON job_sources EXECUTE FUNCTION trash()")
+	ada.want(409, "PUT", url, fmt.Sprintf(`{"state":%q,"take_over":true,"sources_state":%q}`, seen.at("state"), seen.at("sources_state")))
+	equal(t, "account", mei.want(200, "GET", url, "").at("account"), "mei@example.com")
+}

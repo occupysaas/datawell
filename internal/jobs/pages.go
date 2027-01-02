@@ -308,12 +308,22 @@ func (s *Service) savePage(w http.ResponseWriter, r *http.Request, u auth.User) 
 		if err := s.save(ctx, tx, u, j, next, in.TakeOver, before); err != nil {
 			return err
 		}
-		out, err = s.details(ctx, tx, u, j.ID, nil)
-		// Whoever takes it over confirms everything, so they must have seen it. After that,
-		// because someone could save a notebook until then.
-		if err == nil && in.TakeOver && out.SourcesState != in.Sources {
-			return conflict
+		// Whoever takes it over confirms everything, so they must have seen exactly that.
+		if in.TakeOver {
+			past, err := earlier(ctx, tx, j.ID, 0, []task{})
+			if err != nil {
+				return err
+			}
+			all := []api.JobSource{}
+			for _, t := range next.Tasks {
+				a := past.confirmed[t.Key]
+				all = append(all, api.JobSource{TaskKey: t.Key, Kind: api.JobSourceKind(a.Kind), ObjectId: a.ID, Version: a.Version})
+			}
+			if versions(all) != in.Sources {
+				return conflict
+			}
 		}
+		out, err = s.details(ctx, tx, u, j.ID, nil)
 		return err
 	}); err != nil {
 		return err

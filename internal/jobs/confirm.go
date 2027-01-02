@@ -57,7 +57,7 @@ func confirm(ctx context.Context, tx pgx.Tx, job, account int64, s settings, mus
 			return inTask(t.Key, err)
 		}
 		kept, ran := old.of(t.Key, found)
-		if ran && kept == nil {
+		if ran && kept == nil || !ran && old.missing[t.source()] {
 			continue // it waits for someone to confirm it, and still does
 		}
 		keys = append(keys, t.Key)
@@ -90,16 +90,18 @@ type approval struct {
 type past struct {
 	leads     map[string]what
 	confirmed map[string]approval
+	missing   map[string]bool // by task.source, because someone may restore it at any moment
 }
 
 func earlier(ctx context.Context, tx pgx.Tx, job, account int64, before []task) (h past, err error) {
 	if before == nil {
 		return h, nil
 	}
-	h = past{map[string]what{}, map[string]approval{}}
+	h = past{map[string]what{}, map[string]approval{}, map[string]bool{}}
 	for _, t := range before {
 		found, err := t.find(ctx, tx, account)
 		if known := (*httpapi.Error)(nil); errors.As(err, &known) {
+			h.missing[t.source()] = true
 			continue
 		}
 		if err != nil {
