@@ -3,10 +3,12 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/occupysaas/datawell/internal/compute"
 	"github.com/occupysaas/datawell/internal/jobs"
@@ -16,7 +18,7 @@ import (
 
 func TestJobSources(t *testing.T) {
 	for _, kind := range []string{"python", "sql", "query"} {
-		cases := []string{"success", "fail", "cancel", "changed", "replacement", "before", "during", "own edit"}
+		cases := []string{"success", "fail", "retry", "no answer", "cancel", "changed", "replacement", "before", "during", "own edit"}
 		if kind != "python" {
 			cases = append(cases, "warehouse before", "warehouse during", "lost holder")
 		} else {
@@ -35,8 +37,10 @@ func jobSource(t *testing.T, kind, scenario string) {
 	cells := &notebooks.Service{DB: s.db, Compute: &compute.Service{DB: s.db, Runner: p}, DialSQL: p.Dial}
 	code := "rows 2"
 	switch scenario {
-	case "fail":
+	case "fail", "retry":
 		code = "fail"
+	case "no answer":
+		code = "vanish"
 	case "cancel", "during", "warehouse during", "lost holder":
 		code = "hang"
 	}
@@ -77,6 +81,9 @@ func jobSource(t *testing.T, kind, scenario string) {
 				if len(order.Argv) != 3 || order.Argv[0] != "load.py" || order.Argv[1] != "first" || order.Argv[2] == "" {
 					t.Errorf("argv %q", order.Argv)
 				}
+				if order.Text == "vanish" {
+					return
+				}
 				if order.Text == "hang" {
 					read.Decode(&order)
 					return
@@ -115,6 +122,9 @@ func jobSource(t *testing.T, kind, scenario string) {
 			shared = "files/" + number(owner.want(200, "GET", wsCompat+"get-status?path="+path, "").at("object_id"))
 		}
 		owner.want(200, "PATCH", "/api/2.0/permissions/"+shared, `{"access_control_list":[{"user_name":"mei@example.com","permission_level":"CAN_RUN"}]}`)
+	}
+	if scenario == "retry" || scenario == "no answer" || scenario == "during" || scenario == "warehouse during" || scenario == "lost holder" || scenario == "cancel" {
+		def = `"max_retries":1,` + def
 	}
 	job := mei.job(`{"tasks":[{"task_key":"first",` + def + `}]}`)
 	id := number(mei.want(200, "POST", jobPath+"run-now", `{"job_id":`+job+`}`).at("run_id"))
@@ -209,6 +219,12 @@ func jobSource(t *testing.T, kind, scenario string) {
 		equal(t, "not restarted", len(began), 0)
 		equal(t, "uncertain", s.count("SELECT count(*) FROM job_steps WHERE uncertain"), 1)
 	}
+	if scenario == "no answer" {
+		equal(t, "nobody knows", s.count("SELECT count(*) FROM job_steps WHERE uncertain"), 1)
+		if said := fmt.Sprint(got.at("tasks", 0, "state", "state_message")); !strings.Contains(said, "wasn't tried again") {
+			t.Error(said)
+		}
+	}
 	if scenario == "install failed" {
 		if len(began) > 0 || got.at("tasks", 0, "state", "state_message") == "" {
 			t.Fatal("installation failure", got.body)
@@ -216,6 +232,15 @@ func jobSource(t *testing.T, kind, scenario string) {
 	}
 	if kind == "sql" && scenario == "fail" {
 		equal(t, "stopped at failure", s.count("SELECT count(*) FROM job_results"), 1)
+	}
+	if scenario == "retry" {
+		equal(t, "two attempts", s.count("SELECT count(*) FROM job_steps"), 2)
+		equal(t, "last attempt", number(got.at("tasks", 0, "attempt_number")), "1")
+		old := number(got.at("repair_history", 0, "task_run_ids", 0))
+		output := mei.want(200, "GET", jobPath+"runs/get-output?run_id="+old, "")
+		equal(t, "original attempt", number(output.at("metadata", "attempt_number")), "0")
+	} else {
+		equal(t, "one attempt", s.count("SELECT count(*) FROM job_steps"), 1)
 	}
 	if scenario != "success" {
 		return
@@ -315,6 +340,28 @@ func TestSubmittedRun(t *testing.T) {
 		}
 		c.want(404, "DELETE", "/datawell/1/sharing/jobs/"+job+"?userName=lee@example.com", "")
 	}
+	mei.want(200, "POST", jobPath+"runs/repair", `{"run_id":`+id+`,"rerun_tasks":["first"]}`)
+	if err := jobs.Hold(t.Context(), cells, run); err != nil {
+		t.Fatal(err)
+	}
+	equal(t, "same submitted run", submit(), id)
+	equal(t, "two tries", s.count("SELECT count(*) FROM job_steps"), 2)
+	// A step waits while SQL of an earlier try may still be at work.
+	s.exec(`INSERT INTO statements(statement_id,person,warehouse_id,sql,job,state,loose,finished_at) VALUES('before',$1,'w','',true,'CANCELED',true,now())`, s.mei)
+	s.exec("UPDATE job_steps SET statement='before' WHERE run_id=$1", run)
+	mei.want(200, "POST", jobPath+"runs/repair", `{"run_id":`+id+`,"rerun_tasks":["first"],"latest_repair_id":1}`)
+	held := make(chan error, 1)
+	go func() { held <- jobs.Hold(t.Context(), cells, run) }()
+	for s.count("SELECT count(*) FROM job_runs WHERE phase='RUNNING'") == 0 {
+		time.Sleep(20 * time.Millisecond)
+	}
+	time.Sleep(1500 * time.Millisecond) // it looks every second
+	equal(t, "waits for the statement", s.count("SELECT count(*) FROM job_steps WHERE phase='PENDING'"), 1)
+	s.exec("UPDATE statements SET loose=false WHERE statement_id='before'")
+	if err := <-held; err != nil {
+		t.Fatal(err)
+	}
+	equal(t, "three tries", s.count("SELECT count(*) FROM job_steps WHERE result='SUCCESS'"), 3)
 	mei.want(200, "POST", jobPath+"runs/delete", body)
 	if err := jobs.Tidy(t.Context(), cells); err != nil {
 		t.Fatal(err)

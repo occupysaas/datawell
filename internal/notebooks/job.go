@@ -3,6 +3,7 @@ package notebooks
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -12,8 +13,8 @@ import (
 const Patience = 45 * time.Second
 
 // RunStep gives a step its own Python and runs a notebook in it or, when argv is set, one
-// Python file. A cell's results are saved before the next one starts.
-func (s *Service) RunStep(ctx context.Context, person int64, cluster, language string, content []byte, parameters map[string]string, argv, packages []string, save func(int, []Output) error) error {
+// Python file, in that environment of the cluster and no later one. A cell's results are saved before the next one starts.
+func (s *Service) RunStep(ctx context.Context, person int64, cluster, environment, language string, content []byte, parameters map[string]string, argv, packages []string, save func(int, []Output) error) error {
 	type cell struct {
 		Kind   string `json:"cell_type"`
 		Source []string
@@ -32,7 +33,7 @@ func (s *Service) RunStep(ctx context.Context, person int64, cluster, language s
 		return err
 	}
 	packages = fixed
-	h := &held{Service: s, pace: quick, person: person, cluster: cluster, job: true, argv: argv, own: packages, parameters: parameters}
+	h := &held{Service: s, pace: quick, person: person, cluster: cluster, environment: environment, job: true, argv: argv, own: packages, parameters: parameters}
 	defer func() {
 		if h.python != nil {
 			h.python.Close()
@@ -64,11 +65,6 @@ func (s *Service) RunStep(ctx context.Context, person int64, cluster, language s
 		if len(argv) == 0 && strings.TrimSpace(w.text) == "" {
 			continue
 		}
-		if h.environment == "" {
-			if err = s.DB.QueryRow(ctx, "SELECT cluster_id||'-'||run FROM clusters WHERE cluster_id=$1", cluster).Scan(&h.environment); err != nil {
-				return err
-			}
-		}
 		out := &show{}
 		state, err := h.do(ctx, t, out)
 		// What a cell showed before it was stopped, or broke Python, helps to find out why.
@@ -76,7 +72,10 @@ func (s *Service) RunStep(ctx context.Context, person int64, cluster, language s
 			return unsaved
 		}
 		if err != nil {
-			return problem(explain(err))
+			if h.unconfirmed {
+				return Unconfirmed{failed(err), h.stopped}
+			}
+			return failed(err)
 		}
 		if state != "SUCCEEDED" {
 			if len(argv) > 0 {
@@ -98,8 +97,23 @@ func (s *Service) RunStep(ctx context.Context, person int64, cluster, language s
 	return nil
 }
 
+// failed says what the notebook page shows in other ways.
+func failed(err error) problem {
+	var ended over
+	if errors.As(err, &ended) && ended == "stopped" {
+		return "The cluster stopped or restarted."
+	}
+	if errors.As(err, &ended) && ended == "lost" {
+		return "Python didn't answer any more."
+	}
+	return problem(explain(err))
+}
+
 // JobError returns only errors intended for the person who ran a notebook.
 func JobError(err error) string {
+	if u, ok := err.(Unconfirmed); ok {
+		err = u.error
+	}
 	if e, ok := err.(problem); ok {
 		return string(e)
 	}
@@ -114,4 +128,11 @@ func JobTable(table Output, settings map[string]string) ([]Output, error) {
 	filter := sieve{p: p, each: func(o Output) error { out = append(out, o); return nil }}
 	err := filter.take(message{Output: table})
 	return out, err
+}
+
+// Unconfirmed is the error of a cell that didn't say how it ended. Python may still be
+// at work.
+type Unconfirmed struct {
+	error
+	Stopped bool // we were stopping it, so it wasn't done
 }

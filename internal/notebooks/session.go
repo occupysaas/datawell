@@ -52,6 +52,8 @@ type held struct {
 	person, notebook int64
 	cluster          string
 
+	unconfirmed bool // the last cell didn't say how it ended
+	stopped     bool // and we had begun to stop it by then
 	python      *Python
 	environment string
 	list        string // of the packages that Python has
@@ -385,14 +387,16 @@ func (h *held) do(ctx context.Context, t task, out *show) (state string, err err
 	}
 	// Not with in: Python must have ended, or finished the cell, before the next one.
 	said, err := python.Run(context.WithoutCancel(ctx), Cell{ID: t.id, Number: t.number, Language: w.language, Text: w.text, Settings: settings, Argv: h.argv, Parameters: h.parameters}, each)
+	cause := context.Cause(in) // what comes later isn't why it ended
+	h.unconfirmed, h.stopped = err != nil, cause != nil
 	close(finished)
 	helpers.Wait()
-	cause := context.Cause(in)
 	switch {
 	case errors.Is(cause, compute.ErrStopped):
 		return "", over("stopped")
-	case cause != nil && err == nil:
+	case cause != nil && err == nil && said != "ok":
 		return "", cause // it took too long, and could be interrupted
+	case err == nil: // it was done just before
 	case cause != nil && ctx.Err() == nil:
 		_ = out.add(Output{Kind: "error", Message: explain(cause)})
 		return "", over("crashed")

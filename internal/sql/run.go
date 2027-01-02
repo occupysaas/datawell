@@ -313,11 +313,16 @@ func explain(err error) (code, state, message string) {
 	return "ABORTED", "", "The warehouse stopped answering, for example because it ran out of memory. Try again, or use a larger one."
 }
 
+// Unknown is the error of a statement that Spark never answered, so it may have done its work.
+type Unknown struct{ error }
+
+func (u Unknown) Unwrap() error { return u.error }
+
 // JobStatements runs statements of a job one after the other in one session, as the job's
-// account. It stops at the first error. before is asked before each one, and after gets
+// account. It stops at the first error. noted gets their ID before anything runs. before is asked before each one, and after gets
 // what each one gave. Nobody finds them among their own statements.
 func (s *Service) JobStatements(ctx context.Context, person int64, warehouse, catalog, schema string, params []spark.Parameter, texts []string, rows int,
-	before func() error, each func([]*string) error, after func(int, spark.Result) error) error {
+	noted func(pgx.Tx, string) error, before func() error, each func([]*string) error, after func(int, spark.Result) error) error {
 	if s.Compute.Runner == nil {
 		return bad("Running code isn't set up on this server.")
 	}
@@ -331,14 +336,18 @@ func (s *Service) JobStatements(ctx context.Context, person int64, warehouse, ca
 		if _, stops, err = compute.Stops(ctx, tx, person, warehouse); err != nil {
 			return err
 		}
-		return tx.QueryRow(ctx, "INSERT INTO statements (person, warehouse_id, sql, job) VALUES ($1, $2, '', true) RETURNING statement_id", person, warehouse).Scan(&id)
+		if err := tx.QueryRow(ctx, "INSERT INTO statements (person, warehouse_id, sql, job) VALUES ($1, $2, '', true) RETURNING statement_id", person, warehouse).Scan(&id); err != nil {
+			return err
+		}
+		return noted(tx, id)
 	}); err != nil {
 		return err
 	}
 	working, cancel := context.WithCancelCause(ctx)
 	watched := make(chan struct{})
 	go func() { defer close(watched); s.watch(working, cancel, id) }()
-	var own error // not about SQL
+	var own error                     // not about SQL
+	silent, stopped := false, ctx.Err // whether the job has stopped it
 	err := s.session(working, id, person, stops, request{Warehouse: warehouse, Catalog: catalog, Schema: schema}, func(ctx context.Context, session *spark.Session) error {
 		for i, text := range texts {
 			if own = before(); own != nil {
@@ -352,6 +361,8 @@ func (s *Service) JobStatements(ctx context.Context, person int64, warehouse, ca
 			}
 			result, err := session.Run(ctx, statement)
 			if err != nil {
+				var said *spark.Error
+				silent = !errors.As(err, &said) && !errors.Is(err, spark.ErrTooLarge) && stopped() == nil
 				return err
 			}
 			if own = after(i, result); own != nil {
@@ -365,13 +376,16 @@ func (s *Service) JobStatements(ctx context.Context, person int64, warehouse, ca
 	<-watched
 	state := "SUCCEEDED"
 	switch {
-	case ctx.Err() != nil:
+	case err != nil && !silent && ctx.Err() != nil:
 		state, err = "CANCELED", context.Cause(ctx)
 	case own != nil:
 		state, err = "FAILED", own
 	case err != nil:
 		_, _, message := explain(err)
 		state, err = "FAILED", bad("%s", strings.ReplaceAll(message, "\x00", "\uFFFD"))
+		if silent {
+			err = Unknown{err}
+		}
 	}
 	noting, done := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer done()

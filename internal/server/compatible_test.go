@@ -70,6 +70,7 @@ var built = map[string]string{ // who may use it: everyone, admins, whoever may 
 	"PATCH /api/2.0/sql/queries/{id}": "someone", "DELETE /api/2.0/sql/queries/{id}": "someone",
 	"GET /api/2.0/notification-destinations": "everyone", "GET /api/2.0/notification-destinations/{id}": "everyone", "POST /api/2.0/notification-destinations": "admins",
 	"PATCH /api/2.0/notification-destinations/{id}": "admins", "DELETE /api/2.0/notification-destinations/{id}": "admins",
+	"POST /api/2.2/jobs/runs/repair": "someone",
 	"POST /api/2.2/jobs/runs/submit": "everyone", "GET /api/2.2/jobs/runs/export": "someone",
 	"POST /api/2.2/jobs/run-now": "someone", "GET /api/2.2/jobs/runs/get": "someone",
 	"GET /api/2.2/jobs/runs/list": "everyone", "GET /api/2.2/jobs/runs/get-output": "someone",

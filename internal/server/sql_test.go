@@ -96,6 +96,9 @@ func (p *pretendSpark) ExecutePlan(in *connect.ExecutePlanRequest, out connect.S
 		if c.GetInput().GetSql().GetQuery() == "fail" {
 			return status.Error(codes.Internal, "[NO] <b>it failed</b>\x00")
 		}
+		if c.GetInput().GetSql().GetQuery() == "vanish" {
+			return status.Error(codes.Unavailable, "gone")
+		}
 		return out.Send(&connect.ExecutePlanResponse{ResponseType: &connect.ExecutePlanResponse_SqlCommandResult_{SqlCommandResult: &connect.ExecutePlanResponse_SqlCommandResult{Relation: c.Input}}})
 	}
 	from := in.GetPlan().GetRoot().GetProject().GetInput()

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/occupysaas/datawell/internal/notebooks"
 	"github.com/occupysaas/datawell/internal/spark"
 	"github.com/occupysaas/datawell/internal/sql"
@@ -96,7 +97,7 @@ type defaults struct {
 	}
 }
 
-func (r *run) runSQL(ctx context.Context, t task, source string, base defaults, check func() error, save func(int, []notebooks.Output) error) error {
+func (r *run) runSQL(ctx context.Context, step int64, t task, source string, base defaults, check func() error, save func(int, []notebooks.Output) error) error {
 	if r.DialSQL == nil {
 		return bad("Running SQL isn't set up.")
 	}
@@ -125,7 +126,13 @@ func (r *run) runSQL(ctx context.Context, t task, source string, base defaults, 
 		return bad("The SQL file has no statements.")
 	}
 	table, size := notebooks.Output{Kind: "table"}, 0
-	return service.JobStatements(ctx, r.account, t.SQL.Warehouse, base.Catalog, base.Schema, params, parts, 1000, check, func(row []*string) error {
+	return service.JobStatements(ctx, r.account, t.SQL.Warehouse, base.Catalog, base.Schema, params, parts, 1000, func(tx pgx.Tx, id string) error {
+		tag, err := tx.Exec(ctx, "UPDATE job_steps SET statement=$4 WHERE id=$3 AND EXISTS(SELECT FROM job_runs WHERE id=$1 AND holder=$2 AND ended IS NULL FOR UPDATE)", r.id, r.holder, step, id)
+		if err == nil && tag.RowsAffected() != 1 {
+			err = pgx.ErrNoRows
+		}
+		return err
+	}, check, func(row []*string) error {
 		raw, _ := json.Marshal(row)
 		size += len(raw) + 1
 		if size > 7<<20 { // with its columns it stays below what a cell may show

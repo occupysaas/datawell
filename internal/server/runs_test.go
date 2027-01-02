@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -38,6 +39,11 @@ func TestRunRights(t *testing.T) {
 		equal(t, "visible", len(list.at("runs").([]any)) > 0, read == 200)
 		c.want(start, "POST", jobPath+"run-now", request)
 		c.want(start, "POST", jobPath+"runs/cancel", body)
+		repair := start
+		if repair == 200 {
+			repair = 400
+		}
+		c.want(repair, "POST", jobPath+"runs/repair", `{"run_id":`+id+`,"rerun_all_failed_tasks":true}`)
 		c.want(start, "POST", jobPath+"runs/cancel-all", request)
 		c.want(manage, "POST", jobPath+"runs/delete", body)
 	}
@@ -65,7 +71,7 @@ func TestRunRights(t *testing.T) {
 }
 
 func TestNotebookJob(t *testing.T) {
-	for _, scenario := range []string{"success", "lost holder", "cancel", "inactive", "inactive before", "inactive between", "waiting", "starting", "lost answer"} {
+	for _, scenario := range []string{"success", "late success", "run limit", "step limit", "retry timeout", "deleted source", "lost holder", "cancel", "inactive", "inactive before", "inactive between", "waiting", "starting", "lost answer"} {
 		t.Run(scenario, func(t *testing.T) { t.Parallel(); notebookJob(t, scenario) })
 	}
 }
@@ -74,7 +80,13 @@ func notebookJob(t *testing.T, scenario string) {
 	s, p, ada, mei, noam := newComputeSite(t)
 	const path = "/Users/mei@example.com/load"
 	mei.notebook(path)
-	definition := steps(path)
+	definition := strings.Replace(steps(path), `"task_key"`, `"max_retries":1,"task_key"`, 1)
+	if scenario == "retry timeout" {
+		definition = strings.Replace(definition, `"task_key"`, `"retry_on_timeout":true,"task_key"`, 1)
+	}
+	if scenario == "step limit" || scenario == "retry timeout" {
+		definition = strings.Replace(definition, `"task_key"`, `"timeout_seconds":3600,"task_key"`, 1)
+	}
 	if scenario == "waiting" {
 		definition = `"max_concurrent_runs":0,"queue":{"enabled":true},` + definition
 	}
@@ -87,7 +99,8 @@ func notebookJob(t *testing.T, scenario string) {
 	}
 	id := start()
 	run, _ := strconv.ParseInt(id, 10, 64)
-	began, release := make(chan struct{}, 1), make(chan struct{})
+	began, release := make(chan struct{}, 2), make(chan struct{})
+	var tried atomic.Int32
 	cells := &notebooks.Service{DB: s.db, Compute: &compute.Service{DB: s.db, Runner: p}}
 	cells.Dial = func(ctx context.Context, environment, folder string) (net.Conn, error) {
 		if scenario == "starting" {
@@ -108,7 +121,7 @@ func notebookJob(t *testing.T, scenario string) {
 				return
 			}
 			began <- struct{}{}
-			if scenario == "inactive" || scenario == "cancel" {
+			if scenario == "inactive" || scenario == "cancel" || scenario == "deleted source" || strings.HasSuffix(scenario, " limit") || scenario == "retry timeout" && tried.Add(1) == 1 {
 				read.Decode(&order)
 				return
 			}
@@ -147,6 +160,45 @@ func notebookJob(t *testing.T, scenario string) {
 		t.Fatalf("ended before Python: %v, %v", err, mei.want(200, "GET", jobPath+"runs/get?run_id="+id, "").body)
 	}
 	switch scenario {
+	case "late success":
+		// Both limits pass in the moment when the step ends well.
+		mei.want(200, "POST", jobPath+"update", `{"job_id":`+job+`,"new_settings":{"timeout_seconds":3600}}`)
+		s.exec(`CREATE FUNCTION late() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+ UPDATE job_runs SET active_since=now()-interval '2 hours' WHERE id=NEW.run_id; RETURN NEW; END $$`)
+		s.exec(`CREATE TRIGGER late AFTER UPDATE ON job_steps FOR EACH ROW WHEN (NEW.result='SUCCESS') EXECUTE FUNCTION late()`)
+		close(release)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		equal(t, scenario, result(), "SUCCESS")
+		return
+	case "deleted source":
+		mei.want(200, "POST", wsCompat+"delete", `{"path":"`+path+`"}`)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		equal(t, scenario, result(), "FAILED")
+		equal(t, "no retry", s.count("SELECT count(*) FROM job_steps"), 1)
+		return
+	case "run limit", "step limit", "retry timeout":
+		if scenario == "run limit" {
+			mei.want(200, "POST", jobPath+"update", `{"job_id":`+job+`,"new_settings":{"timeout_seconds":3600}}`)
+			s.exec("UPDATE job_runs SET active_since=now()-interval '2 hours' WHERE id=$1", run)
+		} else {
+			s.exec("UPDATE job_steps SET started=now()-interval '2 hours' WHERE run_id=$1", run)
+		}
+		close(release)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		want := "TIMEDOUT"
+		if scenario == "retry timeout" {
+			want = "SUCCESS"
+			equal(t, "retry", s.count("SELECT count(*) FROM job_steps WHERE attempt=1 AND result='SUCCESS'"), 1)
+		}
+		equal(t, scenario, result(), want)
+		equal(t, "one timeout", s.count("SELECT count(*) FROM job_steps WHERE result='TIMEDOUT'"), 1)
+		return
 	case "lost holder":
 		s.exec("UPDATE job_runs SET holder='other',heartbeat=now()-interval '2 minutes' WHERE id=$1", run)
 		close(release)
@@ -395,4 +447,197 @@ func TestWhichNotebookRuns(t *testing.T) {
 	ada.want(200, "POST", wsNative+"objects/"+source+"/move", `{"destinationPath":"/Shared/away"}`)
 	ada.want(200, "POST", wsNative+"objects/"+moved+"/move", `{"destinationPath":"`+path+`"}`)
 	try("another one of the same account, moved there", 0)
+}
+
+func TestRepairNotebook(t *testing.T) {
+	t.Parallel()
+	s, p, ada, mei, noam := newComputeSite(t)
+	const path = "/Users/mei@example.com/mend"
+	mei.notebook(path)
+	job := mei.job(`{"parameters":[{"name":"day","default":"today"}],` + steps(path) + `}`)
+	id := number(mei.want(200, "POST", jobPath+"run-now", `{"job_id":`+job+`,"notebook_params":{"keep":"yes"},"idempotency_token":"mend"}`).at("run_id"))
+	run, _ := strconv.ParseInt(id, 10, 64)
+	cells := &notebooks.Service{DB: s.db, Compute: &compute.Service{DB: s.db, Runner: p}}
+	cells.Dial = func(context.Context, string, string) (net.Conn, error) {
+		a, b := net.Pipe()
+		go func() {
+			defer b.Close()
+			read, write := json.NewDecoder(b), json.NewEncoder(b)
+			var cell notebooks.Cell
+			if read.Decode(&cell) != nil {
+				return
+			}
+			write.Encode(map[string]string{"kind": "ready"})
+			if read.Decode(&cell) != nil {
+				return
+			}
+			state := "failed"
+			if strings.Contains(cell.Text, "mended") {
+				state = "ok"
+				if cell.Parameters["keep"] != "yes" || cell.Parameters["day"] != "tomorrow" || cell.Parameters["extra"] != "new" {
+					t.Errorf("parameters %v", cell.Parameters)
+				}
+			}
+			write.Encode(map[string]any{"id": cell.ID, "kind": "done", "state": state})
+			read.Decode(&cell)
+		}()
+		return a, nil
+	}
+	hold := func() {
+		t.Helper()
+		if err := jobs.Hold(t.Context(), cells, run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	get := func() reply { return mei.want(200, "GET", jobPath+"runs/get?run_id="+id, "") }
+	hold()
+	first := get()
+	equal(t, "before repair", first.at("state", "result_state"), "FAILED")
+	old := number(first.at("tasks", 0, "run_id"))
+	ada.want(200, "POST", wsCompat+"import", importJSON(path, "SOURCE", "PYTHON", "# Databricks notebook source\nprint('mended')", true))
+	const repair = jobPath + "runs/repair"
+	body := `{"run_id":` + id + `,"rerun_all_failed_tasks":true`
+	mei.want(400, "POST", repair, body+`,"python_params":[]}`)
+	mei.want(200, "POST", repair, body+`,"job_parameters":{"day":"tomorrow"}}`)
+	equal(t, "not confirmed", get().at("state", "result_state"), "FAILED")
+	equal(t, "old attempt", number(get().at("tasks", 0, "run_id")), old)
+	mei.want(200, "POST", jobPath+"update", `{"job_id":`+job+`,"new_settings":{`+steps(path)+`}}`)
+	mei.want(400, "POST", repair, body+`}`)
+	mei.want(400, "POST", repair, body+`,"latest_repair_id":42}`)
+	mei.want(200, "PATCH", "/api/2.0/permissions/jobs/"+job, `{"access_control_list":[{"user_name":"noam@example.com","permission_level":"CAN_MANAGE_RUN"}]}`)
+	status := make(chan int, 2)
+	for range 2 {
+		go func() {
+			code, err := noam.send("POST", repair, body+`,"latest_repair_id":1,"notebook_params":{"extra":"new"}}`)
+			if err != nil {
+				t.Error(err)
+			}
+			status <- code
+		}()
+	}
+	a, b := <-status, <-status
+	if min(a, b) != 200 || max(a, b) != 400 {
+		t.Fatalf("competing repairs %d %d", a, b)
+	}
+	hold()
+	got := get()
+	strict[compatible.JobsRun](got)
+	equal(t, "mended", got.at("state", "result_state"), "SUCCESS")
+	equal(t, "original", got.at("repair_history", 0, "type"), "ORIGINAL")
+	equal(t, "repair", got.at("repair_history", 2, "type"), "REPAIR")
+	equal(t, "old failure", mei.want(200, "GET", jobPath+"runs/get-output?run_id="+old, "").at("metadata", "state", "result_state"), "FAILED")
+	equal(t, "token", number(mei.want(200, "POST", jobPath+"run-now", `{"job_id":`+job+`,"idempotency_token":"mend"}`).at("run_id")), id)
+	s.exec("UPDATE jobs SET run_as=$1 WHERE job_id=$2", s.ada, job)
+	mei.want(400, "POST", repair, `{"run_id":`+id+`,"latest_repair_id":2,"rerun_tasks":["first"]}`)
+}
+
+// The finish and the waiting row either both committed or neither did.
+func TestRecoverJobRetry(t *testing.T) {
+	t.Parallel()
+	s, p, _, mei, _ := newComputeSite(t)
+	const path = "/Users/mei@example.com/retry"
+	mei.notebook(path)
+	job := mei.job(`{"timeout_seconds":3600,` + strings.Replace(steps(path), `"task_key"`, `"max_retries":1,"task_key"`, 1) + `}`)
+	cells := &notebooks.Service{DB: s.db, Compute: &compute.Service{DB: s.db, Runner: p}}
+	starts := 0
+	cells.Dial = func(context.Context, string, string) (net.Conn, error) { starts++; return nil, errors.New("no Python") }
+	for _, c := range []struct {
+		point, want string
+		starts      int
+	}{
+		{"before commit", "FAILED", 0}, {"lost answer", "FAILED", 1}, {"starting", "FAILED", 1}, {"running", "FAILED", 0}, {"expired", "TIMEDOUT", 0}, {"cancelled", "CANCELED", 0},
+	} {
+		starts = 0
+		id := number(mei.want(200, "POST", jobPath+"run-now", `{"job_id":`+job+`}`).at("run_id"))
+		run, _ := strconv.ParseInt(id, 10, 64)
+		s.exec(`UPDATE job_runs r SET phase='RUNNING',holder='lost',active_since=now(),heartbeat=now()-interval '2 minutes',settings=j.settings FROM jobs j WHERE r.job_id=j.job_id AND r.id=$1`, run)
+		s.exec(`INSERT INTO job_steps(run_id,key,object_id,version,language,content,phase)
+ SELECT $1,task_key,object_id,version,'PYTHON',convert_to('{"cells":[{"cell_type":"code","source":["1"]}]}','UTF8'),'RUNNING' FROM job_sources WHERE job_id=$2`, run, job)
+		if c.point != "before commit" {
+			s.exec("UPDATE job_steps SET phase='TERMINATED',ended=now(),result='FAILED' WHERE run_id=$1", run)
+			s.exec(`INSERT INTO job_steps(run_id,key,object_id,version,language,content,phase,attempt,ready_at)
+ SELECT run_id,key,object_id,version,language,content,'WAITING_FOR_RETRY',1,now()+interval '1 day' FROM job_steps WHERE run_id=$1`, run)
+			got := mei.want(200, "GET", jobPath+"runs/get?run_id="+id, "")
+			equal(t, "waiting", got.at("tasks", 0, "status", "state"), "WAITING")
+			switch c.point {
+			case "expired":
+				s.exec("UPDATE job_runs SET active_since=now()-interval '2 hours' WHERE id=$1", run)
+			case "cancelled":
+				mei.want(200, "POST", jobPath+"runs/cancel", `{"run_id":`+id+`}`)
+			case "starting", "running":
+				s.exec("UPDATE job_steps SET phase=$2,ready_at=now() WHERE run_id=$1 AND attempt=1", run, strings.ToUpper(c.point))
+			default:
+				s.exec("UPDATE job_steps SET ready_at=now() WHERE run_id=$1 AND attempt=1", run)
+			}
+		}
+		if err := jobs.Hold(t.Context(), cells, run); err != nil {
+			t.Fatal(err)
+		}
+		equal(t, c.point, starts, c.starts)
+		equal(t, c.point, s.one("SELECT result FROM job_runs WHERE id=$1", run), c.want)
+		count := "2"
+		if c.point == "before commit" {
+			count = "1"
+		}
+		equal(t, c.point, s.one("SELECT count(*)::text FROM job_steps WHERE run_id=$1", run), count)
+	}
+}
+
+// Python that doesn't stop could still write, also when someone repairs the run.
+func TestRepairInCluster(t *testing.T) {
+	t.Parallel()
+	s, p, _, mei, _ := newComputeSite(t)
+	const path = "/Users/mei@example.com/load"
+	mei.notebook(path)
+	cluster := mei.cluster("")
+	job := mei.job(`{"tasks":[{"task_key":"first","existing_cluster_id":"` + cluster + `","notebook_task":{"notebook_path":"` + path + `"}}]}`)
+	id := number(mei.want(200, "POST", jobPath+"run-now", `{"job_id":`+job+`}`).at("run_id"))
+	run, _ := strconv.ParseInt(id, 10, 64)
+	cells := &notebooks.Service{DB: s.db, Compute: &compute.Service{DB: s.db, Runner: p}}
+	began, starts := make(chan struct{}, 3), 0
+	cells.Dial = func(context.Context, string, string) (net.Conn, error) {
+		starts++
+		first := starts == 1
+		a, b := net.Pipe()
+		go func() {
+			defer b.Close()
+			read, write := json.NewDecoder(b), json.NewEncoder(b)
+			var order notebooks.Cell
+			if read.Decode(&order) != nil {
+				return
+			}
+			write.Encode(map[string]string{"kind": "ready"})
+			if read.Decode(&order) != nil {
+				return
+			}
+			began <- struct{}{}
+			if !first {
+				write.Encode(map[string]any{"id": order.ID, "kind": "done", "state": "ok"})
+			}
+			read.Decode(&order)
+		}()
+		return a, nil
+	}
+	done := make(chan error, 1)
+	go func() { done <- jobs.Hold(t.Context(), cells, run) }()
+	select {
+	case <-began:
+	case err := <-done:
+		t.Fatalf("ended before Python: %v, %v", err, mei.want(200, "GET", jobPath+"runs/get?run_id="+id, "").body)
+	}
+	mei.want(200, "POST", jobPath+"runs/cancel", `{"run_id":`+id+`}`)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"FAILED", "FAILED", "SUCCESS"} {
+		if want == "SUCCESS" {
+			mei.want(200, "POST", clusterPath+"restart", body(cluster))
+		}
+		mei.want(200, "POST", jobPath+"runs/repair", fmt.Sprintf(`{"run_id":%s,"rerun_tasks":["first"],"latest_repair_id":%d}`, id, i))
+		if err := jobs.Hold(t.Context(), cells, run); err != nil {
+			t.Fatal(err)
+		}
+		equal(t, "after repair", s.one("SELECT result FROM job_runs WHERE id=$1", run), want)
+	}
+	equal(t, "times that Python started", starts, 2)
 }

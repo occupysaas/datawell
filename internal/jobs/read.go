@@ -23,19 +23,39 @@ type record struct {
 }
 type step struct {
 	record
-	Key, Object string
-	Uncertain   bool
+	Key, Object      string
+	Uncertain        bool
+	Attempt          int
+	Repair, Original int64
+	Ready, Replace   bool
 }
 
 func steps(ctx context.Context, tx pgx.Tx, id int64) ([]step, error) {
-	rows, err := tx.Query(ctx, "SELECT id,phase,result,message,started,ended,key,object_id,uncertain FROM job_steps WHERE run_id=$1 ORDER BY id", id)
+	return tries(ctx, tx, id, 0)
+}
+
+func tries(ctx context.Context, tx pgx.Tx, id, wanted int64) ([]step, error) {
+	rows, err := tx.Query(ctx, `SELECT * FROM (
+ SELECT DISTINCT ON (key) id,phase,result,message,started,ended,key,object_id,uncertain,attempt,repair,
+ min(id) OVER (PARTITION BY key) AS original,
+ (ready_at IS NULL OR ready_at<=now()) AND NOT EXISTS(SELECT FROM job_steps b JOIN statements q ON q.statement_id=b.statement
+  WHERE b.run_id=job_steps.run_id AND b.key=job_steps.key AND b.id<job_steps.id AND (q.loose OR q.finished_at IS NULL)),replace_environment
+ FROM job_steps WHERE run_id=$1 ORDER BY key,(id=$2) DESC,id DESC
+ ) latest ORDER BY original`, id, wanted)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (t step, err error) {
-		err = r.Scan(&t.ID, &t.Phase, &t.Result, &t.Message, &t.Started, &t.Ended, &t.Key, &t.Object, &t.Uncertain)
+		err = r.Scan(&t.ID, &t.Phase, &t.Result, &t.Message, &t.Started, &t.Ended, &t.Key, &t.Object, &t.Uncertain, &t.Attempt, &t.Repair, &t.Original, &t.Ready, &t.Replace)
 		return
 	})
+}
+
+func (t step) answer() map[string]any {
+	a := t.record.answer()
+	a["attempt_number"] = t.Attempt
+	a["original_attempt_run_id"] = t.Original
+	return a
 }
 
 func (r record) answer() map[string]any {
@@ -48,6 +68,9 @@ func (r record) answer() map[string]any {
 	}
 	state := map[string]any{"life_cycle_state": phase, "state_message": r.Message}
 	status := map[string]any{"state": phase}
+	if phase == "WAITING_FOR_RETRY" {
+		status["state"] = "WAITING"
+	}
 	if r.Phase == "WAITING" {
 		status["queue_details"] = map[string]any{"code": "MAX_CONCURRENT_RUNS_REACHED", "message": "The job already has as many runs as it allows."}
 	}
@@ -243,8 +266,17 @@ func (s *Service) readRun(w http.ResponseWriter, r *http.Request, u auth.User) e
 			if submitted {
 				out["run_type"] = "SUBMIT_RUN"
 			}
+			out["original_attempt_run_id"] = row.ID
+			out["number_in_job"] = row.ID
 			if op != "list" || q.Get("expand_tasks") == "true" {
-				items, err := steps(ctx, tx, row.ID)
+				if op == "get" || op == "list" {
+					history, err := history(ctx, tx, row.ID)
+					if err != nil {
+						return err
+					}
+					out["repair_history"] = history
+				}
+				items, err := tries(ctx, tx, row.ID, id)
 				if err != nil {
 					return err
 				}
@@ -260,6 +292,7 @@ func (s *Service) readRun(w http.ResponseWriter, r *http.Request, u auth.User) e
 				tasks := []map[string]any{}
 				for i, t := range items {
 					a := t.answer()
+					delete(a, "original_attempt_run_id")
 					a["task_key"] = t.Key
 					if i < len(config.Tasks) {
 						def := config.Tasks[i]
