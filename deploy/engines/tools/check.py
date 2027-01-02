@@ -248,17 +248,33 @@ def main():
     rows = later.sql(f"SELECT (SELECT count(*) FROM mine), ({read})").collect()
     expect(tuple(rows[0]) == (5, 40), "with Ada's token the same session can, and keeps its views", rows)
     # This can't show that a query which runs for over an hour goes on with the new key.
+    # The query waits for a file, so that it can't end before the key has changed.
+    from pyspark.sql.functions import sum as total, udf
+
+    def hold(amount):
+        import os
+        import time
+        for _ in range(2000):
+            if os.path.exists("/tmp/go-on"):
+                return amount
+            time.sleep(0.1)
+        raise TimeoutError("nobody let the query go on")
+
+    def let_go():
+        open("/tmp/go-on", "w").close()
+
     came, began = [], threading.Event()
     later.registerProgressHandler(lambda stages, inflight_tasks, operation_id, done: inflight_tasks and began.set())
-    long = "SELECT sum(amount + r.id % 7) FROM main.sales.orders CROSS JOIN range(0, 1000000000) r"
-    query = threading.Thread(target=lambda: came.append(later.sql(long).collect()[0][0]), daemon=True)
+    held = later.table("main.sales.orders").coalesce(1).select(udf(hold, "int")("amount").alias("amount")).agg(total("amount"))
+    query = threading.Thread(target=lambda: came.append(held.collect()[0][0]), daemon=True)
     query.start()
-    expect(began.wait(60), "a long query of the table begins")
+    expect(began.wait(60), "a query of the table begins")
     later.clearProgressHandlers()
     give_key(later, token_of(ADA))
     expect(query.is_alive(), "the key changes while a query runs")
+    later.range(1).select(udf(let_go, "string")()).collect()
     query.join(240)
-    expect(came and later.table("mine").count() == 5, "and that doesn't disturb the query", came)
+    expect(came == [40] and later.table("mine").count() == 5, "and that doesn't disturb the query", came)
     give_key(later, ben)
     refused(lambda: later.sql(read).collect(), "with Ben's again it can't")
     change("catalog", "main", BEN, ["USE CATALOG"])
