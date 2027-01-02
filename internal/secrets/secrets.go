@@ -62,6 +62,8 @@ func (s *Service) Routes(mux *http.ServeMux) {
 		"GET " + base + "get": s.get, "GET " + base + "list": s.list, "POST " + base + "put": s.put, "POST " + base + "delete": s.remove,
 		"GET " + base + "scopes/list": s.scopes, "POST " + base + "scopes/create": s.create, "POST " + base + "scopes/delete": s.drop,
 		"GET " + base + "acls/get": s.acl, "GET " + base + "acls/list": s.acls, "POST " + base + "acls/put": s.share, "POST " + base + "acls/delete": s.unshare,
+		"GET /datawell/1/secrets": s.overview, "GET /datawell/1/secrets/scope": s.details,
+		"POST /datawell/1/secrets/secret": s.add, "PUT /datawell/1/secrets/access": s.setAccess,
 	} {
 		mux.HandleFunc(path, s.Auth.Require(do))
 	}
@@ -167,14 +169,18 @@ func (s *Service) List(ctx context.Context, person int64, scope string) (out []S
 		if err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, "SELECT name, updated_at FROM secrets WHERE scope_id = $1 ORDER BY lower(name)", id)
-		if err != nil {
-			return err
-		}
-		out, err = pgx.CollectRows(rows, pgx.RowToStructByPos[Secret])
+		out, err = names(ctx, tx, id)
 		return err
 	})
 	return out, err
+}
+
+func names(ctx context.Context, tx pgx.Tx, scope int64) ([]Secret, error) {
+	rows, err := tx.Query(ctx, "SELECT name, updated_at FROM secrets WHERE scope_id = $1 ORDER BY lower(name)", scope)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[Secret])
 }
 
 func (s *Service) get(w http.ResponseWriter, r *http.Request, u auth.User) error {
@@ -248,8 +254,13 @@ func (s *Service) put(w http.ResponseWriter, r *http.Request, u auth.User) error
 		return err
 	}
 	ctx := r.Context()
-	return done(w, s.change(ctx, u.ID, func(tx pgx.Tx) error {
-		id, err := find(ctx, tx, u.ID, in.Scope, write, true)
+	return done(w, s.save(ctx, u.ID, in, true))
+}
+
+// save keeps a value. Without replace, it refuses to change one that is there.
+func (s *Service) save(ctx context.Context, person int64, in compatible.SecretsPutSecretJSONRequestBody, replace bool) error {
+	return s.change(ctx, person, func(tx pgx.Tx) error {
+		id, err := find(ctx, tx, person, in.Scope, write, true)
 		if err != nil {
 			return err
 		}
@@ -259,6 +270,15 @@ func (s *Service) put(w http.ResponseWriter, r *http.Request, u auth.User) error
 		}
 		if s.Key == nil {
 			return noKey
+		}
+		if !replace {
+			var there bool
+			if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT FROM secrets WHERE scope_id = $1 AND lower(name) = lower($2))", id, in.Key).Scan(&there); err != nil {
+				return err
+			}
+			if there {
+				return httpapi.Fail(http.StatusConflict, "The scope has a secret with this name.")
+			}
 		}
 		box := s.Key.Seal(place(id, in.Key), value)
 		changed, err := tx.Exec(ctx, "UPDATE secrets SET value = $3, updated_at = statement_timestamp() WHERE scope_id = $1 AND lower(name) = lower($2)", id, in.Key, box)
@@ -274,7 +294,7 @@ func (s *Service) put(w http.ResponseWriter, r *http.Request, u auth.User) error
 		}
 		_, err = tx.Exec(ctx, "INSERT INTO secrets (scope_id, name, value, updated_at) VALUES ($1, $2, $3, statement_timestamp())", id, in.Key, box)
 		return err
-	}))
+	})
 }
 
 func (s *Service) remove(w http.ResponseWriter, r *http.Request, u auth.User) error {

@@ -62,7 +62,7 @@ The same names give the same versions, also much later. For a newer one, ask for
 
 ### Passwords and keys
 
-Don't write them into a notebook, where everyone who can read it sees them. [Save them as secrets](running.md#secrets), and ask for them by name:
+Don't write them into a notebook, where everyone who can read it sees them. [Save them as secrets](running.md#secrets), and ask for them by name. The page **Secrets** has this line ready to copy:
 
 ```python
 salt = dbutils.secrets.get("sales", "salt")

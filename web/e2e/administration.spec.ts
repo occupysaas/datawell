@@ -147,10 +147,11 @@ test('a group gets a right and loses it', async ({ page }) => {
 
 test('a destination for messages about jobs can be added, tested, changed and deleted', async ({ page }) => {
   const id = unique()
+  await withoutKey(page, '**/datawell/1/notification-destination?*', 'webhooks')
   await open(page, '/administration/notifications')
   await page.getByRole('button', { name: 'Add destination' }).click()
   const add = page.getByRole('dialog', { name: 'Add destination' })
-  // This server has no key, so it can't keep the address of a webhook.
+  // Without a key, a server can't keep the address of a webhook.
   await add.getByLabel('Type').selectOption('SLACK')
   await expect(add.getByText('Only email works on this server.')).toBeVisible()
   await expect(add.getByRole('button', { name: 'Save' })).toBeDisabled()
@@ -184,6 +185,15 @@ test('a destination for messages about jobs can be added, tested, changed and de
   await page.getByRole('dialog', { name: 'Delete destination' }).getByRole('button', { name: 'Delete' }).click()
   await expect(row).toBeHidden()
 })
+
+/** Lets the server say that it has no key, as one that was only just installed. */
+async function withoutKey(page: Page, url: string, field: string) {
+  await page.route(url, async (route) => {
+    if (route.request().method() !== 'GET') return route.continue()
+    const response = await route.fetch()
+    await route.fulfill({ response, json: { ...(await response.json()), [field]: false } })
+  })
+}
 
 /** Holds back what removes something, so that a test can look at the page meanwhile. */
 async function holdDeletes(page: Page, url: string) {
@@ -292,8 +302,9 @@ test('deleting a token of your own can only be left when it has ended', async ({
 })
 
 test('an administrator says where Python packages come from and which are allowed', async ({ page }) => {
+  await withoutKey(page, '**/datawell/1/library-settings', 'keepsPasswords')
   await open(page, '/administration/packages')
-  // This server has no part that fetches packages, and no key for passwords.
+  // This server has no part that fetches packages, and says that it has no key for passwords.
   await expect(page.getByText('Nobody can install packages yet')).toBeVisible()
   await page.getByRole('button', { name: 'Edit settings' }).click()
   const edit = page.getByRole('dialog', { name: 'Package settings' })

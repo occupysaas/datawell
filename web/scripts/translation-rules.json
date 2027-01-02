@@ -11,7 +11,8 @@
       "Administration",
       "Jobs",
       "Notebooks",
-      "Notifications"
+      "Notifications",
+      "Secrets"
     ],
     "pt-BR": ["Cluster", 
       "Jobs",

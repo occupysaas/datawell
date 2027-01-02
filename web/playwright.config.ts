@@ -11,5 +11,5 @@ export default defineConfig({
   forbidOnly: !!process.env.CI,
   reporter: [['list'], ['html', { open: 'never' }]],
   use: { ...devices['Desktop Chrome'], baseURL: `http://${address}`, storageState: 'e2e/.session.json', trace: 'retain-on-failure' },
-  webServer: { command: '../datawell', url: `http://${address}/healthz` },
+  webServer: { command: '../datawell', url: `http://${address}/healthz`, env: { DATAWELL_ENCRYPTION_KEY: process.env.DATAWELL_ENCRYPTION_KEY ?? 'A'.repeat(43) + '=' } },
 })

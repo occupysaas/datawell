@@ -35,7 +35,15 @@ Webhooks reach only the internet, over HTTPS. To reach a program on your own net
 
 People can keep passwords and keys in DataWell instead of in notebooks. Their values are encrypted with the same `DATAWELL_ENCRYPTION_KEY` as the webhooks, so set it as shown above. **If you lose the key, the values are lost too.** A backup without the key doesn't bring them back.
 
-So far programs save them through the [compatible API](compat/api.md), with a client library or `/api/2.0/secrets`. A page follows. [Notebooks and jobs](running-code.md#passwords-and-keys) read them.
+Open **Secrets** in the menu. Administrators see it, and so does everyone who may create clusters or use a secret.
+
+1. **New scope** makes a named set of secrets, such as `sales`. Only you and administrators can use it at first.
+2. **Add secret** saves a name and a value. The page never shows the value again. To change it, choose **Replace value**.
+3. **Access** shares the whole scope with a person, a service account or a group. "Can use" lets them read the values, "Can edit" also lets them save and delete secrets, and "Can manage" also lets them share and delete the scope.
+
+Whoever can use a scope can find out its values. If you stop sharing it with someone, also replace the values where they come from.
+
+The history records who made, changed, shared, deleted and read a secret, and never its value. Programs can do all of this through the [compatible API](compat/api.md), with a client library or `/api/2.0/secrets`. [Notebooks and jobs](running-code.md#passwords-and-keys) read secrets by name.
 
 ## Make a backup
 
