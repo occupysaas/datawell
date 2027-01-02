@@ -105,7 +105,7 @@ func (s *Service) change(ctx context.Context, person int64, do func(pgx.Tx) erro
 // Found is a secret that was read.
 type Found struct {
 	Name  string // as it was saved
-	Place string // tells it from every other one, also from one that had its name before
+	Place string // its scope and name. One that is deleted and made again in the same scope has the same.
 	Value []byte
 }
 
