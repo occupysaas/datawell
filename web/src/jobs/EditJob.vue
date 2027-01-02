@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, useTemplateRef } from 'vue'
+import { computed, onMounted, ref, useTemplateRef } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { api, compatible, type Schemas } from '../api/client'
@@ -10,6 +10,7 @@ import CheckBox from '../ui/CheckBox.vue'
 import FormActions from '../ui/FormActions.vue'
 import FormField from '../ui/FormField.vue'
 import FormRow from '../ui/FormRow.vue'
+import TextArea from '../ui/TextArea.vue'
 import TextInput from '../ui/TextInput.vue'
 import { state } from './jobs'
 import SourceFields from './SourceFields.vue'
@@ -40,6 +41,10 @@ const timeout = ref(String((props.step === undefined ? old : original)?.timeout_
 const cluster = ref(original?.existing_cluster_id ?? '')
 const title = computed(() => !props.job ? 'edit.new' : props.step === undefined ? 'action.editSettings' : props.step ? 'edit.step' : 'edit.add')
 const busy = ref(false)
+const draft = computed(() => JSON.stringify([name.value, task.value.task_key, when.value, addresses.value, parameters.value, waiting.value, retries.value, timeout.value, cluster.value]))
+const first = ref('')
+onMounted(() => { first.value = draft.value })
+const dirty = computed(() => !!source.value?.changed || draft.value !== first.value)
 const conflict = ref(false)
 const error = ref('')
 
@@ -54,7 +59,7 @@ async function save(remove = false) {
       if (tasks.some(s => s !== original && s.task_key === edited.task_key)) return void (error.value = t('edit.duplicate'))
       if (Number(retries.value) !== (original?.max_retries ?? 0)) edited.max_retries = Number(retries.value)
       if (Number(timeout.value) !== (original?.timeout_seconds ?? 0)) edited.timeout_seconds = Number(timeout.value)
-      if (cluster.value) edited.existing_cluster_id = cluster.value
+      if (cluster.value && !source.value.sql) edited.existing_cluster_id = cluster.value
       else if (original?.existing_cluster_id) delete edited.existing_cluster_id
       if (waiting.value.length || original?.depends_on) edited.depends_on = waiting.value.map(task_key => original?.depends_on?.find(d => d.task_key === task_key) ?? { task_key })
     }
@@ -109,7 +114,7 @@ async function save(remove = false) {
 </script>
 
 <template>
-  <AppDialog :open="true" :title="t(title)" :busy="busy" @keydown.esc.prevent @update:open="emit('close')">
+  <AppDialog :open="true" :title="t(title)" :busy="busy" :dirty="!conflict && dirty" @update:open="emit('close')">
     <form @submit.prevent="save()">
       <fieldset :disabled="busy" class="min-w-0">
         <FormRow>
@@ -117,7 +122,7 @@ async function save(remove = false) {
             <TextInput v-if="step === undefined" v-model="name" required />
             <TextInput v-else v-model="task.task_key" required />
           </FormField>
-          <SourceFields v-if="!job || step !== undefined" ref="source" :task="task" :label="job?.sources.find(s => s.task_key === step)?.label" />
+          <SourceFields v-if="!job || step !== undefined" ref="source" :free="!original" :task="task" :label="job?.sources.find(s => s.task_key === step)?.label" />
         </FormRow>
         <template v-if="step === undefined">
           <WhenFields :when="when" :old="old" />
@@ -130,7 +135,7 @@ async function save(remove = false) {
           <template v-if="job?.decides">
             <FormRow v-for="(p,i) in parameters" :key="i">
               <FormField :label="t('field.name')"><TextInput v-model="p.name" required /></FormField>
-              <FormField :label="t('edit.default')"><TextInput v-model="p.default" /></FormField>
+              <FormField :label="t('edit.default')"><TextArea v-model="p.default" /></FormField>
               <FormActions><AppButton @click="parameters.splice(i,1)">{{ t('action.delete') }}</AppButton></FormActions>
             </FormRow>
             <AppButton @click="parameters.push({ name:'', default:'' })">{{ t('edit.parameter') }}</AppButton>
@@ -142,7 +147,7 @@ async function save(remove = false) {
             :model-value="waiting.includes(key)" @update:model-value="on => waiting = on ? [...waiting,key] : waiting.filter(k => k !== key)" />
           <FormRow>
             <FormField :label="t('edit.retries')"><TextInput v-model="retries" inputmode="numeric" pattern="[0-9]+" required /></FormField>
-            <FormField v-if="!original?.new_cluster && !original?.job_cluster_key && !original?.sql_task" :label="t('edit.cluster')"><TextInput v-model="cluster" /></FormField>
+            <FormField v-if="!original?.new_cluster && !original?.job_cluster_key && !source?.sql" :label="t('edit.cluster')"><TextInput v-model="cluster" /></FormField>
           </FormRow>
         </template>
         <p v-if="error" role="alert">{{ error }}</p>

@@ -1,4 +1,5 @@
 import type { CompatibleSchemas } from '../api/client'
+import { here } from './jobs'
 
 export type Settings = CompatibleSchemas['JobsJobSettings']
 export type Task = CompatibleSchemas['JobsTask']
@@ -11,7 +12,7 @@ export function choice({ schedule, trigger }: Settings): { kind: string; zone: s
   const periodic = trigger?.periodic
   const c = {
     kind: schedule ? 'expression' : periodic ? periodic.unit === 'HOURS' ? 'hours' : 'periodic' : 'manual',
-    zone: schedule?.timezone_id ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+    zone: schedule?.timezone_id ?? here(),
     hours: String(periodic?.interval ?? 1), expression, time: '09:00', day: '1', days: ['MON'],
   }
   const [, minute, hour, date, , week] = expression.split(' ')

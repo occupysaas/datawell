@@ -15,6 +15,9 @@ export function state(value: string, t: (key: string) => string) {
   return words === key ? value : words
 }
 
+/** The browser's time zone, for what has none of its own. */
+export const here = () => Intl.DateTimeFormat().resolvedOptions().timeZone
+
 export function nextTime(next: string, zone: string, locale: string) {
   return new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short', timeZone: zone }).format(new Date(next))
 }

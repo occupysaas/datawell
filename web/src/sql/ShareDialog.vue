@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, compatible, type CompatibleSchemas, type Schemas } from '../api/client'
 import { focusError } from '../app/focus'
+import { levelNames, type Level } from './levels'
 import { useSessionStore } from '../stores/session'
 import AppButton from '../ui/AppButton.vue'
 import AppDialog from '../ui/AppDialog.vue'
@@ -15,7 +16,6 @@ import SelectInput from '../ui/SelectInput.vue'
 import TextInput from '../ui/TextInput.vue'
 
 // Who may use a query. Each change counts at once.
-type Level = NonNullable<CompatibleSchemas['IamPermission']['permission_level']>
 type Who = Pick<CompatibleSchemas['IamAccessControlRequest'], 'user_name' | 'group_name' | 'service_principal_name'>
 interface Entry { key: string; who: Who; name: string; email: string; level: Level }
 const props = defineProps<{ query?: Schemas['SavedQuery']; job?: Schemas['JobDetails'] }>()
@@ -24,8 +24,7 @@ const { t } = useI18n()
 const session = useSessionStore()
 const at = { request_object_type: props.job ? 'jobs' : 'queries', request_object_id: props.query?.id ?? String(props.job?.job_id) }
 const PATH = '/api/2.0/permissions/{request_object_type}/{request_object_id}'
-const names: Partial<Record<Level, string>> = { CAN_VIEW: 'share.read', CAN_MANAGE_RUN: 'jobs.start', IS_OWNER: 'catalog.owner', CAN_READ: 'share.read', CAN_RUN: 'share.use', CAN_EDIT: 'share.edit', CAN_MANAGE: 'share.manage' }
-const levels = computed(() => (props.job ? ['CAN_VIEW','CAN_MANAGE_RUN','CAN_MANAGE'] as const : ['CAN_RUN', 'CAN_EDIT', 'CAN_MANAGE'] as const).map((value) => ({ value, label: t(names[value]!) })))
+const levels = computed(() => (props.job ? ['CAN_VIEW','CAN_MANAGE_RUN','CAN_MANAGE'] as const : ['CAN_RUN', 'CAN_EDIT', 'CAN_MANAGE'] as const).map((value) => ({ value, label: t(levelNames[value]!) })))
 
 const list = ref<Entry[]>()
 const groups = ref<Schemas['SharingGroup'][]>([])
@@ -144,7 +143,7 @@ const fixed = (entry: Entry) => !!props.job && entry.level === 'IS_OWNER' || !!e
       <p role="alert" class="font-bold text-accent">{{ failed ? t(failed) : '' }}</p>
       <ul>
         <li v-for="(entry, i) in list" :key="entry.key" class="flex flex-wrap items-center gap-2 border-t border-hair py-2 wrap-anywhere">
-          <p class="min-w-0 grow"><span :id="`share-${i}`"><bdi class="font-bold">{{ entry.name }}</bdi><template v-if="entry.email && entry.email !== entry.name"> · <bdi>{{ entry.email }}</bdi></template></span><br><span class="text-sm text-muted">{{ names[entry.level] ? t(names[entry.level]!) : entry.level }}</span></p>
+          <p class="min-w-0 grow"><span :id="`share-${i}`"><bdi class="font-bold">{{ entry.name }}</bdi><template v-if="entry.email && entry.email !== entry.name"> · <bdi>{{ entry.email }}</bdi></template></span><br><span class="text-sm text-muted">{{ levelNames[entry.level] ? t(levelNames[entry.level]!) : entry.level }}</span></p>
           <!-- One change at a time. A click that did nothing would look like one that worked. -->
           <AppButton v-if="!fixed(entry)" :busy="busy === entry.key" :disabled="!!busy && busy !== entry.key" :aria-describedby="`share-${i}`" @click="remove(entry)">{{ t('share.remove') }}</AppButton>
         </li>

@@ -9,12 +9,13 @@ import SelectInput from '../ui/SelectInput.vue'
 import TextInput from '../ui/TextInput.vue'
 import LoadingSpinner from '../ui/LoadingSpinner.vue'
 import { days, kinds, timing, weekday, type choice, type Settings } from './edit'
-import { nextTime } from './jobs'
+import { here, nextTime } from './jobs'
 
 const props = defineProps<{ when: ReturnType<typeof choice>; old: Settings }>()
 const { t, locale } = useI18n()
 const options = computed(() => kinds.map(key => ({ value: key.slice(5), label: t(key) })).concat(
   props.old.trigger?.periodic && props.old.trigger.periodic.unit !== 'HOURS' ? [{ value: 'periodic', label: props.old.trigger.periodic.interval + ' ' + props.old.trigger.periodic.unit }] : []))
+const zone = computed(() => ['hours','periodic'].includes(props.when.kind) ? here() : props.when.zone)
 const upcoming = ref<string[]>([])
 const error = ref('')
 const loading = ref(false)
@@ -32,7 +33,7 @@ watch(() => timing(props.when, props.old), (body, _, cleanup) => {
       if (!result.data) error.value = result.error?.errorMessages?.join(' ') || t('error.title')
       else {
         error.value = result.data.problem || ''
-        upcoming.value = result.data.next.map(n => nextTime(n, props.when.zone, locale.value))
+        upcoming.value = result.data.next.map(n => nextTime(n, zone.value, locale.value))
       }
     } catch {
       if (!signal.aborted) error.value = t('error.title')
@@ -59,5 +60,5 @@ watch(() => timing(props.when, props.old), (body, _, cleanup) => {
   </div>
   <LoadingSpinner v-if="loading" />
   <p v-else-if="error" role="alert">{{ error }}</p>
-  <p v-else-if="upcoming.length" role="status" class="mb-4">{{ t('jobs.next') }} · {{ upcoming.join(' · ') }}</p>
+  <p v-else-if="upcoming.length" role="status" class="mb-4">{{ t('jobs.next') }} · {{ upcoming.join(' · ') }} ({{ zone }})</p>
 </template>

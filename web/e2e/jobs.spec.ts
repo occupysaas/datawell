@@ -189,6 +189,9 @@ test('manager keeps a draft after conflict and cannot edit or confirm work', asy
   await expect(field).toHaveValue('Renamed')
   await form.getByText('Load again').click()
   expect(seen.writes).toEqual([{ state: 'old', set: { name: 'Renamed' }, remove: [] }])
+  await page.getByRole('tab', { name: 'Steps' }).click()
+  await expect(page.getByText('load · /Sales').first()).toBeVisible()
+  await expect(page.getByRole('button', { name: /^(load|Add step)$/ })).toHaveCount(0)
 })
 
 test('takeover reviews each snapshot and confirmation names only the displayed version', async ({ page }) => {
@@ -271,4 +274,39 @@ test('new job fits a narrow Hebrew dialog', async ({ page }) => {
   await page.getByRole('button', { name: 'עבודה חדשה' }).click()
   await expect(page.getByRole('dialog')).toBeVisible()
   await checkPage(page)
+})
+
+test('taking over starts again if the job changed since it was opened', async ({ page }) => {
+  await pretend(page)
+  let now = 'old'
+  const writes: unknown[] = []
+  await page.route(base + '/1', r => r.fulfill({ json: { ...managed, state: now } }))
+  await page.route(base + '/1?take_over=true', r => r.fulfill({ json: { ...managed, state: 'new', sources_state: '1' } }))
+  page.on('request', r => { if (r.method() === 'PUT') writes.push(r.url()) })
+  await open(page, '/jobs/1')
+  now = 'new'
+  await page.getByRole('button', { name: 'Take over' }).click()
+  await expect(page.getByText(/Someone changed this job/)).toBeVisible()
+  await expect(page.getByRole('dialog', { name: 'Take over' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Take over' }).click()
+  await expect(page.getByRole('dialog', { name: 'Take over' }).getByText(/Runs in progress/)).toBeVisible()
+  expect(writes).toEqual([])
+})
+
+test('closing asks before it loses what someone typed, and a step keeps its kind', async ({ page }) => {
+  await pretend(page, 'IS_OWNER')
+  await page.route(base + '/1', r => r.fulfill({ json: { ...managed, level: 'IS_OWNER', decides: true } }))
+  await page.route(base + '/times', r => r.fulfill({ json: { next: [started] } }))
+  await open(page, '/jobs/1/steps')
+  await page.getByRole('button', { name: 'load', exact: true }).click()
+  const form = page.getByRole('dialog', { name: 'Edit step' })
+  await expect(form.getByLabel('What to run')).toBeDisabled()
+  await form.getByRole('button', { name: 'Close' }).click()
+  await expect(form).toHaveCount(0)
+  await page.getByRole('button', { name: 'load', exact: true }).click()
+  await form.getByLabel('Name', { exact: true }).fill('other')
+  await form.getByRole('button', { name: 'Close' }).click()
+  await expect(page.getByRole('button', { name: 'Keep editing' })).toBeVisible()
+  await page.getByRole('button', { name: 'Keep editing' }).click()
+  await expect(form.getByLabel('Name', { exact: true })).toHaveValue('other')
 })

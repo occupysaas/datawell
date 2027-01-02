@@ -10,7 +10,9 @@ import LoadingSpinner from '../ui/LoadingSpinner.vue'
 import type { Choice, Search } from '../ui/search'
 import type { Task } from './edit'
 
-const props = defineProps<{ task: Task; label?: string }>()
+// Another kind of step would lose what belongs to this one. That needs a step of its own,
+// so only a new one, which is `free`, can choose.
+const props = defineProps<{ task: Task; label?: string; free?: boolean }>()
 const { t } = useI18n()
 const original = props.task
 const kind = ref(original.sql_task?.query ? 'query' : original.sql_task ? 'sql' : original.spark_python_task ? 'python' : 'notebook')
@@ -64,11 +66,11 @@ function apply(task: Task) {
   }
   return true
 }
-defineExpose({ apply })
+defineExpose({ apply, sql, changed: computed(() => kind.value !== initial.kind || value.value !== initial.value || (!props.free && warehouse.value !== original.sql_task?.warehouse_id && sql.value)) })
 </script>
 
 <template>
-  <FormField :label="t('edit.what')"><SelectInput v-model="kind" :options="options" @update:model-value="value = ''; selected = []" /></FormField>
+  <FormField :label="t('edit.what')"><SelectInput v-model="kind" :options="options" :disabled="!!initial.value && !free" @update:model-value="value = ''; selected = []" /></FormField>
   <FormField :label="t(keys[kind]!)"><SearchInput :key="kind" v-model="value" :options="selected" :search="search" /></FormField>
   <template v-if="sql">
     <LoadingSpinner v-if="!places" />

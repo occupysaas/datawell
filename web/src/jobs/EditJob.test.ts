@@ -13,7 +13,7 @@ const job = {
   settings: {
     name: 'Sales', tasks: [first], parameters: [{ name: 'date', default: 'yesterday' }],
     schedule: { quartz_cron_expression: '0 0 0 ? * MON-FRI', timezone_id: 'UTC', pause_status: 'PAUSED' },
-    email_notifications: { on_success: ['a@example.org'], extra: 'keep' }, tags: { area: 'east' },
+    email_notifications: { on_success: ['a@example.org'], on_failure: ['old@example.org'], extra: 'keep' }, tags: { area: 'east' },
   },
 } as unknown as Schemas['JobDetails']
 
@@ -52,7 +52,7 @@ test('a manager can change failure mail without sending work or confirming, and 
   fill('Email on failure','b@example.org')
   await save()
   expect(put).toHaveBeenCalledWith('/datawell/1/jobs/{id}', { params: { path: { id: 1 } }, body: {
-    state: 'read', set: { email_notifications: { on_failure: ['b@example.org'], ...job.settings.email_notifications as object } }, remove: [],
+    state: 'read', set: { email_notifications: { on_success: ['a@example.org'], on_failure: ['b@example.org'], extra: 'keep' } }, remove: [],
   } })
   expect(input('Email on failure').value).toBe('b@example.org')
   expect(document.body.textContent).toContain('Load again')

@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { events, inWords } from './edit'
+import JobAccess from './JobAccess.vue'
 import JobSources from './JobSources.vue'
 import EditJob from './EditJob.vue'
 import ShareDialog from '../sql/ShareDialog.vue'
@@ -20,7 +21,7 @@ import LoadingSpinner from '../ui/LoadingSpinner.vue'
 import TabPanel from '../ui/TabPanel.vue'
 import JobGraph from './JobGraph.vue'
 import StartJob from './StartJob.vue'
-import { duration, manages, nextTime, starts, state } from './jobs'
+import { duration, here, manages, nextTime, starts, state } from './jobs'
 
 const props = defineProps<{ id: number }>()
 const emit = defineEmits<{ changed: [] }>()
@@ -39,7 +40,7 @@ const busy = ref(false)
 const settings = computed(() => job.value?.settings as CompatibleSchemas['JobsJobSettings'] | undefined)
 const timing = computed(() => settings.value?.schedule ?? settings.value?.trigger)
 const paused = computed(() => timing.value?.pause_status === 'PAUSED')
-const zone = computed(() => settings.value?.schedule?.timezone_id || 'UTC')
+const zone = computed(() => settings.value?.schedule?.timezone_id || here())
 const steps = computed(() => (settings.value?.tasks ?? []).map(task => ({
   task_key: task.task_key, run_if: task.run_if, tries: [],
   label: job.value?.sources.find(s => s.task_key === task.task_key)?.label,
@@ -122,6 +123,7 @@ const other = computed(() => {
 })
 const compute = (s: CompatibleSchemas['JobsTask']) => s.sql_task?.warehouse_id || s.existing_cluster_id || s.job_cluster_key || (s.new_cluster ? JSON.stringify(s.new_cluster) : '')
 function edit(key?: string) {
+  if (busy.value) return // what is going on may still change the job
   step.value = key
   editing.value = true
 }
@@ -154,6 +156,13 @@ async function review() {
   try {
     const query = service.value ? { service: service.value } : { take_over: true }
     const { data, error } = await api.GET('/datawell/1/jobs/{id}', { params: { path, query } })
+    if (data && data.state !== job.value?.state) {
+      // Someone changed what it does, and that isn't on the screen yet.
+      taking.value = false
+      await load()
+      notice.value = 'jobs.conflict'
+      return
+    }
     preview.value = data
     if (!data) warning.value = error?.errorMessages?.join(' ') || t('error.title')
   } catch {
@@ -233,7 +242,7 @@ async function remove() {
         </template>
       </TabPanel>
       <TabPanel tab="steps">
-        <AppButton v-if="job.decides" @click="edit('')">{{ t('edit.add') }}</AppButton>
+        <AppButton v-if="job.decides" :disabled="busy" @click="edit('')">{{ t('edit.add') }}</AppButton>
         <JobGraph :steps="steps" :editable="job.decides" :read-only="manages(job.level) && !job.decides" @edit="edit" />
       </TabPanel>
       <TabPanel tab="settings">
@@ -251,8 +260,8 @@ async function remove() {
           </template>
           <p v-if="other">{{ t('edit.other') }} · <bdi>{{ other }}</bdi></p>
           <div v-if="manages(job.level)" class="flex flex-wrap gap-2">
-            <AppButton @click="edit()">{{ t('action.editSettings') }}</AppButton>
-            <AppButton variant="danger" @click="warning = ''; deleting = true">{{ t('action.delete') }}</AppButton>
+            <AppButton :disabled="busy" @click="edit()">{{ t('action.editSettings') }}</AppButton>
+            <AppButton variant="danger" :disabled="busy" @click="warning = ''; deleting = true">{{ t('action.delete') }}</AppButton>
           </div>
           <FormRow v-if="session.administrator">
             <FormField :label="t('edit.service')"><TextInput v-model="service" dir="ltr" /></FormField>
@@ -262,6 +271,7 @@ async function remove() {
       </TabPanel>
       <TabPanel tab="access">
         <p class="mb-4">{{ t('edit.results') }}</p>
+        <JobAccess v-if="!sharing" :id="id" />
         <AppButton v-if="manages(job.level)" @click="sharing = true">{{ t('share.title') }}</AppButton>
       </TabPanel>
       <EditJob v-if="editing" :job="job" :step="step" @close="editing = false" @saved="saved" @reload="editing = false; load()" />
