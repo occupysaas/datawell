@@ -34,7 +34,7 @@ export const router = createRouter({
     { path: '/notebooks/:open(open|file)?', meta: { title: 'nav.notebooks' }, component: () => import('./notebooks/NotebooksPage.vue') },
     { path: '/sql/:id?', meta: { title: 'nav.sql' }, component: () => import('./sql/SqlPage.vue') },
     { path: '/catalog/:open(open)?', meta: { title: 'nav.catalog' }, component: () => import('./catalog/CatalogPage.vue') },
-    { path: '/jobs/:id?/:tab(runs|steps)?', meta: { title: 'nav.jobs' }, component: () => import('./jobs/JobsPage.vue') },
+    { path: '/jobs/:id?/:tab(runs|steps|settings|access)?', meta: { title: 'nav.jobs' }, component: () => import('./jobs/JobsPage.vue') },
     { path: '/jobs/:id/runs/:run', meta: { title: 'nav.jobs' }, component: () => import('./jobs/RunPage.vue') },
     { path: '/account', meta: { title: 'account.title', dialog: 'account' }, component: HomePage },
     { path: `/administration/:tab(${adminTabs.join('|')})?`, meta: { title: 'admin.title', dialog: 'administration' }, component: HomePage },

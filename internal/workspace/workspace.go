@@ -62,6 +62,7 @@ func (s *Service) Routes(mux *http.ServeMux) {
 
 	const native = "/datawell/1/workspace/"
 	mux.HandleFunc("GET "+native+"shared", s.Auth.Require(s.listShared))
+	mux.HandleFunc("GET "+native+"find", s.Auth.Require(s.find))
 	mux.HandleFunc("POST "+native+"objects/{objectId}/move", s.Auth.Require(s.moveObject))
 	mux.HandleFunc("PUT "+native+"objects/{objectId}/content", s.Auth.Require(s.saveContent))
 	mux.HandleFunc("GET "+native+"objects/{objectId}/versions", s.Auth.Require(s.listVersions))

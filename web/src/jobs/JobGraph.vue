@@ -8,7 +8,8 @@ import { layout, type Step } from './graph'
 import { state } from './jobs'
 import StepOutput from './StepOutput.vue'
 
-const props = defineProps<{ steps: Step[]; run?: number; ended?: boolean }>()
+const props = defineProps<{ steps: Step[]; run?: number; ended?: boolean; editable?: boolean; readOnly?: boolean }>()
+defineEmits<{ edit: [key: string] }>()
 const { t, locale } = useI18n()
 const graph = computed(() => layout(props.steps))
 const rtl = computed(() => languages.find(l => l.code === locale.value)?.dir === 'rtl')
@@ -49,7 +50,8 @@ function status(s: Step) {
     </div>
     <ul class="min-w-0 wrap-anywhere">
       <li v-for="s in steps" :key="s.task_key" class="border-t border-hair py-2">
-        <AppButton @click="selected = s.task_key"><bdi>{{ s.task_key }}</bdi></AppButton>
+        <p v-if="readOnly"><bdi class="font-bold">{{ s.task_key }}</bdi> · <bdi>{{ s.label }}</bdi></p>
+        <AppButton v-else @click="editable ? $emit('edit', s.task_key) : selected = s.task_key"><bdi>{{ s.task_key }}</bdi></AppButton>
         {{ status(s) }}
         <p v-if="s.depends_on.length" class="text-sm text-muted">{{ t('jobs.after') }} <bdi>{{ s.depends_on.join(', ') }}</bdi></p>
       </li>

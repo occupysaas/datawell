@@ -9,6 +9,8 @@ import FormField from '../ui/FormField.vue'
 import TextInput from '../ui/TextInput.vue'
 import LoadingSpinner from '../ui/LoadingSpinner.vue'
 import PageHeader from '../ui/PageHeader.vue'
+import EditJob from './EditJob.vue'
+import AppButton from '../ui/AppButton.vue'
 import JobDialog from './JobDialog.vue'
 import StartJob from './StartJob.vue'
 import { state, starts } from './jobs'
@@ -16,6 +18,7 @@ import { state, starts } from './jobs'
 const { t } = useI18n()
 const { formatTime } = useDates()
 const route = useRoute()
+const making = ref(false)
 const wanted = ref('')
 const name = ref('')
 const start = ref(0)
@@ -45,7 +48,10 @@ watch([name, start], load, { immediate: true })
 </script>
 
 <template>
-  <PageHeader :title="t('nav.jobs')" />
+  <PageHeader :title="t('nav.jobs')">
+    <AppButton @click="making = true">{{ t('edit.new') }}</AppButton>
+  </PageHeader>
+  <EditJob v-if="making" @close="making = false" @saved="making = false; load()" />
   <div class="mb-4 max-w-md">
     <FormField :label="t('jobs.find')"><TextInput v-model="wanted" type="search" dir="auto" /></FormField>
   </div>
