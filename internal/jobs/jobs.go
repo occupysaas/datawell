@@ -213,6 +213,7 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request, u auth.User) er
 			Tasks                []task                               `json:"tasks"`
 			RunAs                *runAs                               `json:"run_as"`
 			Queue                *queue                               `json:"queue"`
+			Health               *health                              `json:"health"`
 			Token                *string                              `json:"idempotency_token"`
 			Access               []compatible.IamAccessControlRequest `json:"access_control_list"`
 		}
@@ -220,7 +221,7 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request, u auth.User) er
 			return err
 		}
 		in.settings = settings{
-			Name: request.Name, Tasks: request.Tasks, RunAs: request.RunAs, Queue: request.Queue,
+			Name: request.Name, Tasks: request.Tasks, RunAs: request.RunAs, Queue: request.Queue, Health: request.Health,
 			EmailNotifications: request.EmailNotifications, WebhookNotifications: request.WebhookNotifications,
 			NotificationSettings: request.NotificationSettings,
 		}

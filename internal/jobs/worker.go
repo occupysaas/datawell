@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/occupysaas/datawell/internal/access"
 	"github.com/occupysaas/datawell/internal/api/compatible"
 	"github.com/occupysaas/datawell/internal/compute"
@@ -52,17 +53,20 @@ func Tidy(ctx context.Context, s *notebooks.Service) error {
 func Run(ctx context.Context, s *notebooks.Service) {
 	var workers sync.WaitGroup
 	defer workers.Wait()
-	workers.Go(func() {
-		for ctx.Err() == nil {
-			if err := Due(ctx, s.DB); err != nil && ctx.Err() == nil {
-				slog.Error("looking for jobs that are due", "error", err)
+	// Each in a loop of its own, so that none waits for another.
+	for what, look := range map[string]func(context.Context, *pgxpool.Pool) error{"jobs that are due": Due, "late runs": Late} {
+		workers.Go(func() {
+			for ctx.Err() == nil {
+				if err := look(ctx, s.DB); err != nil && ctx.Err() == nil {
+					slog.Error("looking for "+what, "error", err)
+				}
+				select {
+				case <-ctx.Done():
+				case <-time.After(time.Second):
+				}
 			}
-			select {
-			case <-ctx.Done():
-			case <-time.After(time.Second):
-			}
-		}
-	})
+		})
+	}
 	var next time.Time
 	for ctx.Err() == nil {
 		if time.Now().After(next) {

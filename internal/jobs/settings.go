@@ -44,6 +44,7 @@ type settings struct {
 	MaxConcurrentRuns    *int              `json:"max_concurrent_runs,omitempty"`
 	TimeoutSeconds       int               `json:"timeout_seconds,omitempty"`
 	Queue                *queue            `json:"queue,omitempty"`
+	Health               *health           `json:"health,omitempty"`
 	EmailNotifications   *emails           `json:"email_notifications,omitempty"`
 	WebhookNotifications *webhooks         `json:"webhook_notifications,omitempty"`
 	NotificationSettings *quiet            `json:"notification_settings,omitempty"`
@@ -72,6 +73,7 @@ type (
 		OnStart   []string `json:"on_start,omitempty"`
 		OnSuccess []string `json:"on_success,omitempty"`
 		OnFailure []string `json:"on_failure,omitempty"`
+		OnLate    []string `json:"on_duration_warning_threshold_exceeded,omitempty"`
 		NoSkipped bool     `json:"no_alert_for_skipped_runs,omitempty"`
 	}
 	webhook struct {
@@ -81,6 +83,7 @@ type (
 		OnStart   []webhook `json:"on_start,omitempty"`
 		OnSuccess []webhook `json:"on_success,omitempty"`
 		OnFailure []webhook `json:"on_failure,omitempty"`
+		OnLate    []webhook `json:"on_duration_warning_threshold_exceeded,omitempty"`
 	}
 	quiet struct {
 		LastOnly   bool `json:"alert_on_last_attempt,omitempty"` // of a task only
@@ -137,6 +140,7 @@ type task struct {
 	RetryWait            int            `json:"min_retry_interval_millis,omitempty"`
 	RetryOnTimeout       bool           `json:"retry_on_timeout,omitempty"`
 	TimeoutSeconds       int            `json:"timeout_seconds,omitempty"`
+	Health               *health        `json:"health,omitempty"`
 	EmailNotifications   *emails        `json:"email_notifications,omitempty"`
 	WebhookNotifications *webhooks      `json:"webhook_notifications,omitempty"`
 	NotificationSettings *quiet         `json:"notification_settings,omitempty"`
@@ -206,6 +210,9 @@ func (s *settings) check() error {
 	if err := s.checkTimes(); err != nil {
 		return err
 	}
+	if err := s.Health.check(); err != nil {
+		return err
+	}
 	names := map[string]bool{}
 	for _, p := range s.Parameters {
 		if !variable.MatchString(p.Name) || names[p.Name] {
@@ -263,6 +270,9 @@ func (t *task) check(shared map[string]string, parameters map[string]bool) (size
 	}
 	wrong := func(format string, a ...any) (string, error) {
 		return "", bad("Task %s: %s", t.Key, fmt.Sprintf(format, a...))
+	}
+	if err := t.Health.check(); err != nil {
+		return "", err
 	}
 	var values []string
 	kinds := 0
@@ -406,7 +416,7 @@ func (s *settings) told() (all []notifications.To) {
 		for _, one := range []struct {
 			emails []string
 			hooks  []webhook
-		}{{e.OnStart, w.OnStart}, {e.OnSuccess, w.OnSuccess}, {e.OnFailure, w.OnFailure}} {
+		}{{e.OnStart, w.OnStart}, {e.OnSuccess, w.OnSuccess}, {e.OnFailure, w.OnFailure}, {e.OnLate, w.OnLate}} {
 			to := recipients(one.emails, one.hooks)
 			if len(to.Emails)+len(to.Destinations) > 0 {
 				all = append(all, to)
@@ -430,10 +440,12 @@ func text(v any) string {
 func (s settings) work() string {
 	s.Name, s.Description, s.Tags, s.Format, s.RunAs = "", "", nil, "", nil
 	s.EmailNotifications, s.WebhookNotifications, s.NotificationSettings = nil, nil, nil
+	s.Health = nil
 	s.Schedule, s.Trigger = nil, nil // Whoever manages the job can start it at any time anyway.
 	s.Tasks = slices.Clone(s.Tasks)
 	for i := range s.Tasks {
 		t := &s.Tasks[i]
+		t.Health = nil
 		t.Description, t.EmailNotifications, t.WebhookNotifications, t.NotificationSettings = "", nil, nil, nil
 	}
 	return text(s)

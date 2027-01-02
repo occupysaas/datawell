@@ -14,6 +14,9 @@ import (
 	"github.com/occupysaas/datawell/internal/notifications"
 )
 
+// late stands for a run that goes on, among the results that it can end with.
+const late = "LATE"
+
 func (s settings) recipients(key, result string, attempt int, again bool) (notifications.Event, notifications.To) {
 	e, w, q := s.EmailNotifications, s.WebhookNotifications, s.NotificationSettings
 	if key != "" {
@@ -41,6 +44,8 @@ func (s settings) recipients(key, result string, attempt int, again bool) (notif
 			return notifications.Started, none
 		}
 		return notifications.Started, recipients(e.OnStart, w.OnStart)
+	case late:
+		return notifications.Late, recipients(e.OnLate, w.OnLate)
 	case "SUCCESS":
 		return notifications.Succeeded, recipients(e.OnSuccess, w.OnSuccess)
 	case "CANCELED":

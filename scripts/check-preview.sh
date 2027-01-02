@@ -169,7 +169,7 @@ task=$(jq -r '.tasks[] | select(.task_key == "sql") | .run_id' <<<"$said")
 same "SQL counted the rows" "$(api ada "2.2/jobs/runs/get-output?run_id=$task" | jq -r '.sql_output.file_output.query_result.rows[0].values[0].string_value')" 13
 task=$(jq -r '.tasks[] | select(.task_key == "read") | .run_id' <<<"$said")
 same "the last notebook saw the requested rows" "$(api ada "2.2/jobs/runs/get-output?run_id=$task" | jq -r .notebook_output.result)" 13
-echo "The client library for Go makes a job, starts it and waits for it, beside the next check"
+echo "The client library for Go makes a job, starts it, and then lets a schedule start it, beside the next check"
 token=$(api ada 2.0/token/create '{"comment":"check","lifetime_seconds":3600}' | jq -er .token_value)
 go -C api/tools test -c -o "$work/check" ./mock
 DATAWELL_LIVE_URL=$site DATAWELL_LIVE_TOKEN=$token DATAWELL_LIVE_USER=ada@example.com \
@@ -177,7 +177,7 @@ DATAWELL_LIVE_URL=$site DATAWELL_LIVE_TOKEN=$token DATAWELL_LIVE_USER=ada@exampl
 library=$!
 echo "Mend a failed notebook and repair the same run"
 job_notebook mend 'raise ValueError("before repair")'
-job=$(api ada 2.2/jobs/create '{"email_notifications":{"on_failure":["broke@example.com"],"on_success":["mended@example.com"]},"tasks":[{"task_key":"mend","notebook_task":{"notebook_path":"/Users/ada@example.com/mend"}}]}' | jq -er .job_id)
+job=$(api ada 2.2/jobs/create '{"health":{"rules":[{"metric":"RUN_DURATION_SECONDS","op":"GREATER_THAN","value":1}]},"email_notifications":{"on_failure":["broke@example.com"],"on_success":["mended@example.com"],"on_duration_warning_threshold_exceeded":["late@example.com"]},"tasks":[{"task_key":"mend","notebook_task":{"notebook_path":"/Users/ada@example.com/mend"}}]}' | jq -er .job_id)
 run=$(api ada 2.2/jobs/run-now "{\"job_id\":$job}" | jq -er .run_id)
 for expected in FAILED SUCCESS; do
 	if [ "$expected" = SUCCESS ]; then
@@ -196,10 +196,10 @@ for _ in $(seq 60); do
 	if [[ $said != *waiting* ]]; then break; fi
 	sleep 1
 done
-same "both messages were sent" "$said" '["jobs.on_failure sent","jobs.on_success sent"]'
+same "all messages were sent" "$said" '["jobs.on_duration_warning_threshold_exceeded sent","jobs.on_duration_warning_threshold_exceeded sent","jobs.on_failure sent","jobs.on_success sent"]'
 wait "$library" || { cat "$work/library"; exit 1; }
-same "the library saw the job succeed" "$(grep -c '^--- PASS: TestDatabricksSDKGoJobs' "$work/library")" 1
-same "one email said that it failed, and one that it worked" "$(sort "$work/mail" | tr '\n' ' ')" "broke@example.com mended@example.com "
+same "the library saw both runs succeed" "$(grep -c '^--- PASS: TestDatabricksSDKGoJobs' "$work/library")" 1
+same "one email said that it failed, one that it worked, and one each time that it took long" "$(sort "$work/mail" | tr '\n' ' ')" "broke@example.com late@example.com late@example.com mended@example.com "
 
 echo "Stopping keeps the data"
 ./preview.sh stop </dev/null

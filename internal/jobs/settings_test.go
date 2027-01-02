@@ -33,9 +33,7 @@ func TestWhatAJobCanSay(t *testing.T) {
 	}
 	task := func(more string) string { return `{"tasks":[{"task_key":"a",` + more + `}]}` }
 	for raw, says := range map[string]string{
-		`{"email_notifications":{"on_duration_warning_threshold_exceeded":[]}}`:             "on_duration_warning_threshold_exceeded",
-		task(nb + `,"webhook_notifications":{"on_duration_warning_threshold_exceeded":[]}`): "on_duration_warning_threshold_exceeded",
-		task(nb + `,"notification_settings":{"other":true}`):                                "other",
+		task(nb + `,"notification_settings":{"other":true}`): "other",
 		`{}`: "at least one task",
 		`{"parameters":[{"name":"a","default":"{{job.start_time}}"}]}`:                                                                  "fills in nothing",
 		`{"schedule":{"quartz_cron_expression":"0 0 0 * * *","timezone_id":"UTC"}}`:                                                     "must be ?",
@@ -51,9 +49,13 @@ func TestWhatAJobCanSay(t *testing.T) {
 		`{"trigger":{"periodic":{"interval":16000,"unit":"WEEKS"}}}`:               "interval", // longer than a time.Duration
 		`{"trigger":{"periodic":{"interval":30501,"unit":"WEEKS"}}}`:               "interval",
 		`{"trigger":{"periodic":{"interval":1,"unit":"SECONDS"}}}`:                 "unit",
-		`{"continuous":{}}`:           "continuous",
-		`{"triggers":[]}`:             "triggers",
-		`{"health":{}}`:               "health",
+		`{"continuous":{}}`: "continuous",
+		`{"triggers":[]}`:   "triggers",
+		`{"health":{"rules":[{"metric":"STREAMING_BACKLOG_BYTES","op":"GREATER_THAN","value":9}]}}`:                                                              "RUN_DURATION_SECONDS",
+		`{"health":{"rules":[{"metric":"RUN_DURATION_SECONDS","op":"LESS_THAN","value":9}]}}`:                                                                    "GREATER_THAN",
+		`{"health":{"rules":[{"metric":"RUN_DURATION_SECONDS","op":"GREATER_THAN","value":0}]}}`:                                                                 "between 1",
+		`{"health":{"rules":[{"metric":"RUN_DURATION_SECONDS","op":"GREATER_THAN","value":9},{"metric":"RUN_DURATION_SECONDS","op":"GREATER_THAN","value":8}]}}`: "one rule",
+		task(nb + `,"health":{"rules":[{"metric":"RUN_DURATION_SECONDS","op":"GREATER_THAN","value":-1}]}`):                                                      "between 1",
 		`{"git_source":{}}`:           "git_source",
 		`{"name":"a","name":"b"}`:     "twice",
 		`{"name":"a","Name":"b"}`:     "support Name",
@@ -146,6 +148,7 @@ func TestWorkIsWhatRuns(t *testing.T) {
 	}
 	for _, same := range []string{
 		`{"name":"x","description":"y","tags":{"a":"b"},"max_concurrent_runs":1,"format":"MULTI_TASK","email_notifications":{"on_failure":["a@example.com"]},"tasks":[{"task_key":"a","description":"z","notification_settings":{"alert_on_last_attempt":true},` + nb + `}]}`,
+		`{"schedule":{"quartz_cron_expression":"0 0 0 * * ?","timezone_id":"UTC"},"health":{"rules":[{"metric":"RUN_DURATION_SECONDS","op":"GREATER_THAN","value":9}]},"tasks":[{"task_key":"a","health":{"rules":[{"metric":"RUN_DURATION_SECONDS","op":"GREATER_THAN","value":9}]},` + nb + `}]}`,
 	} {
 		if other, err := parse(t, same); err != nil || other.work() != s.work() {
 			t.Errorf("%s does something else: %v", same, err)

@@ -133,7 +133,7 @@ FROM job_runs r JOIN jobs j USING(job_id) WHERE r.id=$1 FOR UPDATE OF r`, q.ID, 
 	if err != nil {
 		return err
 	}
-	err = tx.QueryRow(ctx, `UPDATE job_runs SET repair=repair+1,repaired_at=now(),holder=$3,heartbeat=NULL,phase='QUEUED',active_since=NULL,ended=NULL,cancelled=false,result='',message='',inputs=$4,settings=$5 WHERE id=$1 AND holder=$2 RETURNING repair`, q.ID, old, r.holder, text(r.inputs), text(r.config)).Scan(&r.repair)
+	err = tx.QueryRow(ctx, `UPDATE job_runs SET repair=repair+1,repaired_at=now(),warned_at=NULL,holder=$3,heartbeat=NULL,phase='QUEUED',active_since=NULL,ended=NULL,cancelled=false,result='',message='',inputs=$4,settings=$5 WHERE id=$1 AND holder=$2 RETURNING repair`, q.ID, old, r.holder, text(r.inputs), text(r.config)).Scan(&r.repair)
 	if err != nil {
 		return err
 	}
